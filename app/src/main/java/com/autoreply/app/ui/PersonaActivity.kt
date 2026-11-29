@@ -146,6 +146,12 @@ class PersonaActivity : Activity() {
                 android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         content.addView(identityInput)
+        // 改单个信息（年级、年龄、城市、职业）的入口。
+        //
+        // 为什么需要：这类信息从来不是只写在「我是谁」里 —— 大二在身份里出现两次，
+        // 在「情况」里有一条"06 年的，大二"，在样例里还有"06 的，今年大二"。
+        // 手改一处必然漏，漏了就会在聊天里冒出来，且极难自查。
+        content.addView(ghostButton("改一个到处都有的词（比如把「大二」换掉）") { showReplaceDialog() })
         // 语气（正式度 / 长度 / 表情 / 口头禅）、边界、禁忌词只存在 personaJson 里，
         // 没有单独输入框 —— 用这个弹窗改，避免又出现一个占半屏的大框。
         content.addView(ghostButton("高级：语气 / 边界 / 禁忌（人设 JSON）") { editPersonaJson() })
@@ -304,6 +310,71 @@ class PersonaActivity : Activity() {
             finish()
         }
         return true
+    }
+
+    /**
+     * 整份查找替换：把某个词从「我是谁 / 情况 / 样例 / 准则」所有位置一起换掉。
+     *
+     * 只改屏幕上这些输入框，**不直接写库** —— 换完还要点「保存」才生效，
+     * 这样换错了还能返回退出、原样还在。
+     */
+    private fun showReplaceDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(6), dp(20), 0)
+        }
+        val find = EditText(this).apply {
+            hint = "要改掉的词（例：大二）"
+            textSize = 14f
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val to = EditText(this).apply {
+            hint = "改成（例：大三 / 上班两年了）"
+            textSize = 14f
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        box.addView(find)
+        box.addView(to)
+        AlertDialog.Builder(this)
+            .setTitle("整份替换")
+            .setMessage(
+                "会在四处一起换：我是谁、我的情况、问答样例、行为准则。\n" +
+                    "换完**还要点「保存」**才生效（换错了退出不保存即可）。"
+            )
+            .setView(box)
+            .setPositiveButton("替换") { _, _ ->
+                doReplace(find.text.toString().trim(), to.text.toString())
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun doReplace(from: String, to: String) {
+        if (from.isEmpty()) {
+            Toast.makeText(this, "先填要换掉的词", Toast.LENGTH_SHORT).show()
+            return
+        }
+        var count = 0
+
+        fun fix(et: EditText) {
+            val t = et.text?.toString().orEmpty()
+            val hits = t.split(from).size - 1
+            if (hits > 0) {
+                count += hits
+                et.setText(t.replace(from, to))
+            }
+        }
+
+        fix(identityInput)
+        knowledge.forEach { fix(it.topic); fix(it.answer) }
+        shots.forEach { fix(it.q); fix(it.a) }
+        rules.forEach { fix(it.text) }
+
+        Toast.makeText(
+            this,
+            if (count == 0) "没找到「$from」" else "已替换 $count 处 —— 别忘了点「保存」",
+            Toast.LENGTH_LONG,
+        ).show()
     }
 
     private fun resetToDefault() {
