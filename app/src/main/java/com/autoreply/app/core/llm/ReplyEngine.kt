@@ -235,14 +235,18 @@ class ReplyEngine(
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
         var lastHit = ""
+        // 提问没被照做时只补一次：再多就是烧钱，而且模型会越补越机械。
+        var askRetried = false
         var inTokens = 0
         var outTokens = 0
         var estIn = 0
         for (attempt in 1..MAX_ATTEMPTS) {
-            val user = if (attempt == 1) {
-                baseUser
-            } else {
-                baseUser + "\n\n# 上一次的回答有问题\n" +
+            val user = when {
+                attempt == 1 -> baseUser
+                lastHit == ASK_MISSED -> baseUser +
+                    "\n\n# 补一句\n你上一条回复没有提出任何问题。" +
+                    "重写：意思可以不变，但**末尾必须真的带一个具体的问题**（一句，只问一个点）。"
+                else -> baseUser + "\n\n# 上一次的回答有问题\n" +
                     "上一次用了「$lastHit」这种不该出现的表达。换一种说法重写，不要重复同样的内容。"
             }
 
@@ -288,6 +292,19 @@ class ReplyEngine(
 
             val hit = (persona.tabooWords + userBanned).firstOrNull { text.contains(it) }
             if (hit == null) {
+                // 要求了提问但模型没照做 → 补一次。
+                //
+                // 真机反馈：日志写着"提问：会问"，实际草稿里一个问号都没有（2026-11-29）。
+                // 光在 user 里写一句指示，模型经常只顾着"短句、别啰嗦"把它丢了。
+                // 补一次的成本可控（只在 ask 命中且没问时发生），比"功能看起来坏了"划算。
+                if (ask && !looksLikeQuestion(text)) {
+                    if (!askRetried) {
+                        askRetried = true
+                        lastHit = ASK_MISSED
+                        continue
+                    }
+                    lastAskNote = "会问，但模型两次都没带问句（把问题库写得更具体些试试）"
+                }
                 // 只要这一次指令下发成功就记时间（不管模型有没有真问出来）。
                 // 为什么不判"文本里有没有问号"：模型会用「说说你那边」这种不带问号的问法，
                 // 按问号判会误判成"没问"→ 下一轮又问，反而更容易变成连珠炮。
@@ -355,6 +372,27 @@ class ReplyEngine(
      * 否则用户会以为"接了模型但没生效"，然后拿库里的句子去和输入框对账。
      */
     private fun sourceLabel(): String = if (isMockModel) "演练" else "模型"
+
+    /**
+     * 这条回复里有没有"在问对方"。
+     *
+     * 判据故意宽松：宁可把"没问"误判成"问了"（不重试、少花钱、不破坏原文），
+     * 也不要把"问了"误判成"没问"（白花一次调用，还可能把句子改坏）。
+     * 所以只看两件事：问号，以及**最后一句**是否落在疑问句常见的收尾/疑问词上。
+     */
+    private fun looksLikeQuestion(text: String): Boolean {
+        if (text.contains('？') || text.contains('?')) return true
+        // 分条时问句在最后一条，所以只看最后一行
+        val tail = text.trimEnd().lineSequence().lastOrNull()?.trim().orEmpty()
+        if (tail.isEmpty()) return false
+        if (tail.endsWith("吗") || tail.endsWith("么")) return true
+        // "呢"单独用太常见（我还大二呢），只在它是**短句收尾**时才认
+        if (tail.endsWith("呢") && tail.length <= 14) return true
+        return listOf(
+            "怎么样", "咋样", "什么", "多少", "几点", "哪里", "哪儿", "哪的",
+            "要不要", "是不是", "有没有", "能不能", "会不会",
+        ).any { tail.contains(it) }
+    }
 
     /**
      * 按对方这条消息的长度决定回复上限。
@@ -521,6 +559,18 @@ class ReplyEngine(
         // 明确禁止复述开场白，并给出「往下走的动作」，比调 temperature 有效。
         appendLine("不要复述对方刚说的话。对方说「你好」，就别只回「你好」「你好啊」，")
         appendLine("带一点自己的信息，或者问一个具体的小问题，让话能往下聊。")
+
+        // 末尾提问的硬约束。**放在 system 最后一行**，在样例之后 ——
+        // 样例全是"简短回复"的风格，模型模仿语感时最容易把提问丢掉
+        // （真机：日志写"提问：会问"，草稿里一个问号都没有，2026-11-29）。
+        //
+        // 这段文本对每次调用都一样，不随对话变，所以不破坏前缀缓存；
+        // "这一次要不要问"仍然由 user 里的指令决定。
+        appendLine()
+        appendLine("# 关于提问")
+        appendLine("如果这条指令（用户消息）要求你结尾带一个问题，就**必须真的写出来**，")
+        appendLine("不能只在心里想问、也不要用陈述句暗示。放在最后，一句，只问一个点。")
+
         append("只输出你要说的那一句话。不要解释，不要加引号，不要说\"回复：\"。")
     }
 
@@ -669,6 +719,10 @@ class ReplyEngine(
         } else {
             append("最后一句是我说的，对方还没回。不要回复自己这句话；如果必须写，就接着往下说一句。")
         }
+
+        // 最后一行再提一遍：模型对**文末**的指令最敏感，
+        // 前面那段（在"最近的对话"之前）经常被样例的短句语感盖过去。
+        if (ask) append("\n（这条的末尾要真的写出一个问题。）")
     }
 
     // ------------------------------------------------------------------ 用量
@@ -726,6 +780,9 @@ class ReplyEngine(
 
     private companion object {
         const val MAX_ATTEMPTS = 2
+
+        /** [lastHit] 的哨兵值：这次不是"命中禁词"，而是"要求了提问却没问"。 */
+        const val ASK_MISSED = "\u0000ask-missed"
         /**
          * 给模型看最近几条。
          *

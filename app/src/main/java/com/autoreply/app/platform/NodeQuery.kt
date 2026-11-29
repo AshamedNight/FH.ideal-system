@@ -315,9 +315,23 @@ object NodeQuery {
         // **再卡长度**：真人被这套规则误伤的典型是「你怎么还没回复我」（10 字），
         // 而平台文案基本都是完整的一句推销，很少短于 14 字。
         // 有了这个门槛，"还没回复""金币"这些词才敢放进词表。
-        if (t.length < 14) return false
+        if (t.length < 14) {
+            // 但**短的平台标签**要单独拦：心遇在每个对方气泡下面挂一行
+            // 「回复赚积分」，只有 5 个字，长度门槛根本挡不住；
+            // 而消息选择器在没有 id 时会退回 `className=TextView`，于是它被当成
+            // 对方说的话，草稿就变成在回答"回复赚积分"（真机 2026-11-29）。
+            // 这几个短语真人几乎不可能整句照抄，所以短句命中即丢。
+            return SHORT_NOTICE_HINTS.any { t.contains(it) }
+        }
         return SYSTEM_NOTICE_HINTS.any { t.contains(it) }
     }
+
+    /** 平台挂在气泡旁边的小标签（3~8 个字，比正文短得多）。 */
+    private val SHORT_NOTICE_HINTS = listOf(
+        "回复赚积分", "回复领积分", "回复得积分", "回复可赚积分", "赚积分",
+        "对方正在输入", "正在输入",
+        "查看更多", "展开全文",
+    )
 
     /** 平台自己的发送者名。真人不会自称这些，所以不看长度直接丢。 */
     private val SYSTEM_SENDERS = listOf(
