@@ -32,6 +32,17 @@ class ReplyEngine(
     private val persona: Persona,
 ) {
 
+    /**
+     * 上一次生成关于"要不要带提问"的判定说明。
+     *
+     * 存在的理由很具体：用户把概率调到 100 还是没看到提问，而界面上
+     * 完全没有线索区分"开关关了 / 还在间隔里 / 演练模式直出"。
+     * 把判定原因写出来，一眼就知道该改哪个。
+     */
+    @Volatile
+    var lastAskNote: String = ""
+        private set
+
     sealed class Result {
         /**
          * [inputTokens]/[outputTokens] 是这一次**累计**（重写也算钱），来自服务端 usage，网关不返回时为 0。
@@ -182,13 +193,38 @@ class ReplyEngine(
         //
         // 两个条件缺一不可 —— 只有概率的话，连着三轮命中就会连着追问三轮，
         // 对方的感觉从"会聊天"变成"查户口"。间隔是硬闸门。
-        val ask = config.askAfterReply &&
-            config.askChance > 0 &&
-            Random.nextInt(100) < config.askChance &&
-            (
-                config.askGapMinutes <= 0 ||
-                    System.currentTimeMillis() - config.lastAskAt >= config.askGapMinutes * 60_000L
-                )
+        //
+        // 但 **概率 100 是"每条都问"的明确选择**，间隔不再拦它：
+        // 真机上用户把概率拉到 100 发现还是没问，第一反应就是"功能坏了"。
+        // 想让 100% 也节流，把概率降到 99，语义比暗地里加闸门清楚。
+        val askGapMs = config.askGapMinutes * 60_000L
+        val sinceAsk = System.currentTimeMillis() - config.lastAskAt
+        val ask = when {
+            !config.askAfterReply -> {
+                lastAskNote = "不问：开关关着（面板「风格」页或设置里打开）"
+                false
+            }
+            config.askChance <= 0 -> {
+                lastAskNote = "不问：概率是 0"
+                false
+            }
+            config.drillMode -> {
+                lastAskNote = "不问：演练模式用样例回复，样例里没有提问"
+                false
+            }
+            config.askChance < 100 && askGapMs > 0 && sinceAsk < askGapMs -> {
+                lastAskNote = "不问：距上次提问才 ${sinceAsk / 60_000} 分钟（间隔 ${config.askGapMinutes} 分钟）"
+                false
+            }
+            config.askChance < 100 && Random.nextInt(100) >= config.askChance -> {
+                lastAskNote = "不问：概率未命中（${config.askChance}%）"
+                false
+            }
+            else -> {
+                lastAskNote = "会问"
+                true
+            }
+        }
 
         // system 里只放**稳定**的字数上限（config 的基准值）。
         // 自适应出来的那个数是随对方消息长度变的，放进 system 等于每次都换一份前缀 ——

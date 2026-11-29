@@ -384,6 +384,8 @@ class MainActivity : Activity() {
                         }
                     )
                     append('\n')
+                    // 提问判定：概率调到 100 却没问时，这一行是唯一的解释。
+                    append("  提问：").append(flow.lastAskNote).append('\n')
                 }
 
                 when (outcome) {

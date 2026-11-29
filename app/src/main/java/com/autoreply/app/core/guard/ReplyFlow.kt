@@ -84,6 +84,14 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
     private val traceBuffer = ArrayList<String>(6)
     val lastTrace: List<String> get() = traceBuffer.toList()
 
+    /**
+     * 上一次生成"要不要带提问"的判定说明（"会问" / "不问：距上次提问 3 分钟"…）。
+     *
+     * 用户把概率调到 100 却发现没问 —— 光看结果没法判断是开关、间隔还是演练模式，
+     * 所以把这句露出来，直接显示在试填输出和日志里。
+     */
+    val lastAskNote: String get() = engine.lastAskNote
+
     private fun step(line: String) {
         traceBuffer.add(line)
     }

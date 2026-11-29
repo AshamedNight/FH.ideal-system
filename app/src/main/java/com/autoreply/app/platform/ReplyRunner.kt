@@ -313,6 +313,8 @@ class ReplyRunner(
                     facts = facts,
                 )
                 val trace = flow.lastTrace
+                // 提问判定也进日志：面板上查不到"为什么这句没带问句"时，来这里找原因。
+                service.logAuto("提问：${flow.lastAskNote}")
                 mainHandler.post {
                     deliver(
                         outcome, trace, profile, peer, lastOther.text, now, dedup,
