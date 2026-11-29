@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""
+用心遇的真实 dump 验证「哪些文字会被当成聊天消息」。
+
+为什么要有这个脚本：心遇改版后消息节点没有 id，只能靠四条规则往外筛 ——
+「区域夹取 + 长度/黑名单 + 跳过 WebView 挂件 + 左右位置」。任何一条配错，
+表现都不是报错，而是**草稿在回答一句根本不是人说的话**（例如「回复赚积分」），
+或者**把我方刚说的话当成对方说的**再回一遍。这两种只能对着真 dump 才看得出来。
+
+用法：python tools/verify_xinyu_dump.py [dump文件] [--verbose]
+退出码非 0 = 有噪音漏进来了，或方向判错。
+"""
+import json
+import re
+import sys
+
+ARGS = [a for a in sys.argv[1:] if not a.startswith('-')]
+DUMP = ARGS[0] if ARGS else '心遇dump.txt'
+VERBOSE = '--verbose' in sys.argv
+
+# ---- 与 NodeQuery.kt 保持一致 ----
+SHORT_NOTICE_HINTS = ["回复赚积分", "回复领积分", "回复得积分", "回复可赚积分", "赚积分",
+                      "对方正在输入", "正在输入", "查看更多", "展开全文"]
+PLUS_POINTS = re.compile(r"^[+＋]\s*\d+(?:\.\d+)?\s*积分$")
+SYSTEM_SENDERS = ["缘分小助手", "缘分天使", "丘比特", "系统消息", "平台助手"]
+SYSTEM_NOTICE_HINTS = ["红包奖励", "金币收益", "金币", "额外红包", "分钟内回复", "有效内容",
+                       "试试热聊", "还没回复", "别错过缘分", "加深他对你的印象", "主动发一句",
+                       "搭讪礼物", "回赠礼物", "去录制", "录制交友宣言", "解锁", "领取",
+                       "互聊", "亲密度", "养火花"]
+TIME_ONLY = re.compile(r"^(\d{1,2}:\d{2}(:\d{2})?|今天\s*\d{1,2}:\d{2}|昨天\s*\d{1,2}:\d{2}|"
+                       r"刚刚|\d+\s*分钟前|\d{4}-\d{2}-\d{2}\s*\d{1,2}:\d{2})$")
+DATE_ONLY = re.compile(r"^(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2})$")
+
+PROFILES = json.load(open('app/src/main/assets/profiles.json', encoding='utf-8'))
+XINYU = PROFILES['com.netease.moyi']
+EXCLUDE = XINYU.get('exclude', [])
+RATIO = XINYU.get('mineMinLeftRatio', 1 / 3)
+
+LINE = re.compile(
+    r'^(?P<cls>[A-Za-z0-9_.]+)\s+'
+    r'(?:#(?P<vid>[A-Za-z0-9_-]+)\s+)?'
+    r'(?:"(?P<text>[^"]*)")?\s*'
+    r'\[(?P<l>-?\d+),(?P<t>-?\d+),(?P<r>-?\d+),(?P<b>-?\d+)\]'
+)
+
+
+def looks_like_system_notice(t: str) -> bool:
+    t = t.strip()
+    if any(s in t for s in SYSTEM_SENDERS):
+        return True
+    if len(t) < 14:
+        if PLUS_POINTS.match(t):
+            return True
+        return any(h in t for h in SHORT_NOTICE_HINTS)
+    return any(h in t for h in SYSTEM_NOTICE_HINTS)
+
+
+def is_real_message(t: str) -> bool:
+    t = t.strip()
+    if not t:
+        return False
+    if TIME_ONLY.match(t) or DATE_ONLY.match(t):
+        return False
+    return not looks_like_system_notice(t)
+
+
+def main():
+    raw = open(DUMP, encoding='utf-8', errors='replace').read().split('\n')
+
+    width = 1080
+    area_top, area_bottom = 0, 10 ** 9
+    for s in raw:
+        m = re.search(r'\[(\d+),(\d+),(\d+),(\d+)\]', s)
+        if s.startswith('FrameLayout') and m:
+            width = int(m.group(3))
+            break
+    for s in raw:
+        m = re.search(r'\[(\d+),(\d+),(\d+),(\d+)\]', s)
+        if not m:
+            continue
+        if '#header_container' in s:
+            area_top = int(m.group(4))
+        if '#bottom_container' in s:
+            area_bottom = int(m.group(2))
+
+    # 按缩进还原父子关系：WebView / HorizontalScrollView 里的文字（挂件、快捷语）全部不算
+    kept, dropped = [], []
+    stack = []   # [(indent, noise)]
+    for s in raw:
+        if not s.strip() or s.lstrip().startswith('#'):
+            continue
+        indent = len(s) - len(s.lstrip())
+        m = LINE.match(s.strip())
+        if not m:
+            continue
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        parent_noise = stack[-1][1] if stack else False
+        cls = m.group('cls')
+        noise = parent_noise or 'WebView' in cls or 'HorizontalScrollView' in cls
+        stack.append((indent, noise))
+
+        text = (m.group('text') or '').strip()
+        if not text:
+            continue
+        node = {
+            'text': text, 'l': int(m.group('l')), 't': int(m.group('t')),
+            'r': int(m.group('r')), 'b': int(m.group('b')),
+            'hidden': ' hidden' in ' ' + s,
+        }
+        if node['hidden']:
+            dropped.append((node, 'hidden'))
+        elif noise:
+            dropped.append((node, 'inside-webview'))
+        elif node['r'] - node['l'] <= 0 or node['b'] - node['t'] <= 0:
+            dropped.append((node, 'zero-size'))
+        elif node['t'] < area_top or node['b'] > area_bottom:
+            dropped.append((node, 'outside-area'))
+        elif any(x in node['text'] for x in EXCLUDE):
+            dropped.append((node, 'exclude'))
+        elif not is_real_message(node['text']):
+            dropped.append((node, 'system-notice'))
+        else:
+            node['mine'] = node['l'] >= int(width * RATIO)
+            kept.append(node)
+
+    kept.sort(key=lambda x: x['t'])
+
+    print(f"区域 top={area_top} bottom={area_bottom}  屏宽={width}  "
+          f"我方阈值 left>={int(width * RATIO)} (ratio={RATIO})")
+    print(f"保留 {len(kept)} 条，丢弃 {len(dropped)} 条\n")
+    print("会被当成对话的：")
+    for n in kept:
+        print(f"  [{'我' if n['mine'] else '对方'}] {n['text']}  (left={n['l']})")
+
+    if VERBOSE:
+        print("\n丢弃明细：")
+        for n, why in dropped:
+            print(f"  ({why:15}) {n['text'][:36]}")
+
+    expect = {"我不忙啊": False, "周末不忙一般几点睡啊？": True,
+              "不知道呢": False, "没有时间呢": False}
+    ok = True
+    got = {n['text']: n['mine'] for n in kept}
+    for text, mine in expect.items():
+        if text not in got:
+            print(f"\n✗ 该读到的消息没读到：{text}")
+            ok = False
+        elif got[text] != mine:
+            print(f"\n✗ 方向判错：{text} 应该是「{'我' if mine else '对方'}」")
+            ok = False
+    extra = [t for t in got if t not in expect]
+    if extra:
+        print("\n✗ 有不该出现的文字混进来了：", extra)
+        ok = False
+
+    print("\n通过" if ok else "\n未通过：先改 NodeQuery / profiles.json 再重跑")
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

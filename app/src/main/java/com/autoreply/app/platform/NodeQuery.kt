@@ -171,7 +171,16 @@ object NodeQuery {
         //
         // 气泡的**起始边**是稳定的：对方从左侧起（约 180~195），
         // 我从右侧起（600+）。所以看左边缘落在不在屏幕左三分之一内。
-        val mineFromLeft = rootRect.width() / 3
+        //
+        // 但"三分之一"只是多数平台的巧合。心遇改版后我方气泡的 left 是 312/1080（0.29），
+        // 也落在三分之一以内 —— 于是我方说的话整段被当成对方说的（真机 2026-11-29）。
+        // 所以允许平台在 profiles.json 里给 `mineMinLeftRatio` 覆盖；不配就还是三分之一，
+        // 老平台行为完全不变。
+        val mineFromLeft = if (profile.mineMinLeftRatio > 0f) {
+            (rootRect.width() * profile.mineMinLeftRatio).toInt()
+        } else {
+            rootRect.width() / 3
+        }
 
         val raw = ArrayList<ChatMessage>()
         // 同一个 id 常常同时打在容器和文本节点上（抖音私信页的 #content_layout
@@ -321,6 +330,9 @@ object NodeQuery {
             // 而消息选择器在没有 id 时会退回 `className=TextView`，于是它被当成
             // 对方说的话，草稿就变成在回答"回复赚积分"（真机 2026-11-29）。
             // 这几个短语真人几乎不可能整句照抄，所以短句命中即丢。
+            // 再加一条形状规则：`+0.80积分` 这种"奖励结算"文案，长度只有 6~8 字，
+            // 但绝不是人说的话（心遇每个对方气泡下面挂一条）。
+            if (PLUS_POINTS.matches(t)) return true
             return SHORT_NOTICE_HINTS.any { t.contains(it) }
         }
         return SYSTEM_NOTICE_HINTS.any { t.contains(it) }
@@ -332,6 +344,9 @@ object NodeQuery {
         "对方正在输入", "正在输入",
         "查看更多", "展开全文",
     )
+
+    /** 心遇的奖励结算行：`+0.80积分` / `+12积分`。 */
+    private val PLUS_POINTS = Regex("""^[+＋]\s*\d+(?:\.\d+)?\s*积分$""")
 
     /** 平台自己的发送者名。真人不会自称这些，所以不看长度直接丢。 */
     private val SYSTEM_SENDERS = listOf(
@@ -345,6 +360,9 @@ object NodeQuery {
         "别错过缘分", "加深他对你的印象", "主动发一句",
         "搭讪礼物", "回赠礼物",
         "去录制", "录制交友宣言", "解锁", "领取",
+        // 心遇的活动条：气泡区里插一条「再连续互聊1天，可点亮 火花标识 养火花拿奖励」，
+        // 它左对齐、长度也够，长得和对方消息一模一样。
+        "互聊", "亲密度", "养火花",
     )
 
     /**

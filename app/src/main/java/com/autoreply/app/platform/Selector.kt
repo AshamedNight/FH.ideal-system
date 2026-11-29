@@ -144,6 +144,20 @@ data class PlatformProfile(
      */
     val areaTop: List<Selector> = emptyList(),
     val areaBottom: List<Selector> = emptyList(),
+
+    /**
+     * 「我方气泡的左边缘」从屏幕宽度的哪个比例开始算（0~1；0 = 用默认的 1/3）。
+     *
+     * 为什么需要：位置判定原来固定用 `left < 宽/3 → 对方`。心遇改版后实测（1080 宽）：
+     * 对方气泡文字 left≈240（0.22），**我方 left≈312（0.29）** —— 两个都小于 360，
+     * 于是**我方说的话被全部判成对方说的**。后果很具体：模型看到自己刚问的
+     * 「周末不忙一般几点睡啊？」成了"对方的话"，再生成时就去回答它，
+     * 看起来像胡言乱语（真机 2026-11-29）。
+     *
+     * 心遇配 0.26 正好把两者分开（对方 0.22 < 0.26 ≤ 我方 0.29）。
+     * 不配 = 老平台行为完全不变。
+     */
+    val mineMinLeftRatio: Float = 0f,
 ) {
     val isConfigured: Boolean
         get() = input.isNotEmpty() || message.isNotEmpty() || clipboardPreferred || readFallback
@@ -194,6 +208,8 @@ object Profiles {
                     readFallback = o.optBoolean("readFallback", false),
                     areaTop = o.selectors("areaTop"),
                     areaBottom = o.selectors("areaBottom"),
+                    mineMinLeftRatio = o.optDouble("mineMinLeftRatio", 0.0)
+                        .toFloat().coerceIn(0f, 0.9f),
                 )
             }
         } catch (e: Exception) {

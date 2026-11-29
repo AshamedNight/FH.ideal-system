@@ -16,6 +16,7 @@
 #  10. 会话记忆的接缝算法（Python 复刻 + 7 种窗口形状）
 #  11. 事实抽取的正则（"她 28 岁"这类，错了不报错）
 #  12. 平台类漏 import（ScrollView / AlertDialog…）
+#  13. 心遇 dump 的消息抽取（噪音 / 左右判定）
 #
 # 用法：bash tools/precheck.sh
 # 退出码非 0 就别 push。
@@ -151,10 +152,23 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 13. 心遇 dump：读出来的到底是不是人话 =="
+# 心遇的消息节点没有 id，全靠「区域 + 长度/黑名单 + 跳过 WebView + 左右位置」筛。
+# 配错不会报错，只会让草稿去回答「回复赚积分」，或把我方说的话当成对方的。
+if [ -f 心遇dump.txt ]; then
+    if command -v python >/dev/null 2>&1; then
+        python tools/verify_xinyu_dump.py 心遇dump.txt || fail=1
+    else
+        say "  （没有 python，跳过）"
+    fi
+else
+    say "  （没有 心遇dump.txt，跳过 —— 抓一份放根目录就能启用）"
+fi
+
 
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」，其余类型错误仍只能靠 CI。"
