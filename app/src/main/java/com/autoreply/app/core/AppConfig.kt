@@ -332,6 +332,52 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putInt(KEY_BURST_MAX, value.coerceIn(2, 3)).apply()
 
     /**
+     * 回完主动提一个问题。
+     *
+     * 为什么需要：模型只会接话，不会往下推 —— 对方说「在家待着」，
+     * 它回「在家挺好的」，话就断了，接下来只能等对方再开口。
+     * 真人这时候会顺手递个话头（"在家都干嘛"），一轮下来话题是往前走的。
+     *
+     * 默认开、但**不是每次都问**（见 [askChance]）：每句都追问像查户口。
+     */
+    var askAfterReply: Boolean
+        get() = sp.getBoolean(KEY_ASK, true)
+        set(value) = sp.edit().putBoolean(KEY_ASK, value).apply()
+
+    /** 这次生成有多大概率在结尾带一个问题（0~100）。0 = 从不问。 */
+    var askChance: Int
+        get() = sp.getInt(KEY_ASK_CHANCE, 45).coerceIn(0, 100)
+        set(value) = sp.edit().putInt(KEY_ASK_CHANCE, value.coerceIn(0, 100)).apply()
+
+    /**
+     * 两次主动提问之间至少隔几分钟（0 = 不限）。
+     *
+     * 光有概率不够：连着三次都命中的话，对方会连着三轮被问 "你呢"。
+     * 这个间隔是硬闸门，概率命中了也还得等够时间。
+     */
+    var askGapMinutes: Int
+        get() = sp.getInt(KEY_ASK_GAP, 8).coerceIn(0, 240)
+        set(value) = sp.edit().putInt(KEY_ASK_GAP, value.coerceIn(0, 240)).apply()
+
+    /** 上一次真正带上提问的时间（毫秒），用来算 [askGapMinutes]。 */
+    var lastAskAt: Long
+        get() = sp.getLong(KEY_ASK_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_ASK_AT, value).apply()
+
+    /**
+     * 自己准备的问题（一行一个）。留空则用内置话题库。
+     *
+     * 这些**不是原样拼到末尾**的 —— 它们作为素材给模型挑，模型自己组织成一句自然的话。
+     * 原样拼的话，「哈哈」后面接一句「你平时几点睡」会非常生硬。
+     */
+    var askLines: List<String>
+        get() = (sp.getString(KEY_ASK_LINES, "") ?: "")
+            .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        set(value) = sp.edit()
+            .putString(KEY_ASK_LINES, value.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n"))
+            .apply()
+
+    /**
      * 目标平台包名，可多个（一行一个）。
      *
      * 这个产品不是只服务一个平台，所以包名从一开始就是集合而不是单值。
@@ -556,6 +602,13 @@ class AppConfig(context: Context) {
         private const val KEY_GREETING_M3 = "greeting_multi_3"
         private const val KEY_BURST_CHANCE = "burst_chance"
         private const val KEY_BURST_MAX = "burst_max"
+
+        // 回完主动提问
+        private const val KEY_ASK = "ask_after_reply"
+        private const val KEY_ASK_CHANCE = "ask_chance"
+        private const val KEY_ASK_GAP = "ask_gap_minutes"
+        private const val KEY_ASK_AT = "ask_last_at"
+        private const val KEY_ASK_LINES = "ask_lines"
         private const val KEY_ENERGY_LOCKED = "energy_locked"
         private const val KEY_TIME_OF_DAY = "time_of_day"
         private const val KEY_ENERGY_VALUE = "energy_locked_value"

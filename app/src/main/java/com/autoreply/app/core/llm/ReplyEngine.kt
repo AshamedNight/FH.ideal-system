@@ -177,12 +177,25 @@ class ReplyEngine(
         // **掷骰子只发生在这一处**，所以同一次生成里重试的几次都保持同一策略，
         // 不会"第一次单条、重写时又变三条"。
         val burst = config.burstChance > 0 && Random.nextInt(100) < config.burstChance
+
+        // 回完递个话头：概率命中 **且** 距上次提问够久。
+        //
+        // 两个条件缺一不可 —— 只有概率的话，连着三轮命中就会连着追问三轮，
+        // 对方的感觉从"会聊天"变成"查户口"。间隔是硬闸门。
+        val ask = config.askAfterReply &&
+            config.askChance > 0 &&
+            Random.nextInt(100) < config.askChance &&
+            (
+                config.askGapMinutes <= 0 ||
+                    System.currentTimeMillis() - config.lastAskAt >= config.askGapMinutes * 60_000L
+                )
+
         // system 里只放**稳定**的字数上限（config 的基准值）。
         // 自适应出来的那个数是随对方消息长度变的，放进 system 等于每次都换一份前缀 ——
         // 上游按字面命中缓存，一个字变了就整段重算，费用照样翻倍。
         // 自适应值改在 buildUser 里给（见"这一条的长度"那一段）。
         val system = buildSystem(persona, config.maxReplyChars)
-        val baseUser = buildUser(turns, burst, facts)
+        val baseUser = buildUser(turns, burst, facts, ask)
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
         var lastHit = ""
@@ -239,6 +252,11 @@ class ReplyEngine(
 
             val hit = (persona.tabooWords + userBanned).firstOrNull { text.contains(it) }
             if (hit == null) {
+                // 只要这一次指令下发成功就记时间（不管模型有没有真问出来）。
+                // 为什么不判"文本里有没有问号"：模型会用「说说你那边」这种不带问号的问法，
+                // 按问号判会误判成"没问"→ 下一轮又问，反而更容易变成连珠炮。
+                // 宁可漏问一轮，也不要连续追问。
+                if (ask) config.lastAskAt = System.currentTimeMillis()
                 // 分条：模型按提示用换行分开的几句，各自是一条要发出去的消息。
                 // 只有真的拆出 2 条以上才走 parts —— 只回了一条就和普通回复完全一样。
                 if (burst) {
@@ -491,6 +509,7 @@ class ReplyEngine(
         turns: List<Turn>,
         burst: Boolean = false,
         facts: List<String> = emptyList(),
+        ask: Boolean = false,
     ): String = buildString {
         // 现在几点。放这里而不是 system：system 变动会让整段缓存失效（见上面的注释）。
         // 模型自己没有时钟，不说的话它早上九点也在讲"刚下班"。
@@ -576,6 +595,31 @@ class ReplyEngine(
             appendLine("- 每条都是能独立成立的短句，不超过 20 字，别用「1.」「-」这类列表符号")
             appendLine("- 顺序按你想说的先后，第一行最要紧")
             appendLine("- 一句话就能说完的，就只回一行 —— 不要为了凑条数硬拆")
+            appendLine()
+        }
+
+        // 回完递个话头。**也放 user**，理由同上：这是按概率出现的指令。
+        //
+        // 为什么交给模型组织、而不是把问题原样拼在末尾：
+        // 「哈哈」后面直接接「你平时几点睡」非常生硬。要让模型先说自己的、
+        // 再顺势把问题递出去，这一句才像人说的话。
+        if (ask) {
+            appendLine("# 回完递个话头")
+            appendLine("这一条回完之后，末尾留一个**具体**的问题，把话递回给对方：")
+            appendLine("- 只问一个点，一句话，不要连问两个")
+            appendLine("- 问对方顺着就能答的（几点 / 什么 / 哪个），别问「你觉得呢」这种空话")
+            appendLine(
+                if (burst) "- 分几条发的话，问题放在最后一条"
+                else "- 问题就接在你这句后面，自然过渡，不要另起一段"
+            )
+            // 唯一该压住提问的场合：对方正在说难受的事。
+            // 那时候追问"那你平时几点睡"显得完全没在听 —— 先接住情绪比递话头重要。
+            appendLine("- 例外：如果对方在倾诉、抱怨、说自己难受，这一条**不要**提问，先接住情绪")
+            val pool = config.askLines.ifEmpty { TopicBank.ALL.map { it.text } }
+            if (pool.isNotEmpty()) {
+                appendLine("可以从这些里挑一个，也可以自己写同类的：")
+                pool.shuffled().take(6).forEach { appendLine("- $it") }
+            }
             appendLine()
         }
 

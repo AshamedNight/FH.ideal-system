@@ -376,6 +376,9 @@ class AutoReplyImeService : InputMethodService() {
                     // 面板上放这个开关，是为了不用来回切回 App 设置页。
                     // 注意他趣不需要开：它读降级、写仍走输入法（点一下输入框就填）。
                     chip("剪贴板", { cfg.clipboardOnly }) { cfg.clipboardOnly = !cfg.clipboardOnly },
+                    // 回完是否主动提一个问题。放在这里，是因为它属于"这一阵怎么聊"，
+                    // 边聊边想改，不该逼人退回 App 设置页。
+                    chip("提问", { cfg.askAfterReply }) { cfg.askAfterReply = !cfg.askAfterReply },
                 )
             )
             addView(

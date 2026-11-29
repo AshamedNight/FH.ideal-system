@@ -432,6 +432,49 @@ class SettingsActivity : Activity() {
                 "设成 0 关掉。"
         ))
 
+        // ---- 回完主动提问 ----
+        //
+        // 动机：模型只会接话，不会往下推。对方说「在家待着」，它回「在家挺好的」，
+        // 话就断了，接下来只能等对方再开口。真人这时候会顺手递个话头。
+        root.addView(section("回完主动提一个问题"))
+        root.addView(
+            check("回完在末尾提一个具体的问题", config.askAfterReply) {
+                config.askAfterReply = it
+            }
+        )
+        root.addView(
+            note(
+                "模型原来只会接话：对方说「在家待着」→ 它回「在家挺好的」，然后就没了。\n" +
+                    "现在会让它在回完之后**把话递回去**（「在家都干嘛」这种），一轮下来话题是往前走的。\n\n" +
+                    "两个闸门，缺一不可：概率命中 **且** 距上次提问够久。" +
+                    "只有概率的话，连着三轮命中就会连着追问三轮 —— 那从「会聊天」变成「查户口」。"
+            )
+        )
+        root.addView(field("askChance", "这次生成带提问的概率 %（0 = 从不）", config.askChance.toString(), InputType.TYPE_CLASS_NUMBER))
+        root.addView(field("askGapMinutes", "两次提问至少隔几分钟（0 = 不限）", config.askGapMinutes.toString(), InputType.TYPE_CLASS_NUMBER))
+        root.addView(multi("askLines", config.askLines.joinToString("\n"), 5))
+        root.addView(
+            note(
+                "自己准备的问题，一行一个。**留空就用内置话题库**（日常/工作/兴趣/感情/见面）。\n" +
+                    "这些不会被原样拼到末尾 —— 它们是素材，模型自己组织成一句话。" +
+                    "直接拼的话，「哈哈」后面突然来一句「你平时几点睡」会非常生硬。"
+            )
+        )
+        root.addView(action("载入 8 条示例（可以随便改）") {
+            inputs["askLines"]?.setText(
+                listOf(
+                    "你今天忙到几点了",
+                    "你那边天气怎么样",
+                    "你平时几点睡啊",
+                    "周末一般都干嘛",
+                    "你做什么工作的",
+                    "平时刷手机都看啥",
+                    "你会做饭吗",
+                    "附近有什么好吃的推荐吗",
+                ).joinToString("\n")
+            )
+        })
+
         root.addView(section("输入法（可选，但某些平台必须）"))
         root.addView(action("去切换默认输入法") {
             // 直接跳到系统输入法设置页。没有公开 API 能"自动切"，
@@ -530,6 +573,10 @@ class SettingsActivity : Activity() {
         config.maxReplyChars = intOf("maxReplyChars", config.maxReplyChars)
         config.burstChance = intOf("burstChance", config.burstChance)
         config.burstMax = intOf("burstMax", config.burstMax)
+        // 回完主动提问
+        config.askChance = intOf("askChance", config.askChance)
+        config.askGapMinutes = intOf("askGapMinutes", config.askGapMinutes)
+        config.askLines = textOf("askLines").split('\n')
 
         Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
         finish()
