@@ -306,6 +306,13 @@ class MainActivity : Activity() {
         // 只能等满 30 分钟，或者等对方再发一句。
         //
         // 代价是连点两次会得到两条意思相近的草稿；手动本来就是一次一击，换得来。
+        // 最后一条是我方发的（刚发完、或点得快时界面还没刷新到最后一条）→ 不生成。
+        // 这一下拦在生成之前，省一次调用，也给个立刻能看懂的提示。
+        if (messages.lastOrNull()?.fromOther != true) {
+            output.text = "最后一句是你发的，等对方回了再生成。"
+            return
+        }
+
         val wasHandled = dedup.isDuplicate(peer, lastOther.text, now)
 
         output.text = buildString {
@@ -319,6 +326,12 @@ class MainActivity : Activity() {
         // 之前用的是"上次生成草稿"的时间，导致连点几次测试（一条都没发）就被判成
         // 「20 秒前刚说过话 -0.25」，分数一路往下掉，最后每条都判"不回"。
         val lastSent = SentTracker(this).lastConfirmedAt
+        // 刚发过（30 秒内）又要回同一条旧消息 —— "点得快"那一下最容易撞：
+        // 我方气泡还没渲染出来，界面里"最后一条"仍是对方那句，再生成就是回自己。
+        if (wasHandled && lastSent > 0L && now - lastSent < 30_000L) {
+            output.text = "刚发过一条，等对方回了再生成。"
+            return
+        }
         val selfAgo = if (lastSent <= 0L) {
             Int.MAX_VALUE
         } else {

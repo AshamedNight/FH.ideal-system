@@ -233,9 +233,18 @@ class ReplyRunner(
         // 而这个会话你其实什么都没发出去。手动重来会多花一次 token，
         // 那是用户自己选的，比"点了没反应"便宜得多。
         val repeated = dedup.isDuplicate(peer, lastOther.text, now)
-        if (repeated && !manual) {
+        // 刚发过（30 秒内）又对同一条旧消息下手 —— 这就是"点得快"那一下：
+        // 我方气泡可能还没渲染出来，读到的"最后一条"仍是对方那句旧的，
+        // 再生成就是在回复自己刚说完的话。
+        // 手动例外只给"真的卡住了想重来"的场合，不给"刚发完又点了一下"。
+        val justSent = SentTracker(service).lastConfirmedAt.let {
+            it > 0 && now - it < 30_000L
+        }
+        if (repeated && (!manual || justSent)) {
             val who = peer.ifEmpty { "这个会话" }
-            finish(emptyList(), "", "「$who」这条已经处理过（30 分钟内不重复）", false, false, onDone)
+            val why = if (justSent) "刚发过一条，等对方回了再生成" else
+                "「$who」这条已经处理过（30 分钟内不重复）"
+            finish(emptyList(), "", why, false, false, onDone)
             return
         }
 
