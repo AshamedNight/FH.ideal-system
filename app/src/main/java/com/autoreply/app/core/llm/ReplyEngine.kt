@@ -299,8 +299,9 @@ class ReplyEngine(
             val user = when {
                 attempt == 1 -> baseUser
                 lastHit == REINFORCE -> baseUser + reinforceTail
-                else -> baseUser + "\n\n# 上一次的回答有问题\n" +
-                    "上一次用了「$lastHit」这种不该出现的表达。换一种说法重写，不要重复同样的内容。"
+                else -> baseUser + "\n\n# 上一次的回答被拦截了\n" +
+                    "回复里绝对不能出现「$lastHit」这几个字（哪怕对方刚提到过也不行）。" +
+                    "直接换一种说法或用代称（比如「你们公司」「那块」「那个」）重写一句，不要再包含「$lastHit」。"
             }
 
             // 每轮重新组装：system（字节级稳定，缓存友好）+ 历史 + 本轮指令
@@ -354,7 +355,7 @@ class ReplyEngine(
                 continue
             }
 
-            val hit = (persona.tabooWords + userBanned).firstOrNull { text.contains(it) }
+            val hit = hitTaboo(text, persona.tabooWords, userBanned)
             if (hit == null) {
                 // 两个"内容不合格"的判据，合并进**一次**补写：
                 //
@@ -503,6 +504,21 @@ class ReplyEngine(
             return "对方只回了几个字，你写得太长"
         }
         return null
+    }
+
+    /**
+     * 输出侧禁忌词判定。
+     *
+     * 用户在设置里手填的 [userBanned] 始终按子串严格拦；
+     * 人设自带的 [personaTaboo] 里，兼容老预设留下的单词「机器人」——
+     * 真机踩坑（2026-11-30）：对方说自己在「机器人公司」上班，模型顺嘴回一句就被「机器人」连拦两次卡死。
+     * 「机器人」本意是防自曝，只拦「我是机器人 / AI机器人 / 自动回复机器人」这类自曝句式，不误杀正常名词。
+     */
+    private fun hitTaboo(text: String, personaTaboo: List<String>, userBanned: List<String>): String? {
+        userBanned.firstOrNull { text.contains(it) }?.let { return it }
+        return personaTaboo.firstOrNull { w ->
+            if (w == "机器人") BOT_SELF_EXPOSE.containsMatchIn(text) else text.contains(w)
+        }
     }
 
     private val NEGATION_FRAME = Regex("""不是[^。！？\n]{1,14}[，,]\s*而是""")
@@ -1090,6 +1106,7 @@ class ReplyEngine(
         private val LIST_MARKER = Regex("""(?m)^\s*[1-3][.、]""")
         private val EMOJI = Regex("[\uD83C-\uDBFF\uDC00-\uDFFF\u2600-\u27BF]")
         private val BIG_LAUGH = Regex("哈{4,}")
+        private val BOT_SELF_EXPOSE = Regex("""(我是|是个|当成|像个|AI|人工智能|自动回复)\s*机器人""")
 
         /**
          * 每个会话上次提问的时刻。

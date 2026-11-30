@@ -28,6 +28,7 @@ NEGATION_FRAME = re.compile(r"不是[^。！？\n]{1,14}[，,]\s*而是")
 LIST_MARKER = re.compile(r"(?m)^\s*[1-3][.、]")
 EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
 BIG_LAUGH = re.compile(r"哈{4,}")
+BOT_SELF_EXPOSE = re.compile(r"(我是|是个|当成|像个|AI|人工智能|自动回复)\s*机器人")
 
 TAGS = ["总之", "一句话说", "说到底", "综上所述", "总结一下",
         "希望对你有帮助", "如果你想的话", "我还可以帮你", "需要的话我",
@@ -116,6 +117,16 @@ def main():
         got = ooc_of(text, "", emoji=emoji_val)
         hit = got is not None
         cases.append((f"oocOf(emoji)：{desc}", hit == want_hit, f"实际 {got!r}"))
+
+    # ---- 「机器人」防误杀：聊机器人公司/扫地机器人不拦，自曝仍拦 ----
+    for desc, text, want_hit in [
+        ("聊机器人公司不误杀", "机器人公司听起来挺厉害啊，你们主要做什么方向的？", False),
+        ("聊扫地机器人不误杀", "扫地机器人确实省事", False),
+        ("自曝我是机器人必拦", "你好，我是机器人助手", True),
+        ("自曝AI机器人必拦", "我只是一个AI机器人", True),
+    ]:
+        hit = bool(BOT_SELF_EXPOSE.search(text))
+        cases.append((f"hitTaboo(机器人)：{desc}", hit == want_hit, f"实际 {hit}"))
 
     for desc, cond, detail in cases:
         print(("  ✓ " if cond else "  ✗ ") + desc + ("" if cond else f"  ({detail})"))
