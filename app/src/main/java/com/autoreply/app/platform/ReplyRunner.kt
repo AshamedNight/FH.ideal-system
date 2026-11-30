@@ -98,21 +98,45 @@ class ReplyRunner(
         val readFallback = config.clipboardOnly || profile.readFallback || profile.clipboardPreferred
 
         var messages = NodeQuery.readMessages(root, profile)
-        // 读空先重读一次，别急着下结论。
+        // 如果 targetRoot 读空，先检查同包名的其他窗口（平台浮层/挂件常把焦点窗口抢走）
+        if (messages.isEmpty()) {
+            for (cand in service.allTargetRoots()) {
+                if (cand.packageName?.toString() != pkg) continue
+                val alt = NodeQuery.readMessages(cand, profile, scrollToBottom = false)
+                if (alt.isNotEmpty()) {
+                    root = cand
+                    messages = alt
+                    break
+                }
+            }
+        }
+        // 读空先补救，别急着下结论。
         //
-        // 真机现象（心遇）：IME 面板刚弹出来时，目标 App 的列表节点会短暂缺失，
-        // 读一次是空的，状态行就报"还在加载"—— 而屏幕上明明有消息，
-        // 再点一次又好了。窗口切换/焦点变化那一两百毫秒就是这样。
-        // 这里等一拍、换一份新的根节点再读，把这类瞬时缺失挡掉。
-        // 只在**手动**点击时重读。自动触发是事件驱动的，界面一变还会再来一次，
-        // 为了它在这睡 400 毫秒只会拖慢主线程；而手动点击是一次性的，
-        // 用户正盯着屏幕等结果，这一拍值得。
+        // 两种真机高发场景：
+        //   ① 底部全被平台系统卡占满（同城夜聊上午聊完，下午平台往底部塞家族卡 + 推荐提示 +
+        //      「来自缘分小助手」，开着输入法时底部视口里 100% 是被排除的系统提示）→
+        //      自动向上滑 1~2 页把压在上面的真实消息拉回视口，再以 scrollToBottom=false 重读。
+        //   ② IME 面板刚弹出来时列表节点瞬时缺失 → 等 400ms 换新根节点重读。
         if (messages.isEmpty() && manual) {
-            SystemClock.sleep(400)
-            root = service.targetRoot() ?: root
-            messages = NodeQuery.readMessages(root, profile)
-            if (messages.isNotEmpty()) {
-                service.logAuto("第一次没读到，重读成功（${messages.size} 条）")
+            if (NodeQuery.hasOnlyExcludedMessages(root, profile)) {
+                for (step in 1..2) {
+                    if (!NodeQuery.scrollUpOnce(root, profile)) break
+                    SystemClock.sleep(250)
+                    root = service.targetRoot() ?: root
+                    messages = NodeQuery.readMessages(root, profile, scrollToBottom = false)
+                    if (messages.isNotEmpty()) {
+                        service.logAuto("底部全是系统提示，已自动上滑 $step 次读到 ${messages.size} 条消息")
+                        break
+                    }
+                }
+            }
+            if (messages.isEmpty()) {
+                SystemClock.sleep(400)
+                root = service.targetRoot() ?: root
+                messages = NodeQuery.readMessages(root, profile, scrollToBottom = false)
+                if (messages.isNotEmpty()) {
+                    service.logAuto("第一次没读到，重读成功（${messages.size} 条）")
+                }
             }
         }
         // 上下文来源计数（重读之后再记，否则算的是第一次那份）

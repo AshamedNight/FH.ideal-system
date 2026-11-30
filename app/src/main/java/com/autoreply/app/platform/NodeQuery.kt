@@ -111,25 +111,28 @@ object NodeQuery {
      * 位置是各聊天 App 最通用的信号，比"找头像在左还是右"稳 ——
      * 头像节点经常被 App 复用或隐藏，而气泡的横向对齐不会变。
      */
-    fun readMessages(root: AccessibilityNodeInfo, profile: PlatformProfile): List<ChatMessage> {
+    fun readMessages(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        /**
+         * 是否先尝试把消息列表滚到底。
+         * 底部全被平台系统卡（家族推荐 / 缘分小助手）占满、需要向上翻回真实消息时传 false，
+         * 否则刚往上翻出来又被滚回系统卡里。
+         */
+        scrollToBottom: Boolean = true,
+    ): List<ChatMessage> {
         if (profile.message.isEmpty()) return emptyList()
 
-        // 先把消息列表滚到底。
-        //
-        // RecyclerView 只给**可视区内**的子节点渲染有效坐标：滚出视野的消息
-        // 坐标会变成负高度（实测同城夜聊：[195,1970,514,1959]，bottom < top），
-        // 下面的 `r.height() <= 0` 会把它们当无效节点跳过。
-        //
-        // 后果不是"少读一条"，而是**读到的是更早的那条** —— 于是
-        // 「最后一条是不是对方发的」判断直接错掉。真机现象：
-        // 对方刚发了文字 + 语音，程序却说「最后一条不是对方发的」，不生成草稿。
-        //
-        // 已经在底部时 scrollForward 返回 false、界面不动，不用担心抖动。
-        //
-        // 加 2 秒时间窗：读消息被调得很频繁（判定、填入、连点各一次），
-        // 每次都滚会把"用户正在往上翻历史"硬拽回底部。
+        // 先读一次当前画面：如果当前已经能看到真实消息，后面滚到底反而滚进了
+        // 满屏系统提示（例如上午聊完、下午平台往底部塞了 3 张家族/缘分小助手卡），
+        // 可以回退到这份真实消息，不至于"本来屏幕上就有、一滚反而读空"。
+        val beforeScroll = extractMessages(root, profile)
+
+        // 把消息列表滚到底：解决对方新发消息被压在视口外（负高度）导致读到旧消息的问题。
+        // 加 2 秒时间窗避免频繁把正在翻历史的用户拽回底部。
         val nowElapsed = SystemClock.elapsedRealtime()
-        if (nowElapsed - lastScrollAt > 2_000L) {
+        var scrolled = false
+        if (scrollToBottom && nowElapsed - lastScrollAt > 2_000L) {
             lastScrollAt = nowElapsed
             profile.messageList.firstOrNull()?.let { sel ->
                 val list = firstMatch(root, listOf(sel))
@@ -137,11 +140,54 @@ object NodeQuery {
                 while (guard++ < 4 &&
                     list?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
                 ) {
-                    // 一页一页滚到底；返回 false 就是到底了
+                    scrolled = true
                 }
             }
         }
+        if (!scrolled) return beforeScroll
+        val afterScroll = extractMessages(root, profile)
+        return if (afterScroll.isNotEmpty()) afterScroll else beforeScroll
+    }
 
+    /**
+     * 把消息列表向上滚一页（看更早的消息）。
+     *
+     * 真机场景（2026-11-30 同城夜聊）：上午聊过，下午平台往底部连塞家族卡、推荐提示、
+     * 「来自缘分小助手」，叠加输入法占掉半屏，底部视口里 100% 都是被排除的系统提示。
+     * 向上滚一两页把压在上面的真实消息拉回视口，再配合 `scrollToBottom = false` 读取。
+     */
+    fun scrollUpOnce(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        val list = firstMatch(root, profile.messageList) ?: return false
+        val ok = list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        if (ok) lastScrollAt = SystemClock.elapsedRealtime()
+        return ok
+    }
+
+    /**
+     * 当前屏幕是不是「命中了消息节点，但全被当系统提示排掉了」（例如底部全是「来自缘分小助手」）。
+     * 用来决定要不要自动上滑一页把被顶上去的真实消息找回来。
+     */
+    fun hasOnlyExcludedMessages(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        if (profile.message.isEmpty()) return false
+        val scope = messageScope(root, profile)
+        var matched = 0
+        var excluded = 0
+        for (sel in profile.message) {
+            val nodes = collect(scope) { sel.matches(it) }
+            for (n in nodes) {
+                val t = textOf(n)
+                if (t.isEmpty()) continue
+                matched++
+                if (profile.exclude.any { t.contains(it) } || !isRealMessage(t)) {
+                    excluded++
+                }
+            }
+            if (matched > 0) break
+        }
+        return matched > 0 && excluded == matched
+    }
+
+    private fun extractMessages(root: AccessibilityNodeInfo, profile: PlatformProfile): List<ChatMessage> {
         val scope = messageScope(root, profile)
         val rootRect = Rect()
         root.getBoundsInScreen(rootRect)
@@ -164,7 +210,7 @@ object NodeQuery {
         }
         // 方向判定不再用"左边缘三分点"——那个阈值在长消息上必然翻车
         // （我方 11 字 left=312/1080 已经贴着 0.26，多 2 字就成"对方"）。
-        // 现在的四档判据见下面 for 循环里 fromOther 的注释。
+        // 现在的五档判据见下面 for 循环里 fromOther 的注释。
 
         val raw = ArrayList<ChatMessage>()
         // 同一个 id 常常同时打在容器和文本节点上（抖音私信页的 #content_layout
@@ -201,21 +247,23 @@ object NodeQuery {
                         maxOf(1, r.height() / 2)
                 }
                 if (duplicated) continue
-                // 方向判定，四档优先级（2026-11-30 改造）：
+                // 方向判定，五档优先级（2026-11-30 增强）：
                 //
                 // 1. **id 前缀**（left_/right_）：布局语义，不随尺寸和气泡长短变化，最稳。
                 // 2. **回声表**：这段文本刚从我们这边写出去过 → 一定是我方。
-                //    任何位置判据都会被"长消息向左生长"骗到（心遇实测：我方 11 字
-                //    left=312 已经贴着阈值，再多 2 个字就翻成"对方"）。
-                // 3. **同行头像**：头像在左 = 对方，在右 = 我方。头像位置和气泡长短无关。
-                // 4. **双边留白**：我方右缘贴右，所以"右留白 < 左留白"就是我方 ——
-                //    消息越长，左留白越大、右留白越小，判据反而更准。
+                // 3. **同行结构线索**：同城夜聊头像被标成 [0,0,0,0] hidden，导致 avatarOnLeft 返回 null；
+                //    但对方行里挂着 `#fl_gold_text`（+0.93金币），且隐藏头像在 `#ccv_content` 之前（我方在之后）。
+                //    用结构线索判定，两行以上的宽 VIP 气泡（left=195, right=900）绝不会被误判成我方。
+                // 4. **同行头像**：头像在左 = 对方，在右 = 我方。头像位置和气泡长短无关。
+                // 5. **双边留白**：右留白 < 左留白 → 我方。
                 val idName = n.viewIdResourceName?.substringAfterLast('/').orEmpty()
                 val fromOther = when {
                     idName.startsWith("right_") || idName.startsWith("mine_") -> false
                     idName.startsWith("left_") || idName.startsWith("other_") -> true
                     com.autoreply.app.core.guard.EchoGuard.isEcho(t) -> false
-                    else -> avatarOnLeft(n, rootRect) ?: doubleMarginIsOther(r, rootRect, profile)
+                    else -> rowStructuralSide(n)
+                        ?: avatarOnLeft(n, rootRect)
+                        ?: doubleMarginIsOther(r, rootRect, profile)
                 }
                 raw.add(ChatMessage(t, fromOther, r))
             }
@@ -285,6 +333,54 @@ object NodeQuery {
         // 平台自己的营销提示混在同一个列表里，长得跟消息一模一样
         if (looksLikeSystemNotice(text)) return false
         return true
+    }
+
+    /**
+     * 同行结构线索判定方向（返回 true=对方，false=我方，null=不适用，交给下一档）。
+     *
+     * 专治「头像在无障碍树里是 [0,0,0,0] hidden、气泡变宽后双边留白反转」的平台
+     * （真机 2026-11-30 同城夜聊：`[195, ..., 900]` 两行 VIP 气泡 leftMargin=195 > rightMargin=180，
+     * 双边留白反判成我方 → 报「最后一条不是对方发的」）：
+     *   1. 同城夜聊 `#ccv_content` 的父容器里：
+     *      - 对方行带 `#fl_gold_text` / `#tv_gold_text`（+0.93金币），我方行绝没有；
+     *      - 对方行的隐藏头像占位 `View [0,0,0,0]` 排在 `#ccv_content` **之前**，我方排在**之后**。
+     */
+    private fun rowStructuralSide(node: AccessibilityNodeInfo): Boolean? {
+        // 往上最多找 4 层看是不是同城夜聊的 `#ccv_content` 结构
+        var ccv: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (ccv != null && depth < 5) {
+            val id = ccv.viewIdResourceName?.substringAfterLast('/').orEmpty()
+            if (id == "ccv_content") break
+            ccv = ccv.parent
+            depth++
+        }
+        val contentBox = ccv?.takeIf {
+            it.viewIdResourceName?.substringAfterLast('/') == "ccv_content"
+        } ?: return null
+
+        val rowGroup = contentBox.parent ?: return null
+        var ccvIdx = -1
+        var hiddenBefore = false
+        var hiddenAfter = false
+        for (i in 0 until rowGroup.childCount) {
+            val child = rowGroup.getChild(i) ?: continue
+            val cid = child.viewIdResourceName?.substringAfterLast('/').orEmpty()
+            if (cid == "fl_gold_text" || cid == "tv_gold_text") return true
+            if (cid == "ccv_content") {
+                ccvIdx = i
+                continue
+            }
+            val cr = Rect()
+            child.getBoundsInScreen(cr)
+            val isHiddenPlaceholder = cr.width() == 0 && cr.height() == 0
+            if (isHiddenPlaceholder) {
+                if (ccvIdx < 0) hiddenBefore = true else hiddenAfter = true
+            }
+        }
+        if (hiddenBefore && !hiddenAfter) return true
+        if (hiddenAfter && !hiddenBefore) return false
+        return null
     }
 
     /**
@@ -424,6 +520,8 @@ object NodeQuery {
         // 心遇的活动条：气泡区里插一条「再连续互聊1天，可点亮 火花标识 养火花拿奖励」，
         // 它左对齐、长度也够，长得和对方消息一模一样。
         "互聊", "亲密度", "养火花",
+        // 同城夜聊：家族推荐卡、深聊红包任务卡
+        "免费畅聊", "一键申请加入", "深聊红包",
     )
 
     /**
