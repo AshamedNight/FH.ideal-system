@@ -70,15 +70,19 @@ data class Persona(
     /** 把语气参数换算成给模型的具体要求。 */
     fun styleRules(maxChars: Int): String = buildString {
         appendLine("说话要求：")
-        appendLine("- 每条不超过 $maxChars 个字")
+        // 长度**不再是"每句必须 20~35 字"**。
+        //
+        // 均匀的长短是最容易露馅的一种"AI 感"：真人是一句「嗯」接着一句三十字，
+        // 看的是语境。这里只给上限，不给下限 —— 下限交给模型的语感。
+        appendLine("- 一般控制在 $maxChars 个字以内，但长短要跟着语境走：短答可以只有几个字")
         when {
             tone.formal <= 20 -> appendLine("- 完全口语，像微信打字，可以有语气词")
             tone.formal <= 50 -> appendLine("- 口语为主，别用书面语和成语")
             else -> appendLine("- 用词克制、完整，不要网络用语")
         }
-        appendLine("- 不用「首先/其次/综上」这类连接词，不分点罗列")
-        appendLine("- 不用感叹号堆情绪，不重复对方刚说过的话")
-        if (tone.emoji <= 10) appendLine("- 不用表情符号")
+        // 形式类的四条合并成一条：感叹号、表情、分点、复述，
+        // 都是"不像人打字"的同一类毛病，分开写只会把提示词堆成规章。
+        appendLine("- 不用感叹号堆情绪，不用表情符号，不分点罗列，不复述对方刚说过的话")
         if (tone.catchphrases.isNotEmpty()) {
             appendLine("- 偶尔可以用这些口头禅：" + tone.catchphrases.joinToString("、"))
         }

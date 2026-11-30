@@ -295,7 +295,9 @@ class ReplyEngine(
             inTokens += ok.inputTokens
             outTokens += ok.outputTokens
 
-            val text = clear(ok.text)
+            // 去掉句尾的句号：小陈打字不发句号（微习惯，见人设 few_shot）。
+            // 只处理末尾一个字符，问号、感叹号、省略号都保留 —— 那些是有意义的。
+            val text = stripTrailingPeriod(clear(ok.text))
             if (text.isEmpty()) {
                 lastHit = "空回复"
                 continue
@@ -429,6 +431,16 @@ class ReplyEngine(
      * 也不要把"问了"误判成"没问"（白花一次调用，还可能把句子改坏）。
      * 所以只看两件事：问号，以及**最后一句**是否落在疑问句常见的收尾/疑问词上。
      */
+    /** 去掉句尾的「。」（可能还带着前面的空格）。问号、省略号不动。 */
+    private fun stripTrailingPeriod(s: String): String {
+        val t = s.trimEnd()
+        return when {
+            t.endsWith("。") -> t.dropLast(1).trimEnd()
+            t.endsWith("，") -> t.dropLast(1).trimEnd()
+            else -> t
+        }
+    }
+
     private fun looksLikeQuestion(text: String): Boolean {
         if (text.contains('？') || text.contains('?')) return true
         // 分条时问句在最后一条，所以只看最后一行
