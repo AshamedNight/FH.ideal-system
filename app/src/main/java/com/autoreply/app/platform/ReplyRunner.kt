@@ -70,9 +70,9 @@ class ReplyRunner(
         reengage: Boolean = false,
         onDone: ((Result) -> Unit)? = null,
     ) {
-        // var：读空重读时要换一份新的根节点（旧的那份子节点可能已经被回收）
-        var root = service.targetRoot()
-        if (root == null) {
+        // var 且直接做成非空类型：后面会重赋 root（换同包名其他窗口、上滑重读），
+        // 若先接可空再 if (root == null) return，重赋后 Kotlin 会丢掉 smart cast 报类型不匹配。
+        var root = service.targetRoot() ?: run {
             finish(emptyList(), "", "目标界面不在前台", false, false, onDone)
             return
         }
