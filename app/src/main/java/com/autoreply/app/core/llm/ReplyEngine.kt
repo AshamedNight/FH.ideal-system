@@ -482,11 +482,10 @@ class ReplyEngine(
         tags.firstOrNull { text.contains(it) }?.let { return "像客服套话「$it」" }
         if (LIST_MARKER.containsMatchIn(text)) return "分点罗列（真人发微信不列 1. 2. 3.）"
 
-        // ② 违背人设标点：小陈不用波浪号/表情，也不连发感叹号、不刷「哈」
-        if (persona.tone.emoji <= 10) {
-            if (text.contains('~') || text.contains('～')) return "用了波浪号"
-            if (EMOJI.containsMatchIn(text)) return "用了表情符号"
-        }
+        // ② 违背人设标点：波浪号、连感叹号、刷「哈」始终拦截；
+        // 表情符号仅在 tone.emoji <= 10 时拦截，允许开放基础表情的人设正常带一两个表情。
+        if (text.contains('~') || text.contains('～')) return "用了波浪号"
+        if (persona.tone.emoji <= 10 && EMOJI.containsMatchIn(text)) return "用了表情符号"
         if (text.contains("!!") || text.contains("！！")) return "连用感叹号"
         if (BIG_LAUGH.containsMatchIn(text)) return "刷「哈哈哈哈」"
 
@@ -731,6 +730,24 @@ class ReplyEngine(
             persona.fewShot.forEach {
                 appendLine("对方：${it.q}")
                 appendLine("你：${it.a}")
+            }
+        }
+
+        // 真实多轮聊天切片：按固定顺序渲染、不打乱，确保上游 Prefix Cache 稳定命中。
+        // 单轮 few_shot 教"一句怎么接"，多轮切片教"短句连发的节奏、接话轻重和拉扯分寸"。
+        if (persona.dialogues.isNotEmpty()) {
+            appendLine()
+            appendLine("# 真实多轮聊天切片（模仿连发短句的节奏、口吻和拉扯分寸，不要照抄原句）")
+            persona.dialogues.forEachIndexed { idx, d ->
+                val title = d.scene.trim().ifEmpty { "片段 ${idx + 1}" }
+                appendLine("【$title】")
+                d.turns.forEach { t ->
+                    val prefix = if (t.fromOther) "对方：" else "你："
+                    t.text.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .forEach { line -> appendLine(prefix + line) }
+                }
             }
         }
 

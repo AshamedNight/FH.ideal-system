@@ -259,23 +259,38 @@ object PersonaPresets {
         val shots = inner.optJSONArray("few_shot")?.length() ?: 0
         val knowledge = inner.optJSONArray("knowledge")?.length() ?: 0
         val rules = inner.optJSONArray("rules")?.length() ?: 0
-        if (!hasIdentity && shots == 0 && knowledge == 0 && rules == 0) return null
+        val dialogues = inner.optJSONArray("dialogues")?.length() ?: 0
+        if (!hasIdentity && shots == 0 && knowledge == 0 && rules == 0 && dialogues == 0) return null
         return inner
     }
 
     /**
      * 把 assets 的 personas 目录里那几份内置人设装成预设。
      *
-     * 只装一次（root 上的 seeded 标记），而且**不激活** ——
-     * 装完用户的号还是原来那个，只是列表里多出可以点的一份。
-     * 这就是"装完就有小陈大夫可直接选"的实现方式。
+     * 按文件名记录已装入清单（`seeded_files`），且**不激活** ——
+     * 装完用户的号还是原来那个，只是列表里多出可以点的一份；
+     * 后续发版新加内置人设，老用户升级也会自动补进来，已删过的旧预设不会复活。
      */
     fun seedBundled(context: Context): Int {
-        if (load(context).optBoolean("seeded", false)) return 0
-        val files = runCatching { context.assets.list("personas") }.getOrNull().orEmpty()
+        val root = load(context)
+        val seededArr = root.optJSONArray("seeded_files")
+        val seededSet = HashSet<String>()
+        if (seededArr != null) {
+            for (i in 0 until seededArr.length()) {
+                val s = seededArr.optString(i, "")
+                if (s.isNotEmpty()) seededSet.add(s)
+            }
+        } else if (root.optBoolean("seeded", false)) {
+            // 兼容老版本只有布尔 seeded=true 的档案柜：已装过的旧内置人设不重复塞，
+            // 新加入 assets/personas/ 的内置人设升级后自动补齐。
+            seededSet.add("小陈大夫.json")
+        }
+
+        val files = runCatching { context.assets.list("personas") }.getOrNull().orEmpty().sorted()
         var added = 0
+        var changed = seededArr == null && root.optBoolean("seeded", false)
         for (f in files) {
-            if (!f.endsWith(".json")) continue
+            if (!f.endsWith(".json") || f in seededSet) continue
             val text = runCatching {
                 context.assets.open("personas/$f").bufferedReader().use { it.readText() }
             }.getOrNull() ?: continue
@@ -284,14 +299,22 @@ object PersonaPresets {
             // 看着像"内置了一个人"，其实是套通用模板，比没有更糟。
             if (persona.optString("identity", "").trim().isEmpty()) continue
             val name = persona.optString("name", "").trim().ifEmpty { f.removeSuffix(".json") }
-            if (list(context).any { it.name == name }) continue
-            if (insert(context, name, persona.toString(2), JSONObject(), activate = false) != null) {
-                added++
+            if (list(context).none { it.name == name }) {
+                if (insert(context, name, persona.toString(2), JSONObject(), activate = false) != null) {
+                    added++
+                }
             }
+            seededSet.add(f)
+            changed = true
         }
-        val fresh = load(context)
-        fresh.put("seeded", true)
-        persist(context, fresh)
+        if (changed) {
+            val fresh = load(context)
+            fresh.put("seeded", true)
+            val arr = JSONArray()
+            seededSet.sorted().forEach { arr.put(it) }
+            fresh.put("seeded_files", arr)
+            persist(context, fresh)
+        }
         return added
     }
 

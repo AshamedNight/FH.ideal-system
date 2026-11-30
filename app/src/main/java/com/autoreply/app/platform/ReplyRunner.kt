@@ -249,9 +249,11 @@ class ReplyRunner(
         val justSent = samePeer && sentTracker.lastConfirmedAt.let { it > 0 && now - it < 30_000L }
         // 破冰不走 30 分钟去重（本来就是要对同一条沉默再开口），
         // 但**保留** justSent：刚发完 30 秒内点破冰仍然拦，避免手滑连发两条。
-        if (repeated && !reengage && (!manual || justSent)) {
+        val blockedByJustSent = justSent && (repeated || reengage)
+        val blockedByDedup = repeated && !manual && !reengage
+        if (blockedByJustSent || blockedByDedup) {
             val who = peer.ifEmpty { "这个会话" }
-            val why = if (justSent) "刚发过一条，等对方回了再生成" else
+            val why = if (blockedByJustSent) "刚发过一条，等对方回了再生成" else
                 "「$who」这条已经处理过（30 分钟内不重复）"
             finish(emptyList(), "", why, false, false, onDone)
             return

@@ -35,6 +35,12 @@ data class KnowledgeItem(
 
 data class FewShot(val q: String, val a: String)
 
+/** 真实多轮对话切片里的单条气泡。 */
+data class DialogueTurn(val fromOther: Boolean, val text: String)
+
+/** 真实多轮对话切片：按场景分组，原样给模型模仿连发短句的节奏与口吻。 */
+data class Dialogue(val scene: String = "", val turns: List<DialogueTurn>)
+
 /**
  * 人设。**结构化，不是一段 prompt。**
  *
@@ -75,6 +81,13 @@ data class Persona(
      * （talk-normal 的实测结论：反例会当模板用）。
      */
     val neverSay: List<String> = emptyList(),
+    /**
+     * 真实多轮聊天切片（可选）。
+     *
+     * 单轮 [fewShot] 教"单句怎么答"，多轮 [dialogues] 教"连续来回的节奏、连发短句和拉扯分寸"。
+     * 进 system 提示词时按固定顺序渲染、绝不打乱，确保上游 Prefix Cache 稳定命中。
+     */
+    val dialogues: List<Dialogue> = emptyList(),
 ) {
 
     /** 把语气参数换算成给模型的具体要求。 */
@@ -90,9 +103,13 @@ data class Persona(
             tone.formal <= 50 -> appendLine("- 口语为主，别用书面语和成语")
             else -> appendLine("- 用词克制、完整，不要网络用语")
         }
-        // 形式类的四条合并成一条：感叹号、表情、分点、复述，
-        // 都是"不像人打字"的同一类毛病，分开写只会把提示词堆成规章。
-        appendLine("- 不用感叹号堆情绪，不用表情符号，不分点罗列，不复述对方刚说过的话")
+        // 形式类的约束合并成一条；表情按 tone.emoji 决定，但波浪号、连感叹号、分点、复述始终禁止。
+        val emojiRule = when {
+            tone.emoji <= 10 -> "不用表情符号"
+            tone.emoji <= 40 -> "偶尔可以带一两个基础表情（别堆砌）"
+            else -> "可以自然带点基础表情"
+        }
+        appendLine("- 不用感叹号堆情绪，不用波浪号，$emojiRule，不分点罗列，不复述对方刚说过的话")
         if (tone.catchphrases.isNotEmpty()) {
             appendLine("- 偶尔可以用这些口头禅：" + tone.catchphrases.joinToString("、"))
         }
@@ -144,6 +161,7 @@ data class Persona(
                 fewShot = o.optJSONArray("few_shot").toFewShot(),
                 rules = o.optJSONArray("rules").toStringList(),
                 neverSay = o.optJSONArray("never_say").toStringList(),
+                dialogues = o.optJSONArray("dialogues").toDialogues(),
             )
         } catch (e: Exception) {
             null
@@ -173,6 +191,30 @@ data class Persona(
             return (0 until length()).mapNotNull { i ->
                 val o = optJSONObject(i) ?: return@mapNotNull null
                 FewShot(o.optString("q", ""), o.optString("a", ""))
+            }
+        }
+
+        private fun org.json.JSONArray?.toDialogues(): List<Dialogue> {
+            this ?: return emptyList()
+            return (0 until length()).mapNotNull { i ->
+                val o = optJSONObject(i) ?: return@mapNotNull null
+                val scene = o.optString("scene", "").trim()
+                val rawTurns = o.optJSONArray("turns") ?: return@mapNotNull null
+                val turns = (0 until rawTurns.length()).mapNotNull { j ->
+                    val t = rawTurns.optJSONObject(j) ?: return@mapNotNull null
+                    val text = t.optString("text", "").trim()
+                    if (text.isEmpty()) return@mapNotNull null
+                    val fromOther = if (t.has("from_other")) {
+                        t.optBoolean("from_other", false)
+                    } else {
+                        val r = t.optString("role", "")
+                        r.equals("other", ignoreCase = true) ||
+                            r.equals("user", ignoreCase = true) ||
+                            r == "对方"
+                    }
+                    DialogueTurn(fromOther, text)
+                }
+                if (turns.isEmpty()) null else Dialogue(scene, turns)
             }
         }
 

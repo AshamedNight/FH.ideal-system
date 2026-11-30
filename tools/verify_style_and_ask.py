@@ -44,7 +44,7 @@ def ask_mode(last_other: str, followup: str = "") -> str:
     return "CHANGE_TOPIC"
 
 
-def ooc_of(text: str, last_other: str, burst: bool = False) -> str | None:
+def ooc_of(text: str, last_other: str, burst: bool = False, emoji: int = 0) -> str | None:
     if NEGATION_FRAME.search(text):
         return "不是…而是…这种总结腔"
     for t in TAGS:
@@ -54,7 +54,7 @@ def ooc_of(text: str, last_other: str, burst: bool = False) -> str | None:
         return "分点罗列"
     if "~" in text or "～" in text:
         return "用了波浪号"
-    if EMOJI.search(text):
+    if emoji <= 10 and EMOJI.search(text):
         return "用了表情符号"
     if "!!" in text or "！！" in text:
         return "连用感叹号"
@@ -105,6 +105,17 @@ def main():
         got = ooc_of(text, last_other)
         hit = got is not None
         cases.append((f"oocOf：{desc}", hit == want_hit, f"实际 {got!r}"))
+
+    # ---- tone.emoji > 10 放行基础表情，但波浪号与 AI 套话照旧拦截 ----
+    for desc, text, emoji_val, want_hit in [
+        ("emoji=0 拦截表情", "好家伙哈😂", 0, True),
+        ("emoji=18 放行基础表情", "好家伙哈😂", 18, False),
+        ("emoji=18 仍拦波浪号", "早点睡吧~", 18, True),
+        ("emoji=18 仍拦AI套话", "我理解你的感受😂", 18, True),
+    ]:
+        got = ooc_of(text, "", emoji=emoji_val)
+        hit = got is not None
+        cases.append((f"oocOf(emoji)：{desc}", hit == want_hit, f"实际 {got!r}"))
 
     for desc, cond, detail in cases:
         print(("  ✓ " if cond else "  ✗ ") + desc + ("" if cond else f"  ({detail})"))

@@ -118,6 +118,10 @@ class MemoryActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_input)
             setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
             if (st.sent == 0) {
                 addView(note("还没有发送记录，真机发过几条后这里会自动统计回复率。"))
                 return@apply

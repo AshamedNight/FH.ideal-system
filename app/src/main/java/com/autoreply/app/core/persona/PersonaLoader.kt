@@ -32,6 +32,7 @@ object PersonaLoader {
         val ov = PersonaStore.load(context) ?: return builtin
         val merged = builtin.persona.copy(
             // 身份必须跟着预设走：多个号之间最容易露馅的就是"我是谁"。
+            // dialogues / neverSay / tone 等预设级结构随 builtin.persona 原样保留，不被本地编辑冲掉。
             identity = ov.identity ?: builtin.persona.identity,
             fewShot = ov.fewShot ?: builtin.persona.fewShot,
             rules = ov.rules ?: builtin.persona.rules,

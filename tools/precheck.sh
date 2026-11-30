@@ -73,7 +73,7 @@ done < <(grep -o 'android:name="\.[a-zA-Z.]*"' app/src/main/AndroidManifest.xml 
 
 say "== 5. assets 里的 JSON =="
 json_fail=0
-for f in app/src/main/assets/*.json; do
+for f in app/src/main/assets/*.json app/src/main/assets/personas/*.json; do
     [ -f "$f" ] || continue
     if command -v python >/dev/null 2>&1; then
         python -c "import json,sys; json.load(open(sys.argv[1],encoding='utf-8'))" "$f" 2>/dev/null \

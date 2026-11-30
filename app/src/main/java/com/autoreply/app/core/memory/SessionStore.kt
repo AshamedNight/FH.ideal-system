@@ -629,9 +629,12 @@ object SessionStore {
         }.getOrDefault(emptyList())
 
         if (rows.isEmpty()) return emptyList<PhraseStat>() to emptyList()
-        val best = rows.sortedWith(compareByDescending<PhraseStat> { it.rate }.thenByDescending { it.sent })
+        val best = rows.filter { it.rate >= 40 }
+            .sortedWith(compareByDescending<PhraseStat> { it.rate }.thenByDescending { it.sent })
             .take(limit)
-        val worst = rows.sortedWith(compareBy<PhraseStat> { it.rate }.thenByDescending { it.sent })
+        val bestTexts = best.map { it.text }.toSet()
+        val worst = rows.filter { it.rate < 50 && it.text !in bestTexts }
+            .sortedWith(compareBy<PhraseStat> { it.rate }.thenByDescending { it.sent })
             .take(limit)
         return best to worst
     }
