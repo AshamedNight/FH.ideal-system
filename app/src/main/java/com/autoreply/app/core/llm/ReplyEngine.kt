@@ -105,6 +105,12 @@ class ReplyEngine(
         facts: List<String> = emptyList(),
         followup: String = "",
         goodReplies: List<String> = emptyList(),
+        /**
+         * 破冰：对方沉默后由人显式触发，生成一句**换话头**的开场。
+         * 与正常回复的区别：不回答"最后一句"，所以不提问、不接话，
+         * 只顺着已知信息自然抛一句。
+         */
+        reengage: Boolean = false,
     ): Result {
         val last = turns.lastOrNull { it.fromOther }
             ?: return Result.Blocked("没有对方发来的消息")
@@ -211,7 +217,10 @@ class ReplyEngine(
         // 有跟进项时**不走概率**：她明天面试，今天不问就过期了。
         // 概率管的是"要不要没话找话"，管不了"该不该回访"。
         val askByFollowup = followup.isNotBlank()
-        val ask = if (askByFollowup) {
+        val ask = if (reengage) {
+            lastAskNote = "不问：破冰只换话头"
+            false
+        } else if (askByFollowup) {
             lastAskNote = "会问：跟进「${followup.take(16)}」"
             true
         } else when {
@@ -274,7 +283,7 @@ class ReplyEngine(
         // 只放原文，不放任何规则（规则在 tail 的那条 user 里）——
         // 让模型以自己的身份延续，而不是读一份"转述的聊天记录"。
         val history = buildHistory(turns)
-        val baseUser = buildUser(turns, burst, facts, askMode, followup, goodReplies)
+        val baseUser = buildUser(turns, burst, facts, askMode, followup, goodReplies, reengage)
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
         var lastHit = ""
@@ -820,6 +829,7 @@ class ReplyEngine(
         askMode: AskMode = AskMode.NONE,
         followup: String = "",
         goodReplies: List<String> = emptyList(),
+        reengage: Boolean = false,
     ): String = buildString {
         // 现在几点。放这里而不是 system：system 变动会让整段缓存失效（见上面的注释）。
         // 模型自己没有时钟，不说的话它早上九点也在讲"刚下班"。
@@ -973,7 +983,17 @@ class ReplyEngine(
         // 最后一条如果是**我方**的（刚发完招呼、或用户手动点生成），
         // 写"请回最后这一条"会让它去回自己那句话 —— 真机上看到的就是
         // "刚打招呼，它又写一句，像在自言自语"。这种情况改成"接着说"。
-        if (turns.lastOrNull()?.fromOther == true) {
+        if (reengage && turns.lastOrNull()?.fromOther != true) {
+            appendLine()
+            appendLine("# 这一次是沉默破冰")
+            appendLine("你上一条发出后对方一直没回。现在自然换个轻松的话头重新聊一句：")
+            appendLine("- 绝不质问「怎么不回我」「在忙吗」「人呢」，不带怨气、不卑微")
+            appendLine("- 优先结合上面「关于对方」或之前聊过的轻松线索随口聊一句，")
+            appendLine("  或者结合现在这个时段抛一个低门槛的二选一 / 日常小事")
+            appendLine("- 控制在 25 字以内，像随手发的一条微信")
+            appendLine()
+            append("直接写这一句，不要解释你为什么又说了一句。")
+        } else if (turns.lastOrNull()?.fromOther == true) {
             append("请回最后这一条。")
         } else {
             append("最后一句是我说的，对方还没回。不要回复自己这句话；如果必须写，就接着往下说一句。")

@@ -67,6 +67,8 @@ class ReplyRunner(
         manual: Boolean = false,
         notifyPeer: String? = null,
         onDone: ((Result) -> Unit)? = null,
+        /** 破冰：用户显式要求"对方没回也主动说一句"。自动触发永远传 false。 */
+        reengage: Boolean = false,
     ) {
         // var：读空重读时要换一份新的根节点（旧的那份子节点可能已经被回收）
         var root = service.targetRoot()
@@ -245,7 +247,9 @@ class ReplyRunner(
             peer.isEmpty() ||
             sentTracker.lastConfirmedPeer == peer
         val justSent = samePeer && sentTracker.lastConfirmedAt.let { it > 0 && now - it < 30_000L }
-        if (repeated && (!manual || justSent)) {
+        // 破冰不走 30 分钟去重（本来就是要对同一条沉默再开口），
+        // 但**保留** justSent：刚发完 30 秒内点破冰仍然拦，避免手滑连发两条。
+        if (repeated && !reengage && (!manual || justSent)) {
             val who = peer.ifEmpty { "这个会话" }
             val why = if (justSent) "刚发过一条，等对方回了再生成" else
                 "「$who」这条已经处理过（30 分钟内不重复）"
@@ -335,6 +339,7 @@ class ReplyRunner(
                     facts = facts,
                     followup = dueFollowup?.text.orEmpty(),
                     goodReplies = goodReplies,
+                    reengage = reengage,
                 )
                 // 真的生成了才把它标成"问过"：生成失败（被闸门拦、网络错）时
                 // 不能白白消耗掉一次回访机会。

@@ -290,6 +290,8 @@ class AutoReplyImeService : InputMethodService() {
             addView(
                 rowOf(
                     panelCard("用开场白") { useGreetingHook() },
+                    // 破冰：对方沉默时主动换个话头。唯一会"在最后一句是我方时生成"的入口。
+                    panelCard("破冰") { generate(clearFirst = true, reengage = true) },
                     panelCard("复制草稿") { copyCurrentDraft() },
                 ).apply { setPadding(0, dp(8), 0, 0) }
             )
@@ -759,17 +761,24 @@ class AutoReplyImeService : InputMethodService() {
      * @param clearFirst 「换一句」先把我们上次写的那段擦掉，否则会叠成
      *   「怎么说怎么说」—— 和自动写入走同一个 [clearOwnDraft]，不另写一套。
      */
-    private fun generate(clearFirst: Boolean) {
+    private fun generate(clearFirst: Boolean, reengage: Boolean = false) {
         val svc = com.autoreply.app.capture.CaptureService.instance
         if (svc == null) {
             setStatus("读屏服务没开，读不到对话")
             return
         }
         if (clearFirst) currentInputConnection?.let { clearOwnDraft(it) }
-        setStatus(if (clearFirst) "换一句…" else "生成中…")
+        setStatus(
+            when {
+                reengage -> "破冰草稿生成中…"
+                clearFirst -> "换一句…"
+                else -> "生成中…"
+            }
+        )
 
         val cfg = AppConfig(this)
-        com.autoreply.app.platform.ReplyRunner(svc, cfg).runOnce(manual = true) { r ->
+        com.autoreply.app.platform.ReplyRunner(svc, cfg)
+            .runOnce(manual = true, reengage = reengage) { r ->
             // 回调可能在后台线程，碰 View 必须回主线程
             mainHandler.post {
                 // 末尾带上"上下文 N 条"。草稿不对时，这是第一个要看的数：

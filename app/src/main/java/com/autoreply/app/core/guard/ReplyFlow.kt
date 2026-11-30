@@ -146,6 +146,13 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
          * 给模型学"我的语感"，而不是学"通用的礼貌"。没有就是空 —— 冷启动时正常。
          */
         goodReplies: List<String> = emptyList(),
+        /**
+         * 破冰模式：对方沉默时由用户**显式**触发，主动换个话头。
+         *
+         * 只放行"最后一句是我方"这一道门，平台风险闸门、禁忌词、边界照旧生效。
+         * 自动触发永远传 false —— 绝不自动连发。
+         */
+        reengage: Boolean = false,
     ): Outcome {
         traceBuffer.clear()
 
@@ -182,19 +189,25 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         // 但点得快的时候，我方气泡可能还没渲染出来、或者人忘了自己刚发过 ——
         // 生成出来就是一句回复自己的话，比"点了没反应"更糟。
         // 真想主动补一句，面板上有常用短语和话题页，不必走模型。
-        if (turns.lastOrNull()?.fromOther != true) {
+        val lastIsMine = turns.lastOrNull()?.fromOther != true
+        if (lastIsMine && !reengage) {
             step("② 该不该回：对方还没回（最后一句是我说的），不主动追")
             return Outcome.Silent("对方还没回（最后一句是你发的），等对方回了再生成")
         }
+        if (lastIsMine && reengage) {
+            step("② 破冰模式：允许在对方沉默后主动换话头")
+        }
 
         // ---- 2. 该不该开口 ----
-        val judgment = NecessityJudge.judge(
+        // 破冰不是"回最后一句"，所以不做 NecessityJudge —— 那套判据里
+        // "说太近""对方在敷衍"这些理由在破冰场景下全都不适用。
+        val judgment = if (reengage) null else NecessityJudge.judge(
             text = last.text,
             persona = persona,
             isPrivate = true,
             selfSaidAgoSeconds = selfSaidAgoSeconds,
         )
-        when (judgment.action) {
+        if (judgment != null) when (judgment.action) {
             NecessityJudge.Action.SILENT -> {
                 step("② 该不该回：沉默（${judgment.reasons.joinToString("；")}）")
                 return Outcome.Silent(judgment.reasons.joinToString("；"))
@@ -242,7 +255,7 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         }
 
         // ---- 4. 生成（内部已过输入边界与禁忌词） ----
-        val result = engine.generate(turns, peer, facts, followup, goodReplies)
+        val result = engine.generate(turns, peer, facts, followup, goodReplies, reengage)
         val draftRes = when (result) {
             is ReplyEngine.Result.Blocked -> {
                 step("④ 生成：拦下 — ${result.reason}")
