@@ -15,7 +15,9 @@
       "不瞒你说",
       "这事儿吧",
       "你说呢"
-    ]
+    ],
+    "temperature": 0.75,
+    "frequency_penalty": 0.3
   },
   "knowledge": [
     {

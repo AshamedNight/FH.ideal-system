@@ -18,6 +18,7 @@
 #  12. 平台类漏 import（ScrollView / AlertDialog…）
 #  13. 心遇 dump 的消息抽取（噪音 / 左右判定）
 #  14. SQLite selectionArgs 里混进 Long（编译期才报）
+#  15. 多轮 messages 的组装规则（合并/首条 user/交替）
 #
 # 用法：bash tools/precheck.sh
 # 退出码非 0 就别 push。
@@ -158,6 +159,15 @@ say "== 14. selectionArgs 里有没有 Long =="
 # 编译期才报（2026-11-30 CI 白跑一轮）。本机不编译，只能靠这一步兜。
 if command -v python >/dev/null 2>&1; then
     python tools/check_selection_args.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
+say "== 15. 多轮 messages 的组装规则 =="
+# 合并同向气泡 / system 后首条必须是 user / 相邻不同角色 —— 错了网关直接 400，
+# 或者模型开始"续写自己上一句"。纯逻辑，用 Python 复刻同一份规则。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_message_merge.py || fail=1
 else
     say "  （没有 python，跳过）"
 fi

@@ -14,6 +14,16 @@ data class Tone(
     /** 0=不用表情符号 */
     val emoji: Int = 0,
     val catchphrases: List<String> = emptyList(),
+    /**
+     * 采样温度。人设级：克制的人 0.6，跳脱的人 0.85。
+     * 这个值直接进请求体，**不进提示词** —— 不占 token，也不破坏缓存。
+     */
+    val temperature: Double = 0.75,
+    /**
+     * 频率惩罚（0~1）。用来压复读：同一个词反复用、连续几条一个开头。
+     * 0 表示不传该字段（兼容不认这个参数的中转）。
+     */
+    val frequencyPenalty: Double = 0.25,
 )
 
 data class KnowledgeItem(
@@ -123,6 +133,10 @@ data class Persona(
                     length = t?.optInt("length", 25) ?: 25,
                     emoji = t?.optInt("emoji", 0) ?: 0,
                     catchphrases = t?.optJSONArray("catchphrases").toStringList(),
+                    temperature = t?.optDouble("temperature", 0.75)
+                        ?.takeIf { !it.isNaN() }?.coerceIn(0.1, 1.2) ?: 0.75,
+                    frequencyPenalty = t?.optDouble("frequency_penalty", 0.25)
+                        ?.takeIf { !it.isNaN() }?.coerceIn(0.0, 1.0) ?: 0.25,
                 ),
                 knowledge = o.optJSONArray("knowledge").toKnowledge(),
                 boundaries = o.optJSONArray("boundaries").toStringList(),

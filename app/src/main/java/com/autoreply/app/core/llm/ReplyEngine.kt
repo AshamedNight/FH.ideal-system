@@ -242,6 +242,10 @@ class ReplyEngine(
         // 上游按字面命中缓存，一个字变了就整段重算，费用照样翻倍。
         // 自适应值改在 buildUser 里给（见"这一条的长度"那一段）。
         val system = buildSystem(persona, config.maxReplyChars)
+        // 原生多轮的历史：合并连续同向气泡 → 纯对话 → user/assistant 交替。
+        // 只放原文，不放任何规则（规则在 tail 的那条 user 里）——
+        // 让模型以自己的身份延续，而不是读一份"转述的聊天记录"。
+        val history = buildHistory(turns)
         val baseUser = buildUser(turns, burst, facts, ask, followup, goodReplies)
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
@@ -262,8 +266,12 @@ class ReplyEngine(
                     "上一次用了「$lastHit」这种不该出现的表达。换一种说法重写，不要重复同样的内容。"
             }
 
-            // 每轮都要把 system 一起发，所以估算也每轮累加
-            estIn += estimateTokens(system) + estimateTokens(user)
+            // 每轮重新组装：system（字节级稳定，缓存友好）+ 历史 + 本轮指令
+            val messages = ArrayList<LlmClient.Message>(history.size + 2)
+            messages.add(LlmClient.Message("system", system))
+            messages.addAll(history)
+            messages.add(LlmClient.Message("user", user))
+            estIn += messages.sumOf { estimateTokens(it.content) }
 
             // 演练模式：不联网，用你注入的问答样例拼回复。
             //
@@ -288,7 +296,12 @@ class ReplyEngine(
                     )
                 )
             } else {
-                client.chat(system, user)
+                // 采样参数来自人设：0.75 左右最像人，频率惩罚 0.25 压复读
+                client.chat(
+                    messages,
+                    temperature = persona.tone.temperature,
+                    frequencyPenalty = persona.tone.frequencyPenalty,
+                )
             }
             if (resp is LlmClient.Result.Err) return Result.Failed(resp.reason)
             val ok = resp as LlmClient.Result.Ok
@@ -687,6 +700,56 @@ class ReplyEngine(
         val t = text.trim()
         if (t.isEmpty() || t.length > 12) return false
         return GREETING_WORDS.any { t.contains(it) }
+    }
+
+    /**
+     * 相邻同向气泡合并成一条。
+     *
+     * 对方连发三条「在吗」「忙不忙」「在干嘛」，本质是**一次打断**，
+     * 拆成三条 user 会让模型以为对方说了三句话、逐句去回。
+     * 合并之后 16 轮上下文能覆盖 25~35 条原始气泡。
+     */
+    private fun mergeConsecutive(turns: List<Turn>): List<Turn> {
+        val out = ArrayList<Turn>(turns.size)
+        for (t in turns) {
+            val text = t.text.trim()
+            if (text.isEmpty()) continue
+            val last = out.lastOrNull()
+            if (last != null && last.fromOther == t.fromOther) {
+                out[out.size - 1] = Turn(last.text + "\n" + text, t.fromOther)
+            } else {
+                out.add(Turn(text, t.fromOther))
+            }
+        }
+        return out
+    }
+
+    /**
+     * 把对话变成 user/assistant 的纯对话列表。
+     *
+     * 两条硬约束（网关会直接 400 的地方）：
+     * 1. `system` 之后第一条必须是 `user` —— 开头可能是我方气泡，丢掉即可；
+     * 2. 相邻两条不能同角色 —— 合并已经保证，这里只做兜底。
+     *
+     * 末条如果是对方，这里**丢掉**：本轮那条 user 指令里已经原样引用了他这句话，
+     * 留着会变成连续两条 user。
+     */
+    private fun buildHistory(turns: List<Turn>): List<LlmClient.Message> {
+        val out = ArrayList<LlmClient.Message>()
+        for (t in mergeConsecutive(turns)) {
+            val role = if (t.fromOther) "user" else "assistant"
+            val text = t.text.trim()
+            if (text.isEmpty()) continue
+            if (out.isEmpty() && role == "assistant") continue
+            val last = out.lastOrNull()
+            if (last != null && last.role == role) {
+                out[out.size - 1] = LlmClient.Message(role, last.content + "\n" + text)
+            } else {
+                out.add(LlmClient.Message(role, text))
+            }
+        }
+        if (out.isNotEmpty() && out.last().role == "user") out.removeAt(out.size - 1)
+        return out
     }
 
     private fun buildUser(

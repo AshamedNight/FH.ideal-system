@@ -62,9 +62,35 @@ class LlmClient(
         .removeSuffix("/chat/completions")
         .replace("://0.0.0.0", "://127.0.0.1")
 
-    fun chat(system: String, user: String, maxTokens: Int = 400): Result {
+    /** 一条对话消息。role ∈ system / user / assistant。 */
+    data class Message(val role: String, val content: String)
+
+    /** 兼容旧调用：等价于 system + 单条 user。 */
+    fun chat(system: String, user: String, maxTokens: Int = 400): Result =
+        chat(listOf(Message("system", system), Message("user", user)), maxTokens)
+
+    /**
+     * 原生多轮。**这是真正让模型"接着自己刚才的话说"的入口**。
+     *
+     * 为什么值得改：原来把整段对话拼成一条 user 文本，模型看到的是"别人转述的聊天记录"，
+     * 于是它只能模仿语气，不能延续立场 —— 上一句说过"我在淄博读书"，
+     * 下一句仍可能编出别的地方。改成 assistant 角色后，那是它**自己说过的话**。
+     *
+     * @param temperature 人设级采样温度（0.1~1.2），越高越飘。
+     * @param frequencyPenalty >0 才传：降低复读（同一句里重复用词、连续几条同一个开头）。
+     *   为 0 时**不传这个字段** —— 有些轻量中转不认它会直接 400。
+     */
+    fun chat(
+        messages: List<Message>,
+        maxTokens: Int = 400,
+        temperature: Double = 0.75,
+        frequencyPenalty: Double = 0.0,
+    ): Result {
         // mock 必须排在"未配置"检查之前 —— 假模型本来就不需要 Key
-        if (isMock) return Result.Ok(mockReply(user))
+        if (isMock) {
+            val lastUser = messages.lastOrNull { it.role == "user" }?.content.orEmpty()
+            return Result.Ok(mockReply(lastUser))
+        }
 
         if (baseUrl.isBlank() || apiKey.isBlank()) {
             return Result.Err("模型接口未配置：设置里填接口地址和 API Key")
@@ -75,12 +101,16 @@ class LlmClient(
             val payload = JSONObject().apply {
                 put("model", model)
                 put("messages", JSONArray().apply {
-                    put(JSONObject().put("role", "system").put("content", system))
-                    put(JSONObject().put("role", "user").put("content", user))
+                    messages.forEach {
+                        put(JSONObject().put("role", it.role).put("content", it.content))
+                    }
                 })
                 put("max_tokens", maxTokens)
-                // 0.8 而不是 1.0：太高会出现莫名其妙的用词，太低每条都一个腔调
-                put("temperature", 0.8)
+                // 默认 0.75：1.0 会出现莫名其妙的用词，0.5 以下每条一个腔调
+                put("temperature", temperature.coerceIn(0.1, 1.2))
+                if (frequencyPenalty > 0.0) {
+                    put("frequency_penalty", frequencyPenalty.coerceIn(0.0, 1.0))
+                }
             }.toString()
 
             val url = URL(endpointBase + "/chat/completions")
