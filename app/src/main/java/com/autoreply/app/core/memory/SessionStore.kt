@@ -269,8 +269,10 @@ object SessionStore {
                 val human = runCatching {
                     db.query(
                         "facts", arrayOf("k"),
-                        "pkg=? AND peer=? AND confidence>=?",
-                        arrayOf(pkg, peer, "0.99"), null, null, null,
+                        // 0.99 写成 SQL 字面量：confidence 是 REAL 列，
+                        // 用绑定参数传字符串 '0.99' 要靠类型亲和性转换，不同 ROM 的 SQLite 表现可能不一致。
+                        "pkg=? AND peer=? AND confidence >= 0.99",
+                        arrayOf(pkg, peer), null, null, null,
                     ).use { c ->
                         buildSet { while (c.moveToNext()) add(c.getString(0)) }
                     }
@@ -595,14 +597,19 @@ object SessionStore {
      * 只给 3 条：多了会把模型带成"复读机"，而且 user 段每多 100 字都是钱。
      * 优先最近 30 天的（语气会变，三个月前的自己不像现在的自己）。
      */
-    fun goodReplies(ctx: Context, pkg: String, peer: String, limit: Int = 3): List<String> {
+    /**
+     * 取几条我自己的原话。**故意跨 peer 查**：学的是"我怎么说话"，
+     * 不是"跟这个人怎么说话" —— 换个新聊天对象时更需要它（冷启动时最有用）。
+     * 反过来按 peer 查的话，跟同一个人聊久了反而会复读刚说过的话。
+     */
+    fun goodReplies(ctx: Context, pkg: String, limit: Int = 3): List<String> {
         val db = open(ctx) ?: return emptyList()
         return runCatching {
             val cutoff = System.currentTimeMillis() - 30L * 86_400_000L
             db.query(
                 "good_replies", arrayOf("text"),
-                "pkg=? AND peer=? AND created_at>?",
-                arrayOf(pkg, peer, cutoff.toString()), null, null, "id DESC",
+                "pkg=? AND created_at>?",
+                arrayOf(pkg, cutoff.toString()), null, null, "id DESC",
             ).use { c ->
                 buildList { while (c.moveToNext() && size < limit) add(c.getString(0)) }
             }
@@ -615,6 +622,9 @@ object SessionStore {
         runCatching {
             db.delete("facts", "pkg=? AND peer=?", arrayOf(pkg, peer))
             db.delete("followups", "pkg=? AND peer=?", arrayOf(pkg, peer))
+            // 新增的两张表也要一起清，否则"忘掉这个人"之后统计和正样例还留着
+            db.delete("reply_stats", "pkg=? AND peer=?", arrayOf(pkg, peer))
+            db.delete("good_replies", "pkg=? AND peer=?", arrayOf(pkg, peer))
             db.delete("sessions", "pkg=? AND peer=?", arrayOf(pkg, peer))
         }
     }
@@ -625,6 +635,8 @@ object SessionStore {
         runCatching {
             db.delete("facts", null, null)
             db.delete("followups", null, null)
+            db.delete("reply_stats", null, null)
+            db.delete("good_replies", null, null)
             db.delete("sessions", null, null)
         }
     }

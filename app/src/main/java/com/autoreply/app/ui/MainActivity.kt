@@ -361,7 +361,7 @@ class MainActivity : Activity() {
             val dueFollowup = com.autoreply.app.core.memory.SessionStore
                 .dueFollowup(this@MainActivity, pkg, peer)
             val goodReplies = com.autoreply.app.core.memory.SessionStore
-                .goodReplies(this@MainActivity, pkg, peer)
+                .goodReplies(this@MainActivity, pkg)
             val outcome = flow.decide(
                 turns,
                 selfSaidAgoSeconds = selfAgo,

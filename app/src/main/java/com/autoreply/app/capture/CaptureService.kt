@@ -91,6 +91,19 @@ class CaptureService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
+     * 写库专用线程。
+     *
+     * 无障碍回调跑在**主线程**上，而 SQLite 是磁盘 IO —— 一次 insert 几毫秒，
+     * 但连着几次就会在滑动/输入时掉帧。单线程池还顺带保证了写入顺序
+     * （rememberSent 与 markReplied 有先后关系）。
+     */
+    private val dbExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    private fun dbAsync(block: () -> Unit) {
+        runCatching { dbExecutor.execute { runCatching(block) } }
+    }
+
+    /**
      * 收到了通知，但当时目标 App 不在聊天页 —— 先挂着，等用户点进会话再处理。
      *
      * 这是 L1 档唯一的"待办"。不做自动点开会话：那是一次主动点击，
@@ -644,9 +657,10 @@ class CaptureService : AccessibilityService() {
         // 数据闭环：她回了一句 → 给我上一条发出去的话回填"有没有被回、回多长"。
         // 内部只补最近一条 replied_at=0 的记录，重复调用不会重复计。
         if (messages.lastOrNull()?.fromOther == true) {
-            com.autoreply.app.core.memory.SessionStore.markReplied(
-                this, pkg, peer, messages.last().text.length,
-            )
+            val replyLen = messages.last().text.length
+            dbAsync {
+                com.autoreply.app.core.memory.SessionStore.markReplied(this, pkg, peer, replyLen)
+            }
         }
 
         if (com.autoreply.app.core.guard.DraftQueue.size() > 0 &&
@@ -973,9 +987,11 @@ class CaptureService : AccessibilityService() {
             PacerGuard(this, cfg).recordSent(nowWall)
             // 记下"我说了什么、有没有带问号"，这些都是回复率的分析维度
             val myLastSent = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
-            com.autoreply.app.core.memory.SessionStore.rememberSent(
-                this, pkg, peer, myLastSent, source = "auto", now = nowWall,
-            )
+            dbAsync {
+                com.autoreply.app.core.memory.SessionStore.rememberSent(
+                    this, pkg, peer, myLastSent, source = "auto", now = nowWall,
+                )
+            }
             // 断句：这句话是拆开发的，先接着填下一句 —— 不切会话
             if (fillNextSegment(root, profile)) return
             // 连点模式下，"你点了发送"就是推进信号

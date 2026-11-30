@@ -305,7 +305,7 @@ class ReplyRunner(
                 )
                 // 该回访的事（她说"明天面试"这种）。有就强制问一句，不看概率。
                 val dueFollowup = SessionStore.dueFollowup(service, pkg, peer)
-                val goodReplies = SessionStore.goodReplies(service, pkg, peer)
+                val goodReplies = SessionStore.goodReplies(service, pkg)
                 if (dueFollowup != null) {
                     service.logAuto("跟进：${dueFollowup.text.take(18)}")
                 }

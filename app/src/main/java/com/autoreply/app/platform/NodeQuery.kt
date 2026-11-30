@@ -299,8 +299,11 @@ object NodeQuery {
     private fun avatarOnLeft(node: AccessibilityNodeInfo, rootRect: Rect): Boolean? {
         val rowWidth = (rootRect.width() * 0.9f).toInt()
         var cur: AccessibilityNodeInfo? = node.parent
+        // 7 层：心遇实测「文字节点 → 整行容器」隔了 **5 层**
+        // （行容器 → 3 个 ViewGroup → 内边距容器 → TextView），
+        // 原来写 4 层永远走不到顶，这个判据等于没生效，全靠双边留白兜着。
         var depth = 0
-        while (cur != null && depth < 4) {
+        while (cur != null && depth < 7) {
             val row = Rect()
             cur.getBoundsInScreen(row)
             if (row.width() >= rowWidth) {

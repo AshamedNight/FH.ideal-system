@@ -98,7 +98,7 @@ def main():
 
     # 按缩进还原父子关系：WebView / HorizontalScrollView 里的文字（挂件、快捷语）全部不算
     kept, dropped, all_nodes = [], [], []
-    stack = []   # [(indent, noise)]
+    stack = []   # [(indent, noise, 节点下标)]
     for s in raw:
         if not s.strip() or s.lstrip().startswith('#'):
             continue
@@ -109,9 +109,9 @@ def main():
         while stack and stack[-1][0] >= indent:
             stack.pop()
         parent_noise = stack[-1][1] if stack else False
+        parent_index = stack[-1][2] if stack else -1
         cls = m.group('cls')
         noise = parent_noise or 'WebView' in cls or 'HorizontalScrollView' in cls
-        stack.append((indent, noise))
 
         text = (m.group('text') or '').strip()
         node = {
@@ -119,10 +119,14 @@ def main():
             'l': int(m.group('l')), 't': int(m.group('t')),
             'r': int(m.group('r')), 'b': int(m.group('b')),
             'hidden': ' hidden' in ' ' + s,
+            'parent': parent_index,
         }
         # 有文本没文本都留下：模式切换键、输入框这些**没有文本**的节点，
         # 空间规则（同高带 / 左侧）要用它们的坐标。
         all_nodes.append(node)
+        # 父子栈必须**每个节点**都压（包括没文本的容器），否则
+        # WebView 的 noise 标记传不到它的子孙，挂件文字会漏进消息里。
+        stack.append((indent, noise, len(all_nodes) - 1))
         if not text:
             continue
         if node['hidden']:
@@ -179,6 +183,33 @@ def main():
             print("✗ 找不到模式切换键（找不到就没法自动切到语音模式）")
             switch_ok = False
 
+    # ---- 头像可达性：文字节点向上几层能碰到「整行容器」 ----
+    #
+    # 对应 avatarOnLeft 的 depth 上限。心遇实测是 5 层；原来写 4 层 → 永远返回 null，
+    # 这个判据等于没生效，全靠双边留白兜着（2026-11-30 代码评审发现）。
+    DEPTH_LIMIT = 7
+    row_w = int(width * 0.9)
+    worst = 0
+    for n in kept:
+        idx = all_nodes.index(n)
+        d = 0
+        cur = n
+        while d <= 12:
+            pidx = cur.get('parent', -1)
+            if pidx < 0:
+                break
+            cur = all_nodes[pidx]
+            d += 1
+            if cur['r'] - cur['l'] >= row_w:
+                worst = max(worst, d)
+                break
+        else:
+            continue
+    if worst:
+        print(f"头像可达：最深 {worst} 层（上限 {DEPTH_LIMIT}）")
+        if worst > DEPTH_LIMIT:
+            print("✗ 层数超上限，头像判据会永远失效")
+
     voice_nodes = [n for n in all_nodes if not n['hidden'] and '按住' in n['text'] and
                    ('说话' in n['text'] or '录音' in n['text'])]
     voice_ok = True
@@ -220,7 +251,7 @@ def main():
     if extra:
         print("\n✗ 有不该出现的文字混进来了：", extra)
         ok = False
-    if not voice_ok or not switch_ok or not dir_ok:
+    if not voice_ok or not switch_ok or not dir_ok or (worst and worst > DEPTH_LIMIT):
         ok = False
 
     print("\n通过" if ok else "\n未通过：先改 NodeQuery / profiles.json 再重跑")
