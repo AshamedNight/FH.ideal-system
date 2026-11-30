@@ -66,9 +66,9 @@ class ReplyRunner(
         notifyText: String? = null,
         manual: Boolean = false,
         notifyPeer: String? = null,
-        onDone: ((Result) -> Unit)? = null,
         /** 破冰：用户显式要求"对方没回也主动说一句"。自动触发永远传 false。 */
         reengage: Boolean = false,
+        onDone: ((Result) -> Unit)? = null,
     ) {
         // var：读空重读时要换一份新的根节点（旧的那份子节点可能已经被回收）
         var root = service.targetRoot()
