@@ -558,6 +558,84 @@ object SessionStore {
         }.getOrDefault(0 to 0)
     }
 
+    // ------------------------------------------------------------ 统计聚合
+
+    data class OverallStats(val sent: Int, val replied: Int, val avgReplyLen: Int)
+
+    data class PhraseStat(val text: String, val sent: Int, val replied: Int) {
+        val rate: Int get() = if (sent == 0) 0 else replied * 100 / sent
+    }
+
+    /**
+     * 整体回复率（最近 500 条）。
+     *
+     * 为什么不是全表：三个月前的开场白和现在的不是一回事，
+     * 全表统计会让"改过的句子"永远背着旧账。
+     */
+    fun overallStats(ctx: Context): OverallStats {
+        val db = open(ctx) ?: return OverallStats(0, 0, 0)
+        return runCatching {
+            db.rawQuery(
+                """
+                SELECT COUNT(*),
+                       SUM(CASE WHEN replied_at>0 THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN replied_at>0 THEN reply_len ELSE 0 END)
+                FROM (SELECT replied_at, reply_len FROM reply_stats ORDER BY id DESC LIMIT 500)
+                """.trimIndent(),
+                null,
+            ).use { c ->
+                if (!c.moveToFirst()) return@use OverallStats(0, 0, 0)
+                val sent = c.getInt(0)
+                val replied = c.getInt(1)
+                val lenSum = c.getInt(2)
+                OverallStats(sent, replied, if (replied > 0) lenSum / replied else 0)
+            }
+        }.getOrDefault(OverallStats(0, 0, 0))
+    }
+
+    /**
+     * 按句子聚合：哪些话更容易被回、哪些发了没动静。
+     *
+     * 只统计发过 [minSent] 次以上的句子 —— 发一次就 100% 或 0% 的样本
+     * 全是噪音，列出来只会误导人。
+     */
+    fun phraseStats(
+        ctx: Context,
+        minSent: Int = 2,
+        limit: Int = 5,
+    ): Pair<List<PhraseStat>, List<PhraseStat>> {
+        val db = open(ctx) ?: return emptyList<PhraseStat>() to emptyList()
+        val rows = runCatching {
+            db.rawQuery(
+                """
+                SELECT sent_text, COUNT(*) AS c,
+                       SUM(CASE WHEN replied_at>0 THEN 1 ELSE 0 END) AS r
+                FROM reply_stats
+                GROUP BY sent_text
+                HAVING c >= ?
+                ORDER BY c DESC
+                LIMIT 80
+                """.trimIndent(),
+                arrayOf(minSent.toString()),
+            ).use { c ->
+                buildList {
+                    while (c.moveToNext()) {
+                        val text = c.getString(0) ?: continue
+                        if (text.length < 4) continue
+                        add(PhraseStat(text, c.getInt(1), c.getInt(2)))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+
+        if (rows.isEmpty()) return emptyList<PhraseStat>() to emptyList()
+        val best = rows.sortedWith(compareByDescending<PhraseStat> { it.rate }.thenByDescending { it.sent })
+            .take(limit)
+        val worst = rows.sortedWith(compareBy<PhraseStat> { it.rate }.thenByDescending { it.sent })
+            .take(limit)
+        return best to worst
+    }
+
     // ------------------------------------------------------------ 正样例池
 
     /**

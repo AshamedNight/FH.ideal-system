@@ -89,6 +89,9 @@ class MemoryActivity : Activity() {
             return
         }
 
+        root.addView(section("回复效果"))
+        root.addView(statsCard())
+
         root.addView(section("记着的 ${list.size} 个人"))
         list.forEach { s -> root.addView(personCard(s)) }
 
@@ -102,6 +105,45 @@ class MemoryActivity : Activity() {
     }
 
     /** 一个人一张卡：昵称 + 平台 + 最近时间 + 事实列表 + 删除这个人。 */
+    /**
+     * 「回复效果」卡片：整体回复率 + 高效/低效句子。
+     *
+     * 数据已经在 reply_stats 里躺着，这里只做展示 —— 目标是把"体感"换成"数字"：
+     * 到底是开场白不行，还是聊到第三轮冷掉，看回复率比猜准。
+     */
+    private fun statsCard(): ViewGroup {
+        val st = SessionStore.overallStats(this)
+        val (best, worst) = SessionStore.phraseStats(this)
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_input)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            if (st.sent == 0) {
+                addView(note("还没有发送记录，真机发过几条后这里会自动统计回复率。"))
+                return@apply
+            }
+            val pct = st.replied * 100 / st.sent
+            addView(
+                mono(
+                    "发出 ${st.sent} 条 · 被回 ${st.replied} 条 · 回复率 $pct%" +
+                        " · 对方平均回 ${st.avgReplyLen} 字"
+                )
+            )
+            if (best.isNotEmpty()) {
+                addView(note("高回复率"))
+                best.take(3).forEach {
+                    addView(mono("  ${it.rate}%（${it.replied}/${it.sent}）  ${it.text.take(18)}"))
+                }
+            }
+            if (worst.isNotEmpty()) {
+                addView(note("低回复率（建议替换）"))
+                worst.take(3).forEach {
+                    addView(mono("  ${it.rate}%（${it.replied}/${it.sent}）  ${it.text.take(18)}"))
+                }
+            }
+        }
+    }
+
     private fun personCard(s: SessionStore.Session): ViewGroup {
         val facts = SessionStore.facts(this, s.pkg, s.peer)
         val platform = Profiles.forPackage(s.pkg)?.label.orEmpty().ifEmpty { s.pkg }
@@ -124,7 +166,10 @@ class MemoryActivity : Activity() {
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 addView(inlineLink("删除") { confirmForget(s) })
             })
-            addView(mono("$platform · ${timeFmt.format(Date(s.lastActive))} · ${s.msgCount} 条"))
+            // 这个会话的发出/被回条数：一眼看出"是这人本来就不爱回，还是我说得不行"
+            val st = SessionStore.statsOf(this@MemoryActivity, s.pkg, s.peer)
+            val statTxt = if (st.first > 0) " · 发 ${st.first} 回 ${st.second}" else ""
+            addView(mono("$platform · ${timeFmt.format(Date(s.lastActive))} · ${s.msgCount} 条$statTxt"))
             if (facts.isEmpty()) {
                 addView(note("还没抽到事实（她可能还没说过年龄、城市这类）。"))
             } else {
