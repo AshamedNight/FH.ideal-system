@@ -203,7 +203,11 @@ class ReplyEngine(
         // 真机上用户把概率拉到 100 发现还是没问，第一反应就是"功能坏了"。
         // 想让 100% 也节流，把概率降到 99，语义比暗地里加闸门清楚。
         val askGapMs = config.askGapMinutes * 60_000L
-        val sinceAsk = System.currentTimeMillis() - config.lastAskAt
+        val nowWall = System.currentTimeMillis()
+        // 按会话隔离"上次提问时间"：A 会话刚问过，不该把 B 会话也锁 10 分钟。
+        // peer 为空（读不到昵称）时退回全局值 —— 那种情况下也无法区分会话。
+        val lastAskAt = if (peer.isBlank()) config.lastAskAt else lastAskByPeer[peer] ?: 0L
+        val sinceAsk = nowWall - lastAskAt
         // 有跟进项时**不走概率**：她明天面试，今天不问就过期了。
         // 概率管的是"要不要没话找话"，管不了"该不该回访"。
         val askByFollowup = followup.isNotBlank()
@@ -237,6 +241,30 @@ class ReplyEngine(
             }
         }
 
+        // 提问分三种模式。**这是"问得生硬"的根因修复**：
+        // 原来只要决定"要问"，就把题库随机 6 条塞进提示词 ——
+        // 模型看到一堆和当前话题无关的现成句子，最省力的做法就是抄一句，
+        // 于是出现"聊她妈体检，回完突然问你几点睡"。
+        //
+        // 现在的规矩：对方刚说了有信息量的话 → 只许顺着追问（不给题库）；
+        // 只有对方回"嗯/好的"这种没法追的短句，才允许换题，且只给 3 条。
+        val askMode = when {
+            !ask -> AskMode.NONE
+            followup.isNotBlank() -> AskMode.FOLLOWUP
+            else -> {
+                val bare = turns.lastOrNull { it.fromOther }?.text.orEmpty()
+                    .replace(Regex("""[\s\p{Punct}，。！？、～~…]"""), "")
+                if (bare.length >= 5 && FILLER_REPLIES.none { bare == it }) AskMode.ON_TOPIC
+                else AskMode.CHANGE_TOPIC
+            }
+        }
+        when (askMode) {
+            AskMode.FOLLOWUP -> lastAskNote = "会问（跟进：${followup.take(12)}）"
+            AskMode.ON_TOPIC -> lastAskNote = "会问（紧扣当前话题）"
+            AskMode.CHANGE_TOPIC -> lastAskNote = "会问（对方话少，换题钩子）"
+            AskMode.NONE -> Unit
+        }
+
         // system 里只放**稳定**的字数上限（config 的基准值）。
         // 自适应出来的那个数是随对方消息长度变的，放进 system 等于每次都换一份前缀 ——
         // 上游按字面命中缓存，一个字变了就整段重算，费用照样翻倍。
@@ -246,7 +274,7 @@ class ReplyEngine(
         // 只放原文，不放任何规则（规则在 tail 的那条 user 里）——
         // 让模型以自己的身份延续，而不是读一份"转述的聊天记录"。
         val history = buildHistory(turns)
-        val baseUser = buildUser(turns, burst, facts, ask, followup, goodReplies)
+        val baseUser = buildUser(turns, burst, facts, askMode, followup, goodReplies)
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
         var lastHit = ""
@@ -327,7 +355,7 @@ class ReplyEngine(
                 // 为什么合并：两次独立重写=两次调用，而这两件事的修法都是"重写一遍"，
                 // 放在同一条指令里更省也更稳（MAX_ATTEMPTS 只有 2，本来就不够分）。
                 val needAsk = ask && !looksLikeQuestion(text)
-                val slop = slopOf(text)
+                val slop = oocOf(text, turns.lastOrNull { it.fromOther }?.text.orEmpty(), burst)
                 if ((needAsk || slop != null) && !reinforced) {
                     reinforced = true
                     reinforceTail = buildString {
@@ -353,7 +381,14 @@ class ReplyEngine(
                 // 为什么不判"文本里有没有问号"：模型会用「说说你那边」这种不带问号的问法，
                 // 按问号判会误判成"没问"→ 下一轮又问，反而更容易变成连珠炮。
                 // 宁可漏问一轮，也不要连续追问。
-                if (ask) config.lastAskAt = System.currentTimeMillis()
+                if (askMode != AskMode.NONE) {
+                    val t = System.currentTimeMillis()
+                    config.lastAskAt = t
+                    if (peer.isNotBlank()) {
+                        lastAskByPeer[peer] = t
+                        if (lastAskByPeer.size > 64) lastAskByPeer.remove(lastAskByPeer.keys.first())
+                    }
+                }
                 // 分条：模型按提示用换行分开的几句，各自是一条要发出去的消息。
                 // 只有真的拆出 2 条以上才走 parts —— 只回了一条就和普通回复完全一样。
                 if (burst) {
@@ -426,14 +461,40 @@ class ReplyEngine(
      *
      * 只收真人聊天里几乎不会出现的句式，宁可漏判：误判会白花一次调用。
      */
-    private fun slopOf(text: String): String? {
-        // "不是A，而是B"：最常见的总结腔。允许中间有十几个字。
-        if (NEGATION_FRAME.containsMatchIn(text)) return "不是…而是…"
+    private fun oocOf(text: String, lastOtherText: String, burst: Boolean): String? {
+        // ① AI 套话 / 总结腔 / 客服腔
+        if (NEGATION_FRAME.containsMatchIn(text)) return "不是…而是…这种总结腔"
         val tags = listOf(
             "总之", "一句话说", "说到底", "综上所述", "总结一下",
             "希望对你有帮助", "如果你想的话", "我还可以帮你", "需要的话我",
+            "理解你的感受", "确实不容易", "加油哦", "祝你",
+            "值得注意的是", "总的来说", "听起来很不错", "很有意思呢",
         )
-        return tags.firstOrNull { text.contains(it) }
+        tags.firstOrNull { text.contains(it) }?.let { return "像客服套话「$it」" }
+        if (LIST_MARKER.containsMatchIn(text)) return "分点罗列（真人发微信不列 1. 2. 3.）"
+
+        // ② 违背人设标点：小陈不用波浪号/表情，也不连发感叹号、不刷「哈」
+        if (persona.tone.emoji <= 10) {
+            if (text.contains('~') || text.contains('～')) return "用了波浪号"
+            if (EMOJI.containsMatchIn(text)) return "用了表情符号"
+        }
+        if (text.contains("!!") || text.contains("！！")) return "连用感叹号"
+        if (BIG_LAUGH.containsMatchIn(text)) return "刷「哈哈哈哈」"
+
+        // ③ 鹦鹉学舌：直接照搬对方 8 个字以上
+        val mine = text.replace(Regex("""[\s\p{Punct}，。！？、～~…]"""), "")
+        val hers = lastOtherText.replace(Regex("""[\s\p{Punct}，。！？、～~…]"""), "")
+        if (hers.length >= 8 && mine.length >= 10) {
+            for (i in 0..hers.length - 8) {
+                if (mine.contains(hers.substring(i, i + 8))) return "复述了对方的话"
+            }
+        }
+
+        // ④ 节奏失衡：对方只回几个字，这边写小作文
+        if (!burst && lastOtherText.length <= 4 && text.length > 48) {
+            return "对方只回了几个字，你写得太长"
+        }
+        return null
     }
 
     private val NEGATION_FRAME = Regex("""不是[^。！？\n]{1,14}[，,]\s*而是""")
@@ -756,7 +817,7 @@ class ReplyEngine(
         turns: List<Turn>,
         burst: Boolean = false,
         facts: List<String> = emptyList(),
-        ask: Boolean = false,
+        askMode: AskMode = AskMode.NONE,
         followup: String = "",
         goodReplies: List<String> = emptyList(),
     ): String = buildString {
@@ -825,7 +886,9 @@ class ReplyEngine(
         // 长度跟着对方走。**放 user 不放 system** —— 这个数随对方消息长度变，
         // 塞进 system 会让前缀缓存每次都失效（按字面命中，一个字变了就整段重算）。
         // system 里留的是 config 的基准值，这里的数字与它不同时以这里为准。
+        // 要提问时多给 12 字：字数压得太紧，"自然接话 + 顺势问一句"会被压成干瘪模板。
         val cap = adaptiveMaxChars(turns, config.maxReplyChars)
+            .let { if (askMode == AskMode.NONE) it else maxOf(it + 12, 26) }
         if (cap != config.maxReplyChars) {
             val otherLen = turns.lastOrNull { it.fromOther }?.text?.length ?: 0
             appendLine("# 这一条的长度")
@@ -872,9 +935,16 @@ class ReplyEngine(
         // 为什么交给模型组织、而不是把问题原样拼在末尾：
         // 「哈哈」后面直接接「你平时几点睡」非常生硬。要让模型先说自己的、
         // 再顺势把问题递出去，这一句才像人说的话。
-        if (ask) {
-            appendLine("# 回完递个话头")
-            appendLine("这一条回完之后，末尾留一个**具体**的问题，把话递回给对方：")
+        if (askMode != AskMode.NONE) {
+            if (askMode == AskMode.ON_TOPIC) {
+                appendLine("# 回完顺着当前话题递一个问题")
+                appendLine("- 必须紧扣对方刚才提到的具体词或事情，追问细节，或者就这件事给一个轻二选一")
+                appendLine("- 严禁突然跳到无关的新话题（别硬聊天气、奶茶、作息、工作）")
+                appendLine("- 只问一个点，一句话，让对方顺手就能答")
+            } else {
+                appendLine("# 回完递个话头")
+                appendLine("这一条回完之后，末尾留一个**具体**的问题，把话递回给对方：")
+            }
             appendLine("- 只问一个点，一句话，不要连问两个")
             appendLine("- 问对方顺着就能答的（几点 / 什么 / 哪个），别问「你觉得呢」这种空话")
             appendLine(
@@ -884,10 +954,16 @@ class ReplyEngine(
             // 唯一该压住提问的场合：对方正在说难受的事。
             // 那时候追问"那你平时几点睡"显得完全没在听 —— 先接住情绪比递话头重要。
             appendLine("- 例外：如果对方在倾诉、抱怨、说自己难受，这一条**不要**提问，先接住情绪")
-            val pool = config.askLines.ifEmpty { TopicBank.ALL.map { it.text } }
-            if (pool.isNotEmpty()) {
-                appendLine("可以从这些里挑一个，也可以自己写同类的：")
-                pool.shuffled().take(6).forEach { appendLine("- $it") }
+            // 题库只在"对方话太少、没法追"时给，而且只给 3 条。
+            // 深聊模式下塞题库 = 主动邀请模型跳话题，这是上一版最严重的问题。
+            if (askMode == AskMode.CHANGE_TOPIC) {
+                val pool = config.askLines.ifEmpty {
+                    (TopicBank.of("二选一") + TopicBank.of("轻猜")).map { it.text }
+                }
+                if (pool.isNotEmpty()) {
+                    appendLine("可以从这些里挑一个，也可以自己写同类的：")
+                    pool.shuffled().take(3).forEach { appendLine("- $it") }
+                }
             }
             appendLine()
         }
@@ -905,7 +981,7 @@ class ReplyEngine(
 
         // 最后一行再提一遍：模型对**文末**的指令最敏感，
         // 前面那段（在"最近的对话"之前）经常被样例的短句语感盖过去。
-        if (ask) append("\n（这条的末尾要真的写出一个问题。）")
+        if (askMode != AskMode.NONE) append("\n（这条的末尾要真的写出一个问题。）")
     }
 
     // ------------------------------------------------------------------ 用量
@@ -966,6 +1042,25 @@ class ReplyEngine(
 
         /** [lastHit] 的哨兵值：这次不是"命中禁词"，而是"内容要重写"（没提问 / 有套话）。 */
         const val REINFORCE = "\u0000reinforce"
+
+        /** 这些"回复"没有可追的信息点，只能换题。 */
+        private val FILLER_REPLIES = setOf(
+            "嗯", "嗯嗯", "哦", "哦哦", "好", "好的", "行", "行吧",
+            "哈哈", "哈哈哈", "还行", "还好", "可以", "可以的",
+            "没事", "随便", "不知道", "是啊", "对啊",
+        )
+
+        private val LIST_MARKER = Regex("""(?m)^\s*[1-3][.、]""")
+        private val EMOJI = Regex("[\uD83C-\uDBFF\uDC00-\uDFFF\u2600-\u27BF]")
+        private val BIG_LAUGH = Regex("哈{4,}")
+
+        /**
+         * 每个会话上次提问的时刻。
+         *
+         * 放 companion：`ReplyEngine` 每次生成都 new 一个，实例字段带不出去。
+         * 只留 64 个 —— 交友平台同时聊的人不会更多，多了就是内存泄漏。
+         */
+        private val lastAskByPeer = java.util.concurrent.ConcurrentHashMap<String, Long>()
         /**
          * 给模型看最近几条。
          *
@@ -986,3 +1081,12 @@ class ReplyEngine(
         const val OLDER_TURNS = 10
     }
 }
+
+/**
+ * 这一轮"要不要提问、怎么问"。
+ *
+ * 三种模式分开，是因为它们**该给模型的材料完全不同**：
+ * 深聊只能给"顺着追问"的指令，换题才需要给题库参考。
+ * 混在一起就是上一版"回完突然换话题"的根因。
+ */
+enum class AskMode { NONE, FOLLOWUP, ON_TOPIC, CHANGE_TOPIC }
