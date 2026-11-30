@@ -165,14 +165,20 @@ fi
 say "== 13. 心遇 dump：读出来的到底是不是人话 =="
 # 心遇的消息节点没有 id，全靠「区域 + 长度/黑名单 + 跳过 WebView + 左右位置」筛。
 # 配错不会报错，只会让草稿去回答「回复赚积分」，或把我方说的话当成对方的。
-if [ -f 心遇dump.txt ]; then
-    if command -v python >/dev/null 2>&1; then
+if command -v python >/dev/null 2>&1; then
+    if [ -f 心遇dump.txt ]; then
         python tools/verify_xinyu_dump.py 心遇dump.txt || fail=1
     else
-        say "  （没有 python，跳过）"
+        say "  （没有 心遇dump.txt，跳过 —— 抓一份放根目录就能启用）"
+    fi
+    # 语音模式那一页：验「按住 说话」能不能被定位到（发语音条唯一可行的路径）
+    if [ -f 心遇语音dump.txt ]; then
+        python tools/verify_xinyu_dump.py 心遇语音dump.txt || fail=1
+    else
+        say "  （没有 心遇语音dump.txt，跳过）"
     fi
 else
-    say "  （没有 心遇dump.txt，跳过 —— 抓一份放根目录就能启用）"
+    say "  （没有 python，跳过）"
 fi
 
 

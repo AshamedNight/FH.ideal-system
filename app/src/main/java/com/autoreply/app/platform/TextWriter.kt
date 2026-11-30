@@ -154,6 +154,36 @@ object TextWriter {
         }
     }
 
+    /**
+     * 在某个节点上**按住** [holdMs] 毫秒再松开。
+     *
+     * 只有一个用途：聊天的「按住 说话」。那个按钮必须"按住"才能录音，
+     * 松手即发送 —— 而 Android 无障碍**没有**"按下不放"的 API，
+     * 只能用 `dispatchGesture` 画一个"停在原地 N 毫秒"的手势，
+     * 系统会把它当成一次真实的按压。这样用户的声音就是**平台自己录的**，
+     * 而不是我们塞进去的音频（那件事根本做不到，见 README 记录）。
+     */
+    fun holdNode(
+        service: CaptureService,
+        node: android.view.accessibility.AccessibilityNodeInfo,
+        holdMs: Int,
+    ): Boolean {
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+
+        val path = Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
+        val gesture = GestureDescription.Builder()
+            // 单点不动 + 时长 = 按住。时长就是用户能说话的时间窗。
+            .addStroke(GestureDescription.StrokeDescription(path, 0, holdMs.toLong()))
+            .build()
+        return try {
+            service.dispatchGesture(gesture, null, null)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** 当前默认输入法是不是我们。读这个值不需要额外权限。 */
     fun isOurImeSelected(context: android.content.Context): Boolean {
         val current = try {

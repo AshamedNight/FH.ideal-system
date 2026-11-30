@@ -311,11 +311,11 @@ class AutoReplyImeService : InputMethodService() {
             addView(
                 rowOf(
                     panelCard("换键盘") { switchToOtherKeyboard() },
-                    // 「说话」= 点一下、你开口说、识别结果直接填进输入框。
-                    // 不发语音条、不合成人声 —— 语音条那条路输入法根本走不通
-                    // （commitText 只能写文本，"按住说话"要按压时长 + 麦克风采集，
-                    //   第三方注入不了）。
+                    // 「说话」= 点一下、你开口说、识别结果**填成文字**。
                     panelCard("说话") { startVoiceInput() },
+                    // 「发语音」= 让平台自己"按住 说话"N 秒，松手就是一条语音条。
+                    // 录的是你真声（平台自己用麦克风录），不是合成的、也不是注入的音频。
+                    panelCard("发语音") { sendVoiceMessage() },
                 ).apply { setPadding(0, dp(8), 0, 0) }
             )
         }
@@ -811,6 +811,38 @@ class AutoReplyImeService : InputMethodService() {
         setOnClickListener { insertPhrase(text) }
     }
 
+    /**
+     * 「发语音」：收起键盘 → 在平台的「按住 说话」上按住 N 秒 → 松手由平台自己发送。
+     *
+     * 为什么必须先收键盘：那个按钮在最底部，键盘弹着的时候被完全挡住，
+     * 手势会落在键盘上而不是按钮上。
+     *
+     * 为什么是固定 N 秒：面板一收起就看不到任何"停止"按钮了。
+     * 6 秒 ≈ 一句 12~18 个字的话，够用又不至于让对方等太久。
+     */
+    private fun sendVoiceMessage() {
+        val svc = com.autoreply.app.capture.CaptureService.instance
+        if (svc == null) {
+            setStatus("读屏服务没开，发不出语音")
+            return
+        }
+        setStatus("键盘要收起：现在开始说，${VOICE_HOLD_MS / 1000} 秒后自动发")
+        mainHandler.postDelayed({
+            runCatching { requestHideSelf(0) }
+            // 等键盘收起动画走完再按，否则手势会被键盘吃掉
+            mainHandler.postDelayed({
+                val ok = svc.holdToTalk(VOICE_HOLD_MS)
+                if (!ok) {
+                    android.widget.Toast.makeText(
+                        this,
+                        "没找到「按住 说话」—— 先点输入框左边的图标切到语音模式，再点「发语音」",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }, 450L)
+        }, 550L)
+    }
+
     /** 常用短语的小格子：和设置页输入框同一个底，长句自动截断，不撑破一行。 */
     private fun phraseChip(text: String, onClick: () -> Unit): TextView = TextView(this).apply {
         this.text = text
@@ -834,8 +866,7 @@ class AutoReplyImeService : InputMethodService() {
      * 接着写会变成「模型那句 + 我这句」连在一起 —— 那是最糟的结果。
      * `commit()` 内部会先擦掉我们自己上一次写的草稿，正好符合这个语义。
      */
-    private fun insertPhrase(text: String) {
-        val ok = replaceAll(text)
+    private fun insertPhrase(text: String) {        val ok = replaceAll(text)
         setStatus(
             when {
                 !ok -> "先点一下输入框，再点这句"
@@ -1414,6 +1445,14 @@ class AutoReplyImeService : InputMethodService() {
          * 再久基本可以断定他换了会话，那份草稿不该再写出来。
          */
         private const val PENDING_TTL_MS = 90_000L
+
+        /**
+         * 「发语音」按住多久（毫秒）。
+         *
+         * 6 秒 ≈ 一句 12~18 个字。太短说不完，太长会让对方那段语音条明显偏长。
+         * 短了可以重来，长了没法剪 —— 所以宁短勿长。
+         */
+        private const val VOICE_HOLD_MS = 6_000
 
         fun hasPending(): Boolean = pendingText != null
     }

@@ -20,7 +20,8 @@ VERBOSE = '--verbose' in sys.argv
 
 # ---- 与 NodeQuery.kt 保持一致 ----
 SHORT_NOTICE_HINTS = ["回复赚积分", "回复领积分", "回复得积分", "回复可赚积分", "赚积分",
-                      "对方正在输入", "正在输入", "查看更多", "展开全文"]
+                      "对方正在输入", "正在输入", "查看更多", "展开全文",
+                      "未及时回复", "积分退回", "下一个未读"]
 PLUS_POINTS = re.compile(r"^[+＋]\s*\d+(?:\.\d+)?\s*积分$")
 SYSTEM_SENDERS = ["缘分小助手", "缘分天使", "丘比特", "系统消息", "平台助手"]
 SYSTEM_NOTICE_HINTS = ["红包奖励", "金币收益", "金币", "额外红包", "分钟内回复", "有效内容",
@@ -84,7 +85,7 @@ def main():
             area_bottom = int(m.group(2))
 
     # 按缩进还原父子关系：WebView / HorizontalScrollView 里的文字（挂件、快捷语）全部不算
-    kept, dropped = [], []
+    kept, dropped, all_nodes = [], [], []
     stack = []   # [(indent, noise)]
     for s in raw:
         if not s.strip() or s.lstrip().startswith('#'):
@@ -108,6 +109,7 @@ def main():
             'r': int(m.group('r')), 'b': int(m.group('b')),
             'hidden': ' hidden' in ' ' + s,
         }
+        all_nodes.append(node)
         if node['hidden']:
             dropped.append((node, 'hidden'))
         elif noise:
@@ -138,6 +140,22 @@ def main():
         for n, why in dropped:
             print(f"  ({why:15}) {n['text'][:36]}")
 
+    # ---- 语音模式那一页：验「按住 说话」能不能被定位到 ----
+    #
+    # 这条规则对应 CaptureService.holdToTalk()：文本含"按住"+含"说话/录音"。
+    # **不受 area 过滤**（按钮在输入区里，正是被 area 排除的地方），
+    # 所以从全部节点里找，而不是从 kept 里找。
+    voice_nodes = [n for n in all_nodes if not n['hidden'] and '按住' in n['text'] and
+                   ('说话' in n['text'] or '录音' in n['text'])]
+    voice_ok = True
+    if voice_nodes:
+        v = voice_nodes[0]
+        cx, cy = (v['l'] + v['r']) // 2, (v['t'] + v['b']) // 2
+        print(f"语音按钮：「{v['text']}」 中心=({cx},{cy})")
+        if not (0 < cx < width and 0 < cy < 2400):
+            print("✗ 语音按钮坐标异常，按下去会点空")
+            voice_ok = False
+
     expect = {"我不忙啊": False, "周末不忙一般几点睡啊？": True,
               "不知道呢": False, "没有时间呢": False}
     ok = True
@@ -152,6 +170,8 @@ def main():
     extra = [t for t in got if t not in expect]
     if extra:
         print("\n✗ 有不该出现的文字混进来了：", extra)
+        ok = False
+    if not voice_ok:
         ok = False
 
     print("\n通过" if ok else "\n未通过：先改 NodeQuery / profiles.json 再重跑")

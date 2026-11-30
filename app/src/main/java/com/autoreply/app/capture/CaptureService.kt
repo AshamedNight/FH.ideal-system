@@ -1118,6 +1118,40 @@ class CaptureService : AccessibilityService() {
         return out
     }
 
+    /**
+     * 「按住 说话」：在聊天页那个按钮上按住 [holdMs] 毫秒再松开，平台自己录、自己发。
+     *
+     * ## 为什么只能这么做
+     *
+     * 平台不会接收外部音频 —— 发语音条只能是**它自己调麦克风**录。
+     * 而"按住说话"是按压式交互，无障碍又没有"按下不放"的 API，
+     * 唯一办法是 `dispatchGesture` 画一个"停在原地 N 毫秒"的手势（API 24+）。
+     * 这样录进去的是**用户真声**，不是合成的，也不是我们注入的音频。
+     *
+     * ## 为什么按文本找，不按坐标
+     *
+     * 心遇那排功能图标（礼物/红包/表情…）全是无 id 的 ImageView，
+     * 按坐标点错一下就是**送礼物**（真扣钱）。文本「按住 说话」是唯一稳的锚点；
+     * 找不到就返回 false，让调用方提示"先把输入框切到语音模式"，绝不猜。
+     */
+    fun holdToTalk(holdMs: Int): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 24) return false
+        for (root in allTargetRoots()) {
+            val hits = NodeQuery.collect(root) { n ->
+                val t = n.text?.toString().orEmpty()
+                val d = n.contentDescription?.toString().orEmpty()
+                (t.contains("按住") && (t.contains("说话") || t.contains("录音"))) ||
+                    (d.contains("按住") && (d.contains("说话") || d.contains("录音")))
+            }
+            val node = hits.firstOrNull() ?: continue
+            if (com.autoreply.app.platform.TextWriter.holdNode(this, node, holdMs)) {
+                logAuto("语音：按住「${node.text ?: "说话"}」${holdMs / 1000} 秒（平台自己录、自己发）")
+                return true
+            }
+        }
+        return false
+    }
+
     fun targetRoot(): AccessibilityNodeInfo? {
         val active = rootInActiveWindow
         val activePkg = active?.packageName?.toString()
