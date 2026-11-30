@@ -305,6 +305,7 @@ class ReplyRunner(
                 )
                 // 该回访的事（她说"明天面试"这种）。有就强制问一句，不看概率。
                 val dueFollowup = SessionStore.dueFollowup(service, pkg, peer)
+                val goodReplies = SessionStore.goodReplies(service, pkg, peer)
                 if (dueFollowup != null) {
                     service.logAuto("跟进：${dueFollowup.text.take(18)}")
                 }
@@ -328,6 +329,7 @@ class ReplyRunner(
                     // 库里记着的"她是谁"。读不到昵称时是空 —— 不猜、不串。
                     facts = facts,
                     followup = dueFollowup?.text.orEmpty(),
+                    goodReplies = goodReplies,
                 )
                 // 真的生成了才把它标成"问过"：生成失败（被闸门拦、网络错）时
                 // 不能白白消耗掉一次回访机会。

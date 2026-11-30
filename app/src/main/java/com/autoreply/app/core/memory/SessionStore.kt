@@ -29,7 +29,7 @@ import com.autoreply.app.core.llm.Turn
 object SessionStore {
 
     private const val DB_NAME = "session_memory.db"
-    private const val DB_VER = 3
+    private const val DB_VER = 4
 
     private class Helper(ctx: Context) :
         SQLiteOpenHelper(ctx.applicationContext, DB_NAME, null, DB_VER) {
@@ -75,6 +75,33 @@ object SessionStore {
                 )
                 """.trimIndent()
             )
+            db.execSQL(
+                """
+                CREATE TABLE reply_stats(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  pkg TEXT NOT NULL,
+                  peer TEXT NOT NULL,
+                  sent_text TEXT NOT NULL,
+                  source TEXT NOT NULL,
+                  had_question INTEGER NOT NULL,
+                  char_len INTEGER NOT NULL,
+                  sent_at INTEGER NOT NULL,
+                  replied_at INTEGER NOT NULL DEFAULT 0,
+                  reply_len INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE good_replies(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  pkg TEXT NOT NULL,
+                  peer TEXT NOT NULL,
+                  text TEXT NOT NULL,
+                  created_at INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -90,6 +117,37 @@ object SessionStore {
                 runCatching {
                     db.execSQL("ALTER TABLE facts ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0")
                 }
+            }
+            // v3 → v4：回复效果统计 + 正样例池
+            if (oldVersion < 4) {
+                runCatching {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS reply_stats(
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          pkg TEXT NOT NULL, peer TEXT NOT NULL,
+                          sent_text TEXT NOT NULL, source TEXT NOT NULL,
+                          had_question INTEGER NOT NULL, char_len INTEGER NOT NULL,
+                          sent_at INTEGER NOT NULL,
+                          replied_at INTEGER NOT NULL DEFAULT 0,
+                          reply_len INTEGER NOT NULL DEFAULT 0
+                        )
+                        """.trimIndent()
+                    )
+                }
+                runCatching {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS good_replies(
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          pkg TEXT NOT NULL, peer TEXT NOT NULL,
+                          text TEXT NOT NULL, created_at INTEGER NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                }
+            }
+            if (oldVersion < 3) {
                 runCatching {
                     db.execSQL(
                         """
@@ -416,6 +474,139 @@ object SessionStore {
         runCatching {
             db.update("followups", ContentValues().apply { put("asked_at", now) }, "id=?", arrayOf(id.toString()))
         }
+    }
+
+    // ------------------------------------------------------------ 回复效果
+
+    /**
+     * 我刚发出一条 → 记一笔（`replied_at = 0` 表示还等着对方回）。
+     *
+     * 这是唯一需要的"闭环数据"：发出去什么、有没有被回、回多长。
+     * 两个用途：① 统计开场白/提问的回复率；② 高回复率的话进 [goodReplies] 当样例。
+     */
+    fun rememberSent(
+        ctx: Context,
+        pkg: String,
+        peer: String,
+        text: String,
+        source: String,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val t = text.trim()
+        if (pkg.isBlank() || peer.isBlank() || t.isEmpty()) return
+        val db = open(ctx) ?: return
+        runCatching {
+            db.insert("reply_stats", null, ContentValues().apply {
+                put("pkg", pkg)
+                put("peer", peer)
+                put("sent_text", t.take(120))
+                put("source", source)
+                put("had_question", if (t.contains('？') || t.contains('?')) 1 else 0)
+                put("char_len", t.length)
+                put("sent_at", now)
+                put("replied_at", 0L)
+                put("reply_len", 0)
+            })
+            // 只留最近 500 条，表不能无限长
+            db.delete("reply_stats", "id IN (SELECT id FROM reply_stats ORDER BY id DESC LIMIT -1 OFFSET 500)", null)
+        }
+    }
+
+    /**
+     * 对方回了 → 给最近一条还没回填的记录补上时间与长度。
+     *
+     * 只补一条（`replied_at = 0` 里最新的那条）：对方一句回复对应我上一句，
+     * 把它撒给所有历史记录会让回复率虚高。
+     */
+    fun markReplied(
+        ctx: Context,
+        pkg: String,
+        peer: String,
+        replyLen: Int,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        if (pkg.isBlank() || peer.isBlank()) return
+        val db = open(ctx) ?: return
+        runCatching {
+            val row = db.query(
+                "reply_stats", arrayOf("id", "sent_text"),
+                "pkg=? AND peer=? AND replied_at=0",
+                arrayOf(pkg, peer), null, null, "id DESC",
+            ).use { c -> if (c.moveToFirst()) c.getLong(0) to c.getString(1) else null } ?: return@runCatching
+            db.update(
+                "reply_stats",
+                ContentValues().apply { put("replied_at", now); put("reply_len", replyLen) },
+                "id=?", arrayOf(row.first.toString()),
+            )
+            // 回复够长（≥6 字）说明这句被接住了 → 收进正样例池
+            if (replyLen >= 6 && row.second.length >= 6) {
+                rememberGoodReply(ctx, pkg, peer, row.second, now)
+            }
+        }
+    }
+
+    /** 回复率统计（给设置页/记忆页看）。 */
+    fun statsOf(ctx: Context, pkg: String, peer: String): Pair<Int, Int> {
+        val db = open(ctx) ?: return 0 to 0
+        return runCatching {
+            db.query(
+                "reply_stats", arrayOf("COUNT(*)", "SUM(CASE WHEN replied_at>0 THEN 1 ELSE 0 END)"),
+                "pkg=? AND peer=?", arrayOf(pkg, peer), null, null, null,
+            ).use { c -> if (c.moveToFirst()) c.getInt(0) to c.getInt(1) else 0 to 0 }
+        }.getOrDefault(0 to 0)
+    }
+
+    // ------------------------------------------------------------ 正样例池
+
+    /**
+     * 记一句"被对方接住了"的我方原话。
+     *
+     * 和 [com.autoreply.app.core.memory.FactExtractor] 里的事实不同：
+     * 这里存的是**我自己说过的、有效的句子**，用来让模型模仿"我"的语感，
+     * 而不是记住"对方是谁"。
+     */
+    fun rememberGoodReply(
+        ctx: Context,
+        pkg: String,
+        peer: String,
+        text: String,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val t = text.trim()
+        if (pkg.isBlank() || peer.isBlank() || t.length < 6 || t.length > 80) return
+        val db = open(ctx) ?: return
+        runCatching {
+            // 同一句不重复存
+            val exists = db.query(
+                "good_replies", arrayOf("id"), "pkg=? AND peer=? AND text=?",
+                arrayOf(pkg, peer, t), null, null, null,
+            ).use { it.moveToFirst() }
+            if (exists) return@runCatching
+            db.insert("good_replies", null, ContentValues().apply {
+                put("pkg", pkg); put("peer", peer); put("text", t); put("created_at", now)
+            })
+            db.delete("good_replies", "id IN (SELECT id FROM good_replies ORDER BY id DESC LIMIT -1 OFFSET 200)", null)
+        }
+    }
+
+    /**
+     * 取几条我自己的原话，给本轮做语感参考。
+     *
+     * 只给 3 条：多了会把模型带成"复读机"，而且 user 段每多 100 字都是钱。
+     * 优先最近 30 天的（语气会变，三个月前的自己不像现在的自己）。
+     */
+    fun goodReplies(ctx: Context, pkg: String, peer: String, limit: Int = 3): List<String> {
+        val db = open(ctx) ?: return emptyList()
+        return runCatching {
+            val cutoff = System.currentTimeMillis() - 30L * 86_400_000L
+            db.query(
+                "good_replies", arrayOf("text"),
+                "pkg=? AND peer=? AND created_at>?",
+                arrayOf(pkg, peer, cutoff.toString()), null, null, "id DESC",
+            ).use { c ->
+                buildList { while (c.moveToNext() && size < limit) add(c.getString(0)) }
+            }
+        }.getOrDefault(emptyList())
     }
 
     /** 忘掉某个人（用户手动删、或判定读串了）。 */

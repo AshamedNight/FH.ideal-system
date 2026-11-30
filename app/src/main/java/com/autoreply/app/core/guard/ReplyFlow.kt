@@ -140,6 +140,12 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
          * 也是主动提问唯一不像查户口的素材来源。
          */
         followup: String = "",
+        /**
+         * 我自己以前说过、且被对方接住了的话（正样例）。
+         *
+         * 给模型学"我的语感"，而不是学"通用的礼貌"。没有就是空 —— 冷启动时正常。
+         */
+        goodReplies: List<String> = emptyList(),
     ): Outcome {
         traceBuffer.clear()
 
@@ -236,7 +242,7 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         }
 
         // ---- 4. 生成（内部已过输入边界与禁忌词） ----
-        val result = engine.generate(turns, peer, facts, followup)
+        val result = engine.generate(turns, peer, facts, followup, goodReplies)
         val draftRes = when (result) {
             is ReplyEngine.Result.Blocked -> {
                 step("④ 生成：拦下 — ${result.reason}")

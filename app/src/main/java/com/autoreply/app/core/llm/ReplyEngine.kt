@@ -104,6 +104,7 @@ class ReplyEngine(
         peer: String = "",
         facts: List<String> = emptyList(),
         followup: String = "",
+        goodReplies: List<String> = emptyList(),
     ): Result {
         val last = turns.lastOrNull { it.fromOther }
             ?: return Result.Blocked("没有对方发来的消息")
@@ -241,7 +242,7 @@ class ReplyEngine(
         // 上游按字面命中缓存，一个字变了就整段重算，费用照样翻倍。
         // 自适应值改在 buildUser 里给（见"这一条的长度"那一段）。
         val system = buildSystem(persona, config.maxReplyChars)
-        val baseUser = buildUser(turns, burst, facts, ask, followup)
+        val baseUser = buildUser(turns, burst, facts, ask, followup, goodReplies)
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
         var lastHit = ""
@@ -578,6 +579,31 @@ class ReplyEngine(
                 "想接着聊，就顺着他的回答往下说一句自己的看法或细节，而不是重新提问。"
         )
 
+        // ---- 回复钩子：别把话聊死 ----
+        //
+        // 真机最常见的"聊死"不是答错，而是答得太完整：对方说「在家待着」，
+        // 回「在家挺好的」，一句正确但没有抓手的话，球停在这边了。
+        // 这里是"递球"的四种低门槛方式，比笼统地说"多提问"可执行。
+        appendLine()
+        appendLine("# 回完别把话聊死")
+        appendLine("别只丢一句「还行吧」「这样啊」「辛苦了」就停住。下面四种任选一种把话递回去：")
+        appendLine("- 二选一：让对方两个字就能答（「你偏甜口还是咸口」）")
+        appendLine("- 轻猜一句：人喜欢纠正别人对自己的判断（「听你这语气感觉你挺能熬夜」）")
+        appendLine("- 说个具体的小事、留半句（「我刚买了个特别离谱的东西」）")
+        appendLine("- 顺着对方话里的某个词追问细节")
+        appendLine("不用每条都接钩子 —— 连着两条都用问号才像查户口。")
+
+        // ---- 分层姿态 ----
+        //
+        // 原来"反问"是这个人设的标志动作，但模型会把它用在所有场合，
+        // 变成一个一直在审问对方的人。明确限定触发条件。
+        appendLine()
+        appendLine("# 什么时候该硬")
+        appendLine(
+            "只有对方明确越界（要微信、约见面、低俗暗示）时才用反问、防御的姿态。" +
+                "平时聊天放松点，先接住对方的情绪，别动不动反问。"
+        )
+
         if (persona.knowledge.isNotEmpty()) {
             appendLine()
             appendLine("# 你的情况（只能从这里取事实，没有的就说不清楚）")
@@ -669,6 +695,7 @@ class ReplyEngine(
         facts: List<String> = emptyList(),
         ask: Boolean = false,
         followup: String = "",
+        goodReplies: List<String> = emptyList(),
     ): String = buildString {
         // 现在几点。放这里而不是 system：system 变动会让整段缓存失效（见上面的注释）。
         // 模型自己没有时钟，不说的话它早上九点也在讲"刚下班"。
@@ -766,6 +793,14 @@ class ReplyEngine(
                 "如果这事该有结果了，就顺着问一句进展（一两句，别追问、别连问）。" +
                     "别用「记得你说过」这种复盘腔，像随口一提那样问。"
             )
+            appendLine()
+        }
+
+        // 我自己说过的、被接住的话。放在"最近的对话"之前：
+        // 先给语感参考，再让模型看具体对话，比反过来更容易模仿到位。
+        if (goodReplies.isNotEmpty()) {
+            appendLine("# 你自己以前这么说过（学语气，不要照抄内容）")
+            goodReplies.forEach { appendLine("- $it") }
             appendLine()
         }
 

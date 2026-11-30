@@ -360,6 +360,8 @@ class MainActivity : Activity() {
                 .observe(this@MainActivity, pkg, peer, turns, selfIdentity = identity)
             val dueFollowup = com.autoreply.app.core.memory.SessionStore
                 .dueFollowup(this@MainActivity, pkg, peer)
+            val goodReplies = com.autoreply.app.core.memory.SessionStore
+                .goodReplies(this@MainActivity, pkg, peer)
             val outcome = flow.decide(
                 turns,
                 selfSaidAgoSeconds = selfAgo,
@@ -375,6 +377,7 @@ class MainActivity : Activity() {
                 peer = peer,
                 facts = facts,
                 followup = dueFollowup?.text.orEmpty(),
+                goodReplies = goodReplies,
             )
             // 真生成了才标"问过"，否则一次闸门拦截就把这机会用光了
             if (outcome is ReplyFlow.Outcome.Fill && dueFollowup != null) {

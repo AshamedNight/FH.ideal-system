@@ -641,6 +641,14 @@ class CaptureService : AccessibilityService() {
         // 场景：我的回复被拆成 2~3 段，第 1 段刚发出去，对方就说了新话。
         // 这时再把第 2 段填进去，答的是**上一句**，看起来像没在听。
         // 清空之后会针对对方的新话重新生成。
+        // 数据闭环：她回了一句 → 给我上一条发出去的话回填"有没有被回、回多长"。
+        // 内部只补最近一条 replied_at=0 的记录，重复调用不会重复计。
+        if (messages.lastOrNull()?.fromOther == true) {
+            com.autoreply.app.core.memory.SessionStore.markReplied(
+                this, pkg, peer, messages.last().text.length,
+            )
+        }
+
         if (com.autoreply.app.core.guard.DraftQueue.size() > 0 &&
             messages.lastOrNull()?.fromOther == true
         ) {
@@ -963,6 +971,11 @@ class CaptureService : AccessibilityService() {
             // 之后填一句内容相同的新草稿时可能被误认成"已经发过"。
             if (sentByCount) tracker.clear()
             PacerGuard(this, cfg).recordSent(nowWall)
+            // 记下"我说了什么、有没有带问号"，这些都是回复率的分析维度
+            val myLastSent = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
+            com.autoreply.app.core.memory.SessionStore.rememberSent(
+                this, pkg, peer, myLastSent, source = "auto", now = nowWall,
+            )
             // 断句：这句话是拆开发的，先接着填下一句 —— 不切会话
             if (fillNextSegment(root, profile)) return
             // 连点模式下，"你点了发送"就是推进信号
