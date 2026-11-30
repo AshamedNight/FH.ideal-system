@@ -654,15 +654,6 @@ class CaptureService : AccessibilityService() {
         // 场景：我的回复被拆成 2~3 段，第 1 段刚发出去，对方就说了新话。
         // 这时再把第 2 段填进去，答的是**上一句**，看起来像没在听。
         // 清空之后会针对对方的新话重新生成。
-        // 数据闭环：她回了一句 → 给我上一条发出去的话回填"有没有被回、回多长"。
-        // 内部只补最近一条 replied_at=0 的记录，重复调用不会重复计。
-        if (messages.lastOrNull()?.fromOther == true) {
-            val replyLen = messages.last().text.length
-            dbAsync {
-                com.autoreply.app.core.memory.SessionStore.markReplied(this, pkg, peer, replyLen)
-            }
-        }
-
         if (com.autoreply.app.core.guard.DraftQueue.size() > 0 &&
             messages.lastOrNull()?.fromOther == true
         ) {
@@ -955,6 +946,24 @@ class CaptureService : AccessibilityService() {
 
         val messages = NodeQuery.readMessages(root, profile)
         val peer = NodeQuery.peerName(root, profile)
+
+        // 数据闭环：她回了一句 → 给上一条发出去的话回填"有没有被回、回多长"。
+        // 内部只补最近一条 replied_at=0 的记录，重复调用不会重复计。
+        // 写库必须离开主线程：这段跑在无障碍回调里。
+        if (messages.lastOrNull()?.fromOther == true) {
+            val lastLen = messages.last().text.length
+            dbAsync {
+                com.autoreply.app.core.memory.SessionStore.markReplied(this, pkg, peer, lastLen)
+            }
+        }
+
+        // 对方插话 → 断句的后几段立刻作废（自动触发这条路也要，不能只写在连点里）
+        if (com.autoreply.app.core.guard.DraftQueue.size() > 0 &&
+            messages.lastOrNull()?.fromOther == true
+        ) {
+            com.autoreply.app.core.guard.DraftQueue.clear()
+            logAuto("对方插话：丢掉还没发的分段，按新话重新生成")
+        }
 
         // ★ 发送检测必须最先做，不受下面任何"要不要自动回"的条件约束。
         //
