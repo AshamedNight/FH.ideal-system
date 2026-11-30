@@ -31,16 +31,24 @@ class ReplyDedup(context: Context) {
     val lastHandledAt: Long
         get() = sp.getLong(KEY_AT, 0L)
 
-    fun isDuplicate(peer: String, text: String, now: Long): Boolean {
+    /**
+     * @param selfText 我最近说过的那一条（只取前 16 字）。
+     *
+     * 为什么要它：指纹原来只有「谁 + 对方说了什么」。对方隔一轮再回一句
+     * 「嗯」「好的」，指纹和上一轮**完全相同**，于是被判成"已经处理过"，
+     * 30 分钟内都不再回 —— 表现就是"对方又说话了，程序没动静"。
+     * 加上"我说过什么"之后，上下文变了指纹就变了。
+     */
+    fun isDuplicate(peer: String, text: String, now: Long, selfText: String = ""): Boolean {
         val normalized = text.trim()
         if (normalized.isEmpty()) return false
         val last = sp.getString(KEY_TEXT, "") ?: ""
-        return last == fingerprint(peer, normalized) && now - lastHandledAt < WINDOW_MS
+        return last == fingerprint(peer, selfText, normalized) && now - lastHandledAt < WINDOW_MS
     }
 
-    fun mark(peer: String, text: String, now: Long) {
+    fun mark(peer: String, text: String, now: Long, selfText: String = "") {
         sp.edit()
-            .putString(KEY_TEXT, fingerprint(peer, text.trim()))
+            .putString(KEY_TEXT, fingerprint(peer, selfText, text.trim()))
             .putLong(KEY_AT, now)
             .apply()
     }
@@ -49,8 +57,17 @@ class ReplyDedup(context: Context) {
      * 分隔符用 U+241F（␟，符号"单元分隔符"）而不是竖线：
      * 昵称和消息里都可能出现 `|`，一旦撞上就会把两个不同的会话粘成同一个指纹。
      */
-    private fun fingerprint(peer: String, text: String): String =
-        if (peer.isEmpty()) text else "$peer\u241F$text"
+    private fun fingerprint(peer: String, selfText: String, text: String): String {
+        // 我方那句只取前 16 字：长消息的尾巴常常被 App 改写（换行、省略），
+        // 取得太长会让"同一轮"的指纹反而不稳定。
+        val self = selfText.trim().take(16)
+        return when {
+            peer.isEmpty() && self.isEmpty() -> text
+            peer.isEmpty() -> "$self\u241F$text"
+            self.isEmpty() -> "$peer\u241F$text"
+            else -> "$peer\u241F$self\u241F$text"
+        }
+    }
 
     private companion object {
         const val KEY_TEXT = "last_text"

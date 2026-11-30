@@ -232,7 +232,9 @@ class ReplyRunner(
         // 面板上直接显示「这条已经处理过（30 分钟内不重复）」，
         // 而这个会话你其实什么都没发出去。手动重来会多花一次 token，
         // 那是用户自己选的，比"点了没反应"便宜得多。
-        val repeated = dedup.isDuplicate(peer, lastOther.text, now)
+        // 我最近说过的那一条：去重指纹要带上它（见 ReplyDedup 的注释）
+        val lastSelfText = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
+        val repeated = dedup.isDuplicate(peer, lastOther.text, now, selfText = lastSelfText)
         // 刚发过（30 秒内）又对同一条旧消息下手 —— 这就是"点得快"那一下：
         // 我方气泡可能还没渲染出来，读到的"最后一条"仍是对方那句旧的，
         // 再生成就是在回复自己刚说完的话。
@@ -396,7 +398,7 @@ class ReplyRunner(
             // 去重/防抖照旧：写剪贴板不改界面，但窗口事件仍会来。
             // 不 mark 的话界面每变一次就重生成一遍，剪贴板被覆盖成最后一句，
             // 用户粘到的就不是刚看过的那条（这个坑在自动填入路径上踩过）。
-            dedup.mark(peer, messageText, now)
+            dedup.mark(peer, messageText, now, selfText = messageText)
             service.noteFill()
             config.recordUsage(outcome.inputTokens, outcome.outputTokens)
             val note = if (copied) {
@@ -472,7 +474,7 @@ class ReplyRunner(
                 tracker.markBaseline(sessionKey, selfCount)
 
                 if (write.written) {
-                    dedup.mark(peer, messageText, now)
+                    dedup.mark(peer, messageText, now, selfText = messageText)
                     // 填入会让界面变化，那个变化又会触发一次自动回复 ——
                     // 记一下时刻，让自动触发在这 5 秒内跳过
                     service.noteFill()
@@ -488,7 +490,7 @@ class ReplyRunner(
                     //
                     // 交付方式不同（输入框 / 剪贴板 / 排队），
                     // 但"这条消息已经被处理"这件事是一样的。
-                    dedup.mark(peer, messageText, now)
+                    dedup.mark(peer, messageText, now, selfText = messageText)
                     // 同理，5 秒防抖也要生效，否则界面变化还会继续触发
                     service.noteFill()
                     // 剪贴板/排队一样要等用户去发 —— 兜底不能只在 written 分支排。

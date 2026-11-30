@@ -1112,6 +1112,7 @@ class AutoReplyImeService : InputMethodService() {
         }
         clearOwnDraft(ic)
         ic.commitText(text, 1)
+        com.autoreply.app.core.guard.EchoGuard.remember(text)
         lastCommitted = text
         setStatus("已粘贴：${text.take(12)}")
         refreshDraftLine()
@@ -1384,6 +1385,8 @@ class AutoReplyImeService : InputMethodService() {
      * 覆盖前把原内容放进剪贴板：误点一下至少还能粘回来。
      */
     fun replaceAll(text: String): Boolean {
+        // 上屏即记：之后在消息列表里看到这句，一律当我方（防"回自己"）
+        com.autoreply.app.core.guard.EchoGuard.remember(text)
         val ic = currentInputConnection ?: run {
             pendingText = text
             pendingPkg = ""

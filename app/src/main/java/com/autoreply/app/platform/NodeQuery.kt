@@ -162,25 +162,9 @@ object NodeQuery {
             it.getBoundsInScreen(b)
             if (b.height() > 0) areaBottom = b.top
         }
-        // 左边缘三分点，用来判断这条是对方发的还是我发的。
-        //
-        // 原来用的是"中心点在中线左边"，遇到**长消息**就失效：
-        // 对方那条「不是的妹妹，，我和你说的是真的…」气泡宽 705px
-        //（[195,1670,900,2200]），中心点 547 刚好超过中线 540
-        // → 被判成"我发的"→ 于是「最后几条都不是对方发的，不生成」。
-        //
-        // 气泡的**起始边**是稳定的：对方从左侧起（约 180~195），
-        // 我从右侧起（600+）。所以看左边缘落在不在屏幕左三分之一内。
-        //
-        // 但"三分之一"只是多数平台的巧合。心遇改版后我方气泡的 left 是 312/1080（0.29），
-        // 也落在三分之一以内 —— 于是我方说的话整段被当成对方说的（真机 2026-11-29）。
-        // 所以允许平台在 profiles.json 里给 `mineMinLeftRatio` 覆盖；不配就还是三分之一，
-        // 老平台行为完全不变。
-        val mineFromLeft = if (profile.mineMinLeftRatio > 0f) {
-            (rootRect.width() * profile.mineMinLeftRatio).toInt()
-        } else {
-            rootRect.width() / 3
-        }
+        // 方向判定不再用"左边缘三分点"——那个阈值在长消息上必然翻车
+        // （我方 11 字 left=312/1080 已经贴着 0.26，多 2 字就成"对方"）。
+        // 现在的四档判据见下面 for 循环里 fromOther 的注释。
 
         val raw = ArrayList<ChatMessage>()
         // 同一个 id 常常同时打在容器和文本节点上（抖音私信页的 #content_layout
@@ -217,17 +201,21 @@ object NodeQuery {
                         maxOf(1, r.height() / 2)
                 }
                 if (duplicated) continue
-                // 方向：优先看 id 前缀，再看位置。
+                // 方向判定，四档优先级（2026-11-30 改造）：
                 //
-                // 位置判定在「贴边气泡」上会翻车：爱聊的 #right_tv 收起态坐标是
-                // [24,1201,24,1266]（宽 0 会被跳过），但它说明这棵树上右气泡的左边缘
-                // 并不保证落在屏幕右半边。而 id 前缀（left_/right_）是布局语义，
-                // 不随尺寸、机型、是否贴合边缘变化。
+                // 1. **id 前缀**（left_/right_）：布局语义，不随尺寸和气泡长短变化，最稳。
+                // 2. **回声表**：这段文本刚从我们这边写出去过 → 一定是我方。
+                //    任何位置判据都会被"长消息向左生长"骗到（心遇实测：我方 11 字
+                //    left=312 已经贴着阈值，再多 2 个字就翻成"对方"）。
+                // 3. **同行头像**：头像在左 = 对方，在右 = 我方。头像位置和气泡长短无关。
+                // 4. **双边留白**：我方右缘贴右，所以"右留白 < 左留白"就是我方 ——
+                //    消息越长，左留白越大、右留白越小，判据反而更准。
                 val idName = n.viewIdResourceName?.substringAfterLast('/').orEmpty()
                 val fromOther = when {
                     idName.startsWith("right_") || idName.startsWith("mine_") -> false
                     idName.startsWith("left_") || idName.startsWith("other_") -> true
-                    else -> r.left < mineFromLeft
+                    com.autoreply.app.core.guard.EchoGuard.isEcho(t) -> false
+                    else -> avatarOnLeft(n, rootRect) ?: doubleMarginIsOther(r, rootRect, profile)
                 }
                 raw.add(ChatMessage(t, fromOther, r))
             }
@@ -297,6 +285,71 @@ object NodeQuery {
         // 平台自己的营销提示混在同一个列表里，长得跟消息一模一样
         if (looksLikeSystemNotice(text)) return false
         return true
+    }
+
+    /**
+     * 同一行里有没有头像，它在左还是在右。
+     *
+     * 先向上找到"整行"（宽度接近根节点），再在这行里找**贴边的正方形**。
+     * 为什么必须贴边：气泡里可能嵌着礼物小图标、表情缩略图，它们也是正方形，
+     * 但不是头像 —— 头像一定靠在行的一端。
+     *
+     * 找不到返回 null，交给下一档判据（双边留白）。
+     */
+    private fun avatarOnLeft(node: AccessibilityNodeInfo, rootRect: Rect): Boolean? {
+        val rowWidth = (rootRect.width() * 0.9f).toInt()
+        var cur: AccessibilityNodeInfo? = node.parent
+        var depth = 0
+        while (cur != null && depth < 4) {
+            val row = Rect()
+            cur.getBoundsInScreen(row)
+            if (row.width() >= rowWidth) {
+                var found: AccessibilityNodeInfo? = null
+                val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+                stack.addLast(cur to 0)
+                while (stack.isNotEmpty() && found == null) {
+                    val (n, d) = stack.removeLast()
+                    if (n !== node) {
+                        val r = Rect()
+                        n.getBoundsInScreen(r)
+                        val w = r.width()
+                        val h = r.height()
+                        val square = w in 60..190 && h in 60..190 && w.toFloat() / h in 0.7f..1.4f
+                        // 贴边才算头像：离行左端/右端超过 200px 的方形图标不算
+                        val hugging = r.left - row.left <= 200 || row.right - r.right <= 200
+                        if (square && hugging) found = n
+                    }
+                    if (d < 3) {
+                        for (i in 0 until n.childCount) n.getChild(i)?.let { stack.addLast(it to d + 1) }
+                    }
+                }
+                val av = found ?: return null
+                val ar = Rect()
+                av.getBoundsInScreen(ar)
+                return ar.centerX() < rootRect.centerX()
+            }
+            cur = cur.parent
+            depth++
+        }
+        return null
+    }
+
+    /**
+     * 双边留白兜底：左留白 < 右留白 → 对方。
+     *
+     * 我方气泡右缘贴屏幕右边，所以右边剩下的空白一定小于左边 ——
+     * 消息越长，左留白越大、右留白越小，判据反而更准。
+     * 这正是单边 left 阈值做不到的（长消息会把 left 撑到阈值以外）。
+     * 两边接近时（居中布局）退回平台配置的比例阈值。
+     */
+    private fun doubleMarginIsOther(r: Rect, rootRect: Rect, profile: PlatformProfile): Boolean {
+        val leftMargin = r.left
+        val rightMargin = rootRect.width() - r.right
+        val near = kotlin.math.abs(leftMargin - rightMargin) < rootRect.width() * 0.05f
+        if (near && profile.mineMinLeftRatio > 0f) {
+            return leftMargin < (rootRect.width() * profile.mineMinLeftRatio).toInt()
+        }
+        return leftMargin < rightMargin
     }
 
     /**

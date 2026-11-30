@@ -635,13 +635,28 @@ class CaptureService : AccessibilityService() {
         // 否则一按连点就把眼前这条跳过去了
         val messages = NodeQuery.readMessages(root, profile)
         val peer = NodeQuery.peerName(root, profile)
+
+        // 对方插话 → 已经拆好、还没轮到发的后几段立刻作废。
+        //
+        // 场景：我的回复被拆成 2~3 段，第 1 段刚发出去，对方就说了新话。
+        // 这时再把第 2 段填进去，答的是**上一句**，看起来像没在听。
+        // 清空之后会针对对方的新话重新生成。
+        if (com.autoreply.app.core.guard.DraftQueue.size() > 0 &&
+            messages.lastOrNull()?.fromOther == true
+        ) {
+            com.autoreply.app.core.guard.DraftQueue.clear()
+            logAuto("对方插话：丢掉还没发的分段，按新话重新生成")
+        }
         // 每一步都留一行：出问题时能看出"卡在谁身上、还剩几个"，
         // 而不是只看到一句"已写入"反复出现。
         logAuto("连点：剩 $batchLeft 个 · 「${peer.ifEmpty { "（读不到昵称）" }}」")
 
         val lastOther = messages.lastOrNull { it.fromOther }
         val pendingHere = lastOther != null &&
-            !dedup.isDuplicate(peer, lastOther.text, System.currentTimeMillis())
+            !dedup.isDuplicate(
+                peer, lastOther.text, System.currentTimeMillis(),
+                selfText = messages.lastOrNull { !it.fromOther }?.text.orEmpty(),
+            )
 
         if (pendingHere) {
             runAuto(null, manual = true) { r -> afterBatchFill(r) }
@@ -884,6 +899,25 @@ class CaptureService : AccessibilityService() {
      *
      * 而且它比通知信息更全：通知只有一句摘要，这里能拿到整段对话。
      */
+    /** 已经排过的补检时刻（elapsedRealtime）。0 = 没排。 */
+    private var deferredCheckAt = 0L
+
+    /**
+     * 防抖期满后补查一次。
+     *
+     * 只挂一次：无障碍事件一来就是十几条，每次都 post 一个延时任务会让
+     * "补查"叠成一串，同一秒里跑七八遍。
+     */
+    private fun scheduleDeferredAutoCheck(delayMs: Long) {
+        val at = SystemClock.elapsedRealtime() + delayMs
+        if (deferredCheckAt > 0L && Math.abs(deferredCheckAt - at) < 800L) return
+        deferredCheckAt = at
+        mainHandler.postDelayed({
+            deferredCheckAt = 0L
+            if (!batchActive && !autoRunning) maybeAutoReplyOnChange()
+        }, delayMs)
+    }
+
     private fun maybeAutoReplyOnChange() {
         // 判定链刚说过"先等等" —— 到点之前别再判了
         if (SystemClock.elapsedRealtime() < autoPostponedUntil) return
@@ -943,7 +977,14 @@ class CaptureService : AccessibilityService() {
         if (autoRunning) return
         // 刚填过字的 5 秒内不触发：填入让输入框变化，那个变化本身又会触发一次
         // content_changed —— 不拦的话"填了"会被当成"有新消息"。
-        if (SystemClock.elapsedRealtime() - lastFillAt < 5_000L) return
+        val sinceFill = SystemClock.elapsedRealtime() - lastFillAt
+        if (sinceFill < 5_000L) {
+            // 防抖是用来挡"自己填入触发的界面变化"，但它会把对方 2~3 秒内的**秒回**
+            // 一起吞掉 —— 而那条消息之后可能再也没有事件把程序叫醒。
+            // 补一次：防抖期满 +200ms 再查一遍（同一时间点只挂一次，避免堆积）。
+            scheduleDeferredAutoCheck(5_000L - sinceFill + 200L)
+            return
+        }
         // L0 档不自动：那个档位的定义就是"人自己停在页面里，程序只负责填"
         if (cfg.level < AppConfig.LEVEL_NOTIFY) return
 

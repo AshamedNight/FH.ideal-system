@@ -45,6 +45,18 @@ LINE = re.compile(
 )
 
 
+def is_other(l: int, r: int, width: int, ratio: float) -> bool:
+    """方向判据：双边留白（对应 NodeQuery.doubleMarginIsOther）。
+
+    我方右缘贴右 → 右留白 < 左留白。长消息左留白变大、右留白变小，判据更准；
+    这正是单边 left 阈值做不到的地方（11 字 left=312 已贴着 0.26）。
+    """
+    lm, rm = l, width - r
+    if abs(lm - rm) < width * 0.05 and ratio > 0:
+        return lm < int(width * ratio)
+    return lm < rm
+
+
 def looks_like_system_notice(t: str) -> bool:
     t = t.strip()
     if any(s in t for s in SYSTEM_SENDERS):
@@ -126,7 +138,7 @@ def main():
         elif not is_real_message(node['text']):
             dropped.append((node, 'system-notice'))
         else:
-            node['mine'] = node['l'] >= int(width * RATIO)
+            node['mine'] = not is_other(node['l'], node['r'], width, RATIO)
             kept.append(node)
 
     kept.sort(key=lambda x: x['t'])
@@ -178,6 +190,21 @@ def main():
             print("✗ 语音按钮坐标异常，按下去会点空")
             voice_ok = False
 
+    # 方向判据回归：长消息不能判反（P0-1）
+    dir_cases = [
+        ("我方 11 字（实测 312..840）", 312, 840, 1080, False),
+        ("对方短句（240..480）", 240, 480, 1080, True),
+        ("我方 25 字（200..1060，越过了旧阈值 0.26）", 200, 1060, 1080, False),
+        ("对方中长（192..700）", 192, 700, 1080, True),
+    ]
+    dir_ok = True
+    for desc, l, r, w, want_other in dir_cases:
+        got_other = is_other(l, r, w, RATIO)
+        if got_other != want_other:
+            print(f"✗ 方向判错：{desc} → 判成{'对方' if got_other else '我'}")
+            dir_ok = False
+    print(f"方向用例：{len(dir_cases)} 条" + ("（全部通过）" if dir_ok else "（有失败）"))
+
     expect = {"我不忙啊": False, "周末不忙一般几点睡啊？": True,
               "不知道呢": False, "没有时间呢": False}
     ok = True
@@ -193,7 +220,7 @@ def main():
     if extra:
         print("\n✗ 有不该出现的文字混进来了：", extra)
         ok = False
-    if not voice_ok or not switch_ok:
+    if not voice_ok or not switch_ok or not dir_ok:
         ok = False
 
     print("\n通过" if ok else "\n未通过：先改 NodeQuery / profiles.json 再重跑")

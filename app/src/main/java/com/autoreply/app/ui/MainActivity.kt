@@ -313,7 +313,9 @@ class MainActivity : Activity() {
             return
         }
 
-        val wasHandled = dedup.isDuplicate(peer, lastOther.text, now)
+        // 去重指纹带上"我最近说了什么"，否则对方隔轮再回一句「嗯」会被误判成重复
+        val lastSelfText = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
+        val wasHandled = dedup.isDuplicate(peer, lastOther.text, now, selfText = lastSelfText)
 
         output.text = buildString {
             if (wasHandled) {
@@ -325,10 +327,14 @@ class MainActivity : Activity() {
         // 「我上一句是多久之前说的」只认**确认发出**的时间。
         // 之前用的是"上次生成草稿"的时间，导致连点几次测试（一条都没发）就被判成
         // 「20 秒前刚说过话 -0.25」，分数一路往下掉，最后每条都判"不回"。
-        val lastSent = SentTracker(this).lastConfirmedAt
+        val sentTracker = SentTracker(this)
+        val lastSent = sentTracker.lastConfirmedAt
         // 刚发过（30 秒内）又要回同一条旧消息 —— "点得快"那一下最容易撞：
         // 我方气泡还没渲染出来，界面里"最后一条"仍是对方那句，再生成就是回自己。
-        if (wasHandled && lastSent > 0L && now - lastSent < 30_000L) {
+        // 同上：同会话才算"刚发过"
+        val sameConversation = sentTracker.lastConfirmedPeer.isEmpty() ||
+            sentTracker.lastConfirmedPeer == peer
+        if (wasHandled && lastSent > 0L && now - lastSent < 30_000L && sameConversation) {
             output.text = "刚发过一条，等对方回了再生成。"
             return
         }
@@ -421,7 +427,7 @@ class MainActivity : Activity() {
                             val copied = sink.copyToClipboard(outcome.text)
                             config.lastClipboardDraft = if (copied) outcome.text else ""
                             // 去重/防抖照旧：不 mark 的话界面每变一次就重生成一遍
-                            dedup.mark(peer, lastOther.text, now)
+                            dedup.mark(peer, lastOther.text, now, selfText = lastSelfText)
                             service.noteFill()
                             if (!mockMode) config.recordUsage(outcome.inputTokens, outcome.outputTokens)
                             output.text = buildString {
@@ -486,7 +492,7 @@ class MainActivity : Activity() {
                         }
                         // 只有真进了输入框才记"已处理"
                         if (write.written) {
-                            dedup.mark(peer, lastOther.text, now)
+                            dedup.mark(peer, lastOther.text, now, selfText = lastSelfText)
                             // 记下"已填、待确认发出"：消息列表里出现这条时才计配额
                             SentTracker(this@MainActivity).markPending(peer, parts.first(), now)
                             // 把"我现在发了几条"钉成基线 —— 否则新会话的第一条永远漏检
@@ -501,7 +507,7 @@ class MainActivity : Activity() {
                         } else {
                             // 剪贴板/排队路径：一样要等用户去发，兜底不能缺 ——
                             // 否则没切输入法时，第二段之后就再无保底
-                            dedup.mark(peer, lastOther.text, now)
+                            dedup.mark(peer, lastOther.text, now, selfText = lastSelfText)
                             service.noteFill()
                             service.scheduleNextSegment()
                         }

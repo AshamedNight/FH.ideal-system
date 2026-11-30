@@ -61,6 +61,16 @@ class SentTracker(context: Context) {
         get() = sp.getLong(KEY_LAST_SENT, 0L)
 
     /**
+     * 上一次确认发出的会话。
+     *
+     * 为什么需要：`lastConfirmedAt` 是全局的，切到会话 B 之后
+     * "30 秒内刚发过"会把 B 也拦掉 —— 而 B 其实一句话都没说过。
+     * 判"刚发过"必须**同会话**才算。
+     */
+    val lastConfirmedPeer: String
+        get() = sp.getString(KEY_LAST_PEER, "") ?: ""
+
+    /**
      * 判断是不是又发出了一条消息。
      *
      * ## 为什么不能用「pending 文本匹配」来计数
@@ -140,6 +150,7 @@ class SentTracker(context: Context) {
                 .putString(KEY_BASE_TEXT, text)
                 .putInt(KEY_BASE_COUNT, selfMsgs.size)
                 .putLong(KEY_LAST_SENT, now)
+                .putString(KEY_LAST_PEER, peer)
                 .apply()
             return true
         }
@@ -194,7 +205,7 @@ class SentTracker(context: Context) {
         // 出现这样的气泡只可能是那条草稿被发出去了。
         val hit = messages.any { m -> !m.fromOther && squash(m.text) == target }
         if (hit) {
-            sp.edit().putLong(KEY_LAST_SENT, now).apply()
+            sp.edit().putLong(KEY_LAST_SENT, now).putString(KEY_LAST_PEER, peer).apply()
             clear()
         }
         return hit
@@ -218,6 +229,7 @@ class SentTracker(context: Context) {
         const val KEY_TEXT = "text"
         const val KEY_AT = "at"
         const val KEY_LAST_SENT = "last_sent"
+        const val KEY_LAST_PEER = "last_sent_peer"
         const val KEY_BASE_PEER = "base_peer"
         const val KEY_BASE_TEXT = "base_text"
         const val KEY_BASE_COUNT = "base_count"

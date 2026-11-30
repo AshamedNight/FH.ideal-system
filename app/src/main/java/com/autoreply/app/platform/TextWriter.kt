@@ -45,6 +45,10 @@ object TextWriter {
         text: String,
         replaceExisting: Boolean = false,
     ): Outcome {
+        // 记进回声表：这段文本之后如果原样出现在消息列表里，一定要判成我方，
+        // 不能因为气泡变长、左边缘越过阈值就被当成"对方说的"。
+        com.autoreply.app.core.guard.EchoGuard.remember(text)
+
         val sink = AccessibilityReplySink(service, profile)
         val fill = sink.fill(text)
         if (fill is FillResult.Ok) {
