@@ -260,11 +260,19 @@ object SessionStore {
                     }
                 }
                 // 清理：问过 3 天以上的、或建了 30 天还没机会问的，删掉。表不能无限长。
+                //
+                // 注意 selectionArgs 是 `Array<String>`：时间戳必须 toString()。
+                // 直接塞 Long 编译不过（CI 报 "inferred type is Long but String! was expected"），
+                // 本机不编译，只能靠 CI 抓到 —— 所以 precheck 第 14 步专门查这个。
                 runCatching {
                     db.delete(
                         "followups",
                         "pkg=? AND peer=? AND (created_at < ? OR (asked_at > 0 AND asked_at < ?))",
-                        arrayOf(pkg, peer, now - 30L * 86_400_000L, now - 3L * 86_400_000L),
+                        arrayOf(
+                            pkg, peer,
+                            (now - 30L * 86_400_000L).toString(),
+                            (now - 3L * 86_400_000L).toString(),
+                        ),
                     )
                 }
                 db.setTransactionSuccessful()
