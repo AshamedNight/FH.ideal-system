@@ -826,21 +826,40 @@ class AutoReplyImeService : InputMethodService() {
             setStatus("读屏服务没开，发不出语音")
             return
         }
-        setStatus("键盘要收起：现在开始说，${VOICE_HOLD_MS / 1000} 秒后自动发")
+
+        // 两个模式是**互斥**的：有键盘就没有「按住 说话」；切到语音模式，输入法又收起来了。
+        // 所以不能要求用户"先切模式再点按钮"——那时候面板已经不在了。
+        // 只能由我们替他切：点一下输入框左边的模式切换键。
+        val already = svc.isVoiceMode()
+        if (!already) {
+            svc.prepareVoiceMode()
+            setStatus("正在切到语音模式，切好就开始说…")
+        } else {
+            setStatus("键盘要收起：现在开始说，${VOICE_HOLD_MS / 1000} 秒后自动发")
+        }
+
+        // 切换有动画，等 800ms；已在语音模式就直接收键盘
         mainHandler.postDelayed({
             runCatching { requestHideSelf(0) }
-            // 等键盘收起动画走完再按，否则手势会被键盘吃掉
             mainHandler.postDelayed({
+                if (!svc.isVoiceMode()) {
+                    android.widget.Toast.makeText(
+                        this,
+                        "没能切到语音模式 —— 这个平台的输入框可能是长按式，手动点一下左边的麦克风再试",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                    return@postDelayed
+                }
                 val ok = svc.holdToTalk(VOICE_HOLD_MS)
                 if (!ok) {
                     android.widget.Toast.makeText(
                         this,
-                        "没找到「按住 说话」—— 先点输入框左边的图标切到语音模式，再点「发语音」",
+                        "按住失败（可能被窗口挡住）—— 再点一次「发语音」",
                         android.widget.Toast.LENGTH_LONG,
                     ).show()
                 }
-            }, 450L)
-        }, 550L)
+            }, if (already) 400L else 250L)
+        }, if (already) 0L else 800L)
     }
 
     /** 常用短语的小格子：和设置页输入框同一个底，长句自动截断，不撑破一行。 */

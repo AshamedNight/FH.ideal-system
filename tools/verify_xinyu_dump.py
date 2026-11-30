@@ -102,14 +102,17 @@ def main():
         stack.append((indent, noise))
 
         text = (m.group('text') or '').strip()
-        if not text:
-            continue
         node = {
-            'text': text, 'l': int(m.group('l')), 't': int(m.group('t')),
+            'text': text, 'cls': cls, 'attrs': s,
+            'l': int(m.group('l')), 't': int(m.group('t')),
             'r': int(m.group('r')), 'b': int(m.group('b')),
             'hidden': ' hidden' in ' ' + s,
         }
+        # 有文本没文本都留下：模式切换键、输入框这些**没有文本**的节点，
+        # 空间规则（同高带 / 左侧）要用它们的坐标。
         all_nodes.append(node)
+        if not text:
+            continue
         if node['hidden']:
             dropped.append((node, 'hidden'))
         elif noise:
@@ -145,6 +148,25 @@ def main():
     # 这条规则对应 CaptureService.holdToTalk()：文本含"按住"+含"说话/录音"。
     # **不受 area 过滤**（按钮在输入区里，正是被 area 排除的地方），
     # 所以从全部节点里找，而不是从 kept 里找。
+    # ---- 模式切换键：和输入框同一水平带、整体在其左侧、可点击的最右节点 ----
+    #
+    # 对应 CaptureService.findModeSwitch()。语音模式和文字模式互斥，
+    # 靠的是"输入框左边那颗键"——写死坐标会随分辨率偏，只能按这个空间关系找。
+    switch_ok = True
+    edit = next((n for n in all_nodes if n['cls'].endswith('EditText') and not n['hidden']), None)
+    if edit:
+        h = edit['b'] - edit['t']
+        cands = [n for n in all_nodes
+                 if 'click' in n['attrs'] and not n['hidden'] and n['r'] <= edit['l']
+                 and min(n['b'], edit['b']) - max(n['t'], edit['t']) > h // 2 and n['r'] > n['l']]
+        pick = max(cands, key=lambda n: n['r'], default=None)
+        if pick:
+            print(f"模式切换键：中心=({(pick['l'] + pick['r']) // 2},{(pick['t'] + pick['b']) // 2})"
+                  f"  (候选 {len(cands)} 个，取最靠右)")
+        else:
+            print("✗ 找不到模式切换键（找不到就没法自动切到语音模式）")
+            switch_ok = False
+
     voice_nodes = [n for n in all_nodes if not n['hidden'] and '按住' in n['text'] and
                    ('说话' in n['text'] or '录音' in n['text'])]
     voice_ok = True
@@ -171,7 +193,7 @@ def main():
     if extra:
         print("\n✗ 有不该出现的文字混进来了：", extra)
         ok = False
-    if not voice_ok:
+    if not voice_ok or not switch_ok:
         ok = False
 
     print("\n通过" if ok else "\n未通过：先改 NodeQuery / profiles.json 再重跑")

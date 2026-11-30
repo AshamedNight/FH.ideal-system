@@ -1132,24 +1132,83 @@ class CaptureService : AccessibilityService() {
      *
      * 心遇那排功能图标（礼物/红包/表情…）全是无 id 的 ImageView，
      * 按坐标点错一下就是**送礼物**（真扣钱）。文本「按住 说话」是唯一稳的锚点；
-     * 找不到就返回 false，让调用方提示"先把输入框切到语音模式"，绝不猜。
+     * 找不到就返回 false，绝不猜。
      */
     fun holdToTalk(holdMs: Int): Boolean {
         if (android.os.Build.VERSION.SDK_INT < 24) return false
+        val node = findVoiceButton() ?: return false
+        if (com.autoreply.app.platform.TextWriter.holdNode(this, node, holdMs)) {
+            logAuto("语音：按住「${node.text ?: "说话"}」${holdMs / 1000} 秒（平台自己录、自己发）")
+            return true
+        }
+        return false
+    }
+
+    /**
+     * 当前是不是已经在"语音模式"（树里有没有「按住 说话」）。
+     *
+     * 两个模式是**互斥**的，这是这次踩的坑：
+     * 有键盘 = 文字模式（没有语音按钮）；语音模式 = 平台把输入框换成录音条，
+     * 输入法跟着收起，面板上的按钮就点不到了。所以不能"先在面板点按钮再切模式"，
+     * 必须**由程序替你切**（见 [prepareVoiceMode]）。
+     */
+    fun isVoiceMode(): Boolean = findVoiceButton() != null
+
+    /**
+     * 准备语音模式：已经在就返回 true；不在就点一下输入框左边的模式切换键，返回 false
+     * （切换有动画，调用方要等几百毫秒再确认）。
+     *
+     * 模式切换键的找法：**和输入框同一水平带、整体在输入框左侧、可点击**的最靠右那个节点。
+     * 为什么不写死坐标：不同机型分辨率不同，写死必然偏；而"输入框左边那颗键"
+     * 是这个布局里稳定的语义关系。它也不像礼物/红包那样会扣钱 —— 点错最多弹个表情面板，
+     * 再点一次就回来了。
+     */
+    fun prepareVoiceMode(): Boolean {
+        if (isVoiceMode()) return true
+        val sw = findModeSwitch() ?: return false
+        val ok = com.autoreply.app.platform.TextWriter.tapNode(this, sw)
+        if (ok) logAuto("语音：已切到语音模式（点输入框左侧的切换键）")
+        return false
+    }
+
+    private fun findVoiceButton(): android.view.accessibility.AccessibilityNodeInfo? {
         for (root in allTargetRoots()) {
-            val hits = NodeQuery.collect(root) { n ->
+            val hit = NodeQuery.collect(root) { n ->
                 val t = n.text?.toString().orEmpty()
                 val d = n.contentDescription?.toString().orEmpty()
                 (t.contains("按住") && (t.contains("说话") || t.contains("录音"))) ||
                     (d.contains("按住") && (d.contains("说话") || d.contains("录音")))
+            }.firstOrNull()
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    private fun findModeSwitch(): android.view.accessibility.AccessibilityNodeInfo? {
+        for (root in allTargetRoots()) {
+            val pkg = root.packageName?.toString().orEmpty()
+            val profile = Profiles.forPackage(pkg) ?: continue
+            val input = NodeQuery.firstMatch(root, profile.input) ?: continue
+            val ir = android.graphics.Rect()
+            input.getBoundsInScreen(ir)
+            if (ir.width() <= 0) continue
+
+            // 和输入框同一水平带（垂直重叠超过一半）、整体在它左边、可点的节点
+            val cands = NodeQuery.collect(root) { n ->
+                if (!n.isClickable) return@collect false
+                val r = android.graphics.Rect()
+                n.getBoundsInScreen(r)
+                val overlap = minOf(r.bottom, ir.bottom) - maxOf(r.top, ir.top)
+                r.right <= ir.left && overlap > ir.height() / 2 && r.width() > 0
             }
-            val node = hits.firstOrNull() ?: continue
-            if (com.autoreply.app.platform.TextWriter.holdNode(this, node, holdMs)) {
-                logAuto("语音：按住「${node.text ?: "说话"}」${holdMs / 1000} 秒（平台自己录、自己发）")
-                return true
+            // 取最靠右的（离输入框最近的那个才是模式切换键，再往左是"更多"之类）
+            return cands.maxByOrNull {
+                val r = android.graphics.Rect()
+                it.getBoundsInScreen(r)
+                r.right
             }
         }
-        return false
+        return null
     }
 
     fun targetRoot(): AccessibilityNodeInfo? {
