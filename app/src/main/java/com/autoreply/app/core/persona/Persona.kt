@@ -53,6 +53,18 @@ data class Persona(
      * 不用改代码重新打包。
      */
     val rules: List<String> = emptyList(),
+
+    /**
+     * 他**绝不会**这么说 / 这么做。
+     *
+     * 为什么单列：[rules] 说的是"该怎么做"，这里说的是"这个人身上的禁区"——
+     * 不油腻、不客服、不附和。模型对"禁止"比"要求"敏感得多，
+     * 而"像不像"往往不是缺特征，是**多了不属于他的腔调**。
+     *
+     * **故意写成规则而不是例句**：写「不要说『亲～在吗』」，模型反而会把那句抄进输出
+     * （talk-normal 的实测结论：反例会当模板用）。
+     */
+    val neverSay: List<String> = emptyList(),
 ) {
 
     /** 把语气参数换算成给模型的具体要求。 */
@@ -113,6 +125,7 @@ data class Persona(
                 tabooWords = o.optJSONArray("taboo_words").toStringList(),
                 fewShot = o.optJSONArray("few_shot").toFewShot(),
                 rules = o.optJSONArray("rules").toStringList(),
+                neverSay = o.optJSONArray("never_say").toStringList(),
             )
         } catch (e: Exception) {
             null

@@ -583,6 +583,17 @@ class ReplyEngine(
             persona.rules.forEach { appendLine("- $it") }
         }
 
+        // 「他绝不会这样」——
+        //
+        // "像不像"常常不是缺他的特征，而是多了不属于他的腔调：客服腔、假热情、附和。
+        // 模型对"禁止"比"要求"敏感，所以这一段在样例**之前**给它立个边界，
+        // 读样例时就不会把"通用礼貌"也一起学走。
+        if (persona.neverSay.isNotEmpty()) {
+            appendLine()
+            appendLine("# 他绝不会这样（这是这个人的脾气，不是客套）")
+            persona.neverSay.forEach { appendLine("- $it") }
+        }
+
         if (persona.fewShot.isNotEmpty()) {
             appendLine()
             appendLine("# 你平时说话的样例（模仿语感，不要照抄内容）")

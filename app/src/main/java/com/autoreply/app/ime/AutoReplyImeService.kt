@@ -311,7 +311,11 @@ class AutoReplyImeService : InputMethodService() {
             addView(
                 rowOf(
                     panelCard("换键盘") { switchToOtherKeyboard() },
-                    panelCard("说一句") { startVoiceInput() },
+                    // 「说话」= 点一下、你开口说、识别结果直接填进输入框。
+                    // 不发语音条、不合成人声 —— 语音条那条路输入法根本走不通
+                    // （commitText 只能写文本，"按住说话"要按压时长 + 麦克风采集，
+                    //   第三方注入不了）。
+                    panelCard("说话") { startVoiceInput() },
                 ).apply { setPadding(0, dp(8), 0, 0) }
             )
         }
@@ -904,7 +908,7 @@ class AutoReplyImeService : InputMethodService() {
             // 用户说的这句就是要替换掉框里原有的内容（包括模型那句），
             // 所以走 replaceAll 而不是"接着写"。
             val ok = replaceAll(text)
-            setStatus(if (ok) "已填入：${text.take(16)}" else "先点一下输入框，再说一次")
+            setStatus(if (ok) "已填入，自己点发送：${text.take(10)}" else "先点一下输入框，再说一次")
             refreshDraftLine()
             mainHandler.postDelayed({ refreshDraftLine() }, 250L)
         }
@@ -941,8 +945,11 @@ class AutoReplyImeService : InputMethodService() {
         if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
             // 常见原因（跟机型强相关）：国产 ROM 往往只有"键盘自带的语音"，
             // 而没有系统级的识别服务 —— 键盘那个是自己接的云端，帮不了我们。
-            // 所以给的办法不是"去装一个"，而是"借键盘的语音"：切过去说完再切回来。
-            setStatus("没有系统语音服务 —— 点「换键盘」，用键盘自带的语音，说完切回来")
+            //
+            // 原来只提示"点「换键盘」"，等于让用户自己再走一步；现在直接送过去，
+            // 因为这条路除此之外没有别的出口。
+            setStatus("没有系统语音，已切到你的键盘 —— 按键盘上的麦克风说")
+            runCatching { switchToOtherKeyboard() }
             return
         }
         val r = recognizer ?: runCatching {
