@@ -29,7 +29,7 @@ import com.autoreply.app.core.llm.Turn
 object SessionStore {
 
     private const val DB_NAME = "session_memory.db"
-    private const val DB_VER = 2
+    private const val DB_VER = 3
 
     private class Helper(ctx: Context) :
         SQLiteOpenHelper(ctx.applicationContext, DB_NAME, null, DB_VER) {
@@ -55,7 +55,23 @@ object SessionStore {
                   confidence REAL NOT NULL,
                   updated_at INTEGER NOT NULL,
                   src TEXT NOT NULL DEFAULT '',
+                  last_seen_at INTEGER NOT NULL DEFAULT 0,
                   PRIMARY KEY(pkg, peer, k)
+                )
+                """.trimIndent()
+            )
+            // 跟进项：她说过的"还没结果的事"（明天面试、周末体检…）。
+            // 主动提问从这里取，而不是从题库里随机抽一句 —— 这是"像在跟她聊"的关键。
+            db.execSQL(
+                """
+                CREATE TABLE followups(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  pkg TEXT NOT NULL,
+                  peer TEXT NOT NULL,
+                  text TEXT NOT NULL,
+                  due_at INTEGER NOT NULL,
+                  asked_at INTEGER NOT NULL DEFAULT 0,
+                  created_at INTEGER NOT NULL
                 )
                 """.trimIndent()
             )
@@ -69,6 +85,27 @@ object SessionStore {
                     db.execSQL("ALTER TABLE facts ADD COLUMN src TEXT NOT NULL DEFAULT ''")
                 }
             }
+            // v2 → v3：事实加"最后一次被提到的时刻"（用来做衰减），并建跟进表。
+            if (oldVersion < 3) {
+                runCatching {
+                    db.execSQL("ALTER TABLE facts ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0")
+                }
+                runCatching {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS followups(
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          pkg TEXT NOT NULL,
+                          peer TEXT NOT NULL,
+                          text TEXT NOT NULL,
+                          due_at INTEGER NOT NULL,
+                          asked_at INTEGER NOT NULL DEFAULT 0,
+                          created_at INTEGER NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                }
+            }
         }
     }
 
@@ -80,29 +117,62 @@ object SessionStore {
     }.getOrNull()
 
     /**
-     * 读：高置信事实，按固定顺序拼成几条短句，直接进提示词。
+     * 读：事实按"新鲜度"排序，取前几条直接进提示词。
      *
-     * peer 为空直接返回空 —— 读不到昵称就不知道这是谁，写进去会串会话。
+     * ## 为什么不再固定顺序全给
+     *
+     * 原来 7 个键固定全上，问题有两个：
+     * 1. 旧信息压过新信息 —— 三个月前记的"想找人聊天"和昨天说的"最近在准备考试"
+     *    一样权重，模型就会聊回老话题；
+     * 2. 没有"记得太久了该淡出"的概念 —— 人不会一直记着三个月前的一句闲聊。
+     *
+     * 现在按 `confidence × 半衰期衰减` 排序取 top-N：
+     * - **稳定事实**（年龄/城市/职业/婚育/孩子）半衰期 60 天 —— 这些本来就不会变；
+     * - **易变信息**（诉求/雷区）半衰期 7 天 —— 换工作、心情变了都该跟着变；
+     * - 被重新提到一次，`last_seen_at` 刷新，分数回满（跟人一样）。
      */
-    fun digest(ctx: Context, pkg: String, peer: String): List<String> {
+    fun digest(
+        ctx: Context,
+        pkg: String,
+        peer: String,
+        now: Long = System.currentTimeMillis(),
+        limit: Int = 6,
+    ): List<String> {
         if (pkg.isBlank() || peer.isBlank()) return emptyList()
         val db = open(ctx) ?: return emptyList()
-        val pairs = runCatching {
+        val rows = runCatching {
             db.query(
                 "facts",
-                arrayOf("k", "v"),
+                arrayOf("k", "v", "confidence", "last_seen_at"),
                 "pkg=? AND peer=? AND confidence>=?",
                 arrayOf(pkg, peer, FactExtractor.MIN_CONFIDENCE.toString()),
                 null, null, null,
             ).use { c ->
                 buildList {
-                    while (c.moveToNext()) add(c.getString(0) to c.getString(1))
+                    while (c.moveToNext()) {
+                        add(Triple(c.getString(0), c.getString(1), c.getLong(3)) to c.getFloat(2))
+                    }
                 }
             }
         }.getOrNull().orEmpty()
-        // 顺序固定（年龄→城市→职业…）：前缀稳定，上游的提示词缓存更容易命中
-        return FactExtractor.ORDER.mapNotNull { k -> pairs.firstOrNull { it.first == k }?.second }
+
+        return rows
+            .map { (kv, conf) ->
+                val seen = if (kv.third > 0L) kv.third else now
+                val days = ((now - seen).coerceAtLeast(0L)) / 86_400_000.0
+                // 半衰期：稳定事实 60 天，易变信息 7 天（见上面的注释）
+                val halfLife = if (kv.first in STABLE_KEYS) 60.0 else 7.0
+                val score = conf * Math.exp(-0.693 * days / halfLife)
+                Triple(kv.second, score, kv.first)
+            }
+            .filter { it.second >= 0.30 }
+            .sortedByDescending { it.second }
+            .take(limit)
+            .map { it.first }
     }
+
+    /** 这些事实基本不会变，衰减很慢；其余按"信息会过期"处理。 */
+    private val STABLE_KEYS = setOf("age", "city", "job", "marriage", "kid")
 
     /**
      * 写：抽事实 + 记一次会话活跃。
@@ -159,8 +229,42 @@ object SessionStore {
                             put("confidence", f.confidence)
                             put("updated_at", now)
                             put("src", f.src)
+                            // 被重新提到一次，新鲜度回满（衰减看的就是这个字段）
+                            put("last_seen_at", now)
                         },
                         SQLiteDatabase.CONFLICT_REPLACE,
+                    )
+                }
+
+                // ---- 跟进项：她说过的"还没结果的事" ----
+                //
+                // 主动提问的正确素材不是题库，是"她明天要面试"这种**有下文**的事。
+                // 只在第一次出现时记；同一件事不重复插，否则每天都问一遍。
+                val pendingTexts = runCatching {
+                    db.query(
+                        "followups", arrayOf("text"),
+                        "pkg=? AND peer=? AND asked_at=0", arrayOf(pkg, peer), null, null, null,
+                    ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+                }.getOrDefault(emptySet())
+                FactExtractor.extractFollowups(turns, now).forEach { fu ->
+                    if (fu.text in pendingTexts) return@forEach
+                    runCatching {
+                        db.insert("followups", null, ContentValues().apply {
+                            put("pkg", pkg)
+                            put("peer", peer)
+                            put("text", fu.text)
+                            put("due_at", fu.dueAt)
+                            put("asked_at", 0L)
+                            put("created_at", now)
+                        })
+                    }
+                }
+                // 清理：问过 3 天以上的、或建了 30 天还没机会问的，删掉。表不能无限长。
+                runCatching {
+                    db.delete(
+                        "followups",
+                        "pkg=? AND peer=? AND (created_at < ? OR (asked_at > 0 AND asked_at < ?))",
+                        arrayOf(pkg, peer, now - 30L * 86_400_000L, now - 3L * 86_400_000L),
                     )
                 }
                 db.setTransactionSuccessful()
@@ -269,11 +373,49 @@ object SessionStore {
         runCatching { db.delete("facts", "pkg=? AND peer=? AND k=?", arrayOf(pkg, peer, key)) }
     }
 
+    /** 一条待跟进的"她说过还没下文的事"。 */
+    data class Followup(val id: Long, val text: String, val dueAt: Long)
+
+    /**
+     * 取一条该问的跟进项（没有就 null）。
+     *
+     * 判据：没问过、且已经接近/过了时间点。留 6 小时提前量 ——
+     * "明天面试"这种事，今晚问"准备得怎么样"比明天下午问更自然。
+     */
+    fun dueFollowup(
+        ctx: Context,
+        pkg: String,
+        peer: String,
+        now: Long = System.currentTimeMillis(),
+    ): Followup? {
+        if (pkg.isBlank() || peer.isBlank()) return null
+        val db = open(ctx) ?: return null
+        return runCatching {
+            db.query(
+                "followups", arrayOf("id", "text", "due_at"),
+                "pkg=? AND peer=? AND asked_at=0 AND due_at<=?",
+                arrayOf(pkg, peer, (now + 6 * 3_600_000L).toString()),
+                null, null, "due_at ASC",
+            ).use { c ->
+                if (c.moveToFirst()) Followup(c.getLong(0), c.getString(1), c.getLong(2)) else null
+            }
+        }.getOrNull()
+    }
+
+    /** 问过了 → 标记，之后不再拿它当提问素材。 */
+    fun markFollowupAsked(ctx: Context, id: Long, now: Long = System.currentTimeMillis()) {
+        val db = open(ctx) ?: return
+        runCatching {
+            db.update("followups", ContentValues().apply { put("asked_at", now) }, "id=?", arrayOf(id.toString()))
+        }
+    }
+
     /** 忘掉某个人（用户手动删、或判定读串了）。 */
     fun forget(ctx: Context, pkg: String, peer: String) {
         val db = open(ctx) ?: return
         runCatching {
             db.delete("facts", "pkg=? AND peer=?", arrayOf(pkg, peer))
+            db.delete("followups", "pkg=? AND peer=?", arrayOf(pkg, peer))
             db.delete("sessions", "pkg=? AND peer=?", arrayOf(pkg, peer))
         }
     }
@@ -283,6 +425,7 @@ object SessionStore {
         val db = open(ctx) ?: return
         runCatching {
             db.delete("facts", null, null)
+            db.delete("followups", null, null)
             db.delete("sessions", null, null)
         }
     }

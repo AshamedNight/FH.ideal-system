@@ -95,11 +95,15 @@ class ReplyEngine(
      *   [com.autoreply.app.core.memory.SessionStore]。放这里而不是 persona 里：
      *   persona 是"我是谁"，这些是"她是谁"，而且按会话变 ——
      *   混进 persona 会让每换一个人都重建那份大提示词。
+     * @param followup 她之前说过、还没下文的事（"我明天要面试"）。
+     *   有它时**强制**在结尾问一句进展 —— 这比题库里随机挑一句有用得多，
+     *   也是主动提问唯一"不像查户口"的来源。
      */
     fun generate(
         turns: List<Turn>,
         peer: String = "",
         facts: List<String> = emptyList(),
+        followup: String = "",
     ): Result {
         val last = turns.lastOrNull { it.fromOther }
             ?: return Result.Blocked("没有对方发来的消息")
@@ -199,7 +203,13 @@ class ReplyEngine(
         // 想让 100% 也节流，把概率降到 99，语义比暗地里加闸门清楚。
         val askGapMs = config.askGapMinutes * 60_000L
         val sinceAsk = System.currentTimeMillis() - config.lastAskAt
-        val ask = when {
+        // 有跟进项时**不走概率**：她明天面试，今天不问就过期了。
+        // 概率管的是"要不要没话找话"，管不了"该不该回访"。
+        val askByFollowup = followup.isNotBlank()
+        val ask = if (askByFollowup) {
+            lastAskNote = "会问：跟进「${followup.take(16)}」"
+            true
+        } else when {
             !config.askAfterReply -> {
                 lastAskNote = "不问：开关关着（面板「风格」页或设置里打开）"
                 false
@@ -231,21 +241,22 @@ class ReplyEngine(
         // 上游按字面命中缓存，一个字变了就整段重算，费用照样翻倍。
         // 自适应值改在 buildUser 里给（见"这一条的长度"那一段）。
         val system = buildSystem(persona, config.maxReplyChars)
-        val baseUser = buildUser(turns, burst, facts, ask)
+        val baseUser = buildUser(turns, burst, facts, ask, followup)
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
         var lastHit = ""
-        // 提问没被照做时只补一次：再多就是烧钱，而且模型会越补越机械。
-        var askRetried = false
+        // 只补写一次：再多就是烧钱，而且模型越补越机械。
+        // 两类问题共用这一次机会 —— "该问没问" 和 "冒出套话句式"，
+        // 因为它们要的重写指令可以合并成一条，没必要各花一次调用。
+        var reinforced = false
+        var reinforceTail = ""
         var inTokens = 0
         var outTokens = 0
         var estIn = 0
         for (attempt in 1..MAX_ATTEMPTS) {
             val user = when {
                 attempt == 1 -> baseUser
-                lastHit == ASK_MISSED -> baseUser +
-                    "\n\n# 补一句\n你上一条回复没有提出任何问题。" +
-                    "重写：意思可以不变，但**末尾必须真的带一个具体的问题**（一句，只问一个点）。"
+                lastHit == REINFORCE -> baseUser + reinforceTail
                 else -> baseUser + "\n\n# 上一次的回答有问题\n" +
                     "上一次用了「$lastHit」这种不该出现的表达。换一种说法重写，不要重复同样的内容。"
             }
@@ -292,18 +303,35 @@ class ReplyEngine(
 
             val hit = (persona.tabooWords + userBanned).firstOrNull { text.contains(it) }
             if (hit == null) {
-                // 要求了提问但模型没照做 → 补一次。
+                // 两个"内容不合格"的判据，合并进**一次**补写：
                 //
-                // 真机反馈：日志写着"提问：会问"，实际草稿里一个问号都没有（2026-11-29）。
-                // 光在 user 里写一句指示，模型经常只顾着"短句、别啰嗦"把它丢了。
-                // 补一次的成本可控（只在 ask 命中且没问时发生），比"功能看起来坏了"划算。
-                if (ask && !looksLikeQuestion(text)) {
-                    if (!askRetried) {
-                        askRetried = true
-                        lastHit = ASK_MISSED
-                        continue
+                // 1) 要求了提问但模型没照做 —— 真机：日志写"会问"，草稿里没问号；
+                // 2) 冒出了 AI 套话句式（"不是A而是B""总之"）—— 这类句子一出现就露馅。
+                //
+                // 为什么合并：两次独立重写=两次调用，而这两件事的修法都是"重写一遍"，
+                // 放在同一条指令里更省也更稳（MAX_ATTEMPTS 只有 2，本来就不够分）。
+                val needAsk = ask && !looksLikeQuestion(text)
+                val slop = slopOf(text)
+                if ((needAsk || slop != null) && !reinforced) {
+                    reinforced = true
+                    reinforceTail = buildString {
+                        append("\n\n# 重写")
+                        if (needAsk) {
+                            append(
+                                "\n- 你上一条没有提问。这次末尾必须真的带一个具体的问题" +
+                                    "（一句，只问一个点）。"
+                            )
+                        }
+                        if (slop != null) {
+                            append("\n- 你上一条用了「$slop」，这次不要用这种句式。")
+                        }
+                        append("\n意思可以不变，但要像真人发微信，别像在写总结。")
                     }
-                    lastAskNote = "会问，但模型两次都没带问句（把问题库写得更具体些试试）"
+                    lastHit = REINFORCE
+                    continue
+                }
+                if (needAsk) {
+                    lastAskNote = "会问，但两次都没带问句（把问题库写得更具体些试试）"
                 }
                 // 只要这一次指令下发成功就记时间（不管模型有没有真问出来）。
                 // 为什么不判"文本里有没有问号"：模型会用「说说你那边」这种不带问号的问法，
@@ -372,6 +400,27 @@ class ReplyEngine(
      * 否则用户会以为"接了模型但没生效"，然后拿库里的句子去和输入框对账。
      */
     private fun sourceLabel(): String = if (isMockModel) "演练" else "模型"
+
+    /**
+     * 这段文字里有 AI 套话句式吗？返回命中的那句，没有就是 null。
+     *
+     * 规则来自开源项目 talk-normal 的实践：AI 味最扎眼的不是用词，而是**句式**——
+     * 否定式对比、总结标签、条件菜单。这三样在三条消息的聊天里一出现就露馅，
+     * 而且**可以用正则检测**，所以能做成"检测到就重写一次"，而不是只写在提示词里求它别用。
+     *
+     * 只收真人聊天里几乎不会出现的句式，宁可漏判：误判会白花一次调用。
+     */
+    private fun slopOf(text: String): String? {
+        // "不是A，而是B"：最常见的总结腔。允许中间有十几个字。
+        if (NEGATION_FRAME.containsMatchIn(text)) return "不是…而是…"
+        val tags = listOf(
+            "总之", "一句话说", "说到底", "综上所述", "总结一下",
+            "希望对你有帮助", "如果你想的话", "我还可以帮你", "需要的话我",
+        )
+        return tags.firstOrNull { text.contains(it) }
+    }
+
+    private val NEGATION_FRAME = Regex("""不是[^。！？\n]{1,14}[，,]\s*而是""")
 
     /**
      * 这条回复里有没有"在问对方"。
@@ -596,6 +645,7 @@ class ReplyEngine(
         burst: Boolean = false,
         facts: List<String> = emptyList(),
         ask: Boolean = false,
+        followup: String = "",
     ): String = buildString {
         // 现在几点。放这里而不是 system：system 变动会让整段缓存失效（见上面的注释）。
         // 模型自己没有时钟，不说的话它早上九点也在讲"刚下班"。
@@ -681,6 +731,18 @@ class ReplyEngine(
             appendLine("- 每条都是能独立成立的短句，不超过 20 字，别用「1.」「-」这类列表符号")
             appendLine("- 顺序按你想说的先后，第一行最要紧")
             appendLine("- 一句话就能说完的，就只回一行 —— 不要为了凑条数硬拆")
+            appendLine()
+        }
+
+        // 她提过、还没下文的事。放在提问指令**之前**：
+        // 先给"问什么"，再给"要问一句"，模型才不会回头去题库里挑一句通用的。
+        if (followup.isNotBlank()) {
+            appendLine("# 她之前提过的事")
+            appendLine("她说过：「$followup」")
+            appendLine(
+                "如果这事该有结果了，就顺着问一句进展（一两句，别追问、别连问）。" +
+                    "别用「记得你说过」这种复盘腔，像随口一提那样问。"
+            )
             appendLine()
         }
 
@@ -781,8 +843,8 @@ class ReplyEngine(
     private companion object {
         const val MAX_ATTEMPTS = 2
 
-        /** [lastHit] 的哨兵值：这次不是"命中禁词"，而是"要求了提问却没问"。 */
-        const val ASK_MISSED = "\u0000ask-missed"
+        /** [lastHit] 的哨兵值：这次不是"命中禁词"，而是"内容要重写"（没提问 / 有套话）。 */
+        const val REINFORCE = "\u0000reinforce"
         /**
          * 给模型看最近几条。
          *

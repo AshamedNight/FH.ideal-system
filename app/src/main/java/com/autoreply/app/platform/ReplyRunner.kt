@@ -301,6 +301,11 @@ class ReplyRunner(
                     if (facts.isEmpty()) "记忆：这个名字还没有事实"
                     else "记忆：带上 ${facts.size} 条关于对方"
                 )
+                // 该回访的事（她说"明天面试"这种）。有就强制问一句，不看概率。
+                val dueFollowup = SessionStore.dueFollowup(service, pkg, peer)
+                if (dueFollowup != null) {
+                    service.logAuto("跟进：${dueFollowup.text.take(18)}")
+                }
                 // 构造要读 assets/persona.json，属于 IO；每次新建还能让改完人设立即生效
                 val flow = ReplyFlow(service, config)
                 val outcome = flow.decide(
@@ -320,7 +325,13 @@ class ReplyRunner(
                     peer = peer,
                     // 库里记着的"她是谁"。读不到昵称时是空 —— 不猜、不串。
                     facts = facts,
+                    followup = dueFollowup?.text.orEmpty(),
                 )
+                // 真的生成了才把它标成"问过"：生成失败（被闸门拦、网络错）时
+                // 不能白白消耗掉一次回访机会。
+                if (outcome is ReplyFlow.Outcome.Fill && dueFollowup != null) {
+                    SessionStore.markFollowupAsked(service, dueFollowup.id)
+                }
                 val trace = flow.lastTrace
                 // 提问判定也进日志：面板上查不到"为什么这句没带问句"时，来这里找原因。
                 service.logAuto("提问：${flow.lastAskNote}")

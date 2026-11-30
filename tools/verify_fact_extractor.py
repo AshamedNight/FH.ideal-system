@@ -120,6 +120,62 @@ CASES = [
 ]
 
 
+EVENT_WORDS = ["面试", "复试", "体检", "复查", "考试", "答辩", "上课", "加班", "出差",
+               "请假", "搬家", "看房", "相亲", "见家长", "生日", "纪念日", "发工资",
+               "交房租", "手术", "培训", "比赛", "入职", "辞职", "报班", "驾照"]
+
+DAY = 86_400_000
+
+
+def extract_followups(turns, now):
+    """对应 FactExtractor.extractFollowups：只返回 [(text, dueAt)]。"""
+    out = {}
+    for t in turns:
+        if not t.from_other:
+            continue
+        s = t.text.strip()
+        if len(s) < 4 or len(s) > 60:
+            continue
+        if "？" in s or "?" in s or s.endswith("吗") or s.endswith("么"):
+            continue
+        hit = next((w for w in EVENT_WORDS if w in s), None)
+        if "我" not in s and hit is None:
+            continue
+
+        if "大后天" in s:
+            due = now + 3 * DAY
+        elif "后天" in s:
+            due = now + 2 * DAY
+        elif "明天" in s:
+            due = now + DAY
+        elif "周末" in s:
+            due = now + 3 * DAY          # 只在用例里粗略表示"未来一周内"
+        elif "下周" in s:
+            due = now + 7 * DAY
+        elif "下个月" in s:
+            due = now + 30 * DAY
+        elif any(w in s for w in ["等会", "一会儿", "马上"]):
+            due = now + 2 * 3_600_000
+        elif "今晚" in s or "晚上" in s:
+            due = now + 2 * 3_600_000
+        elif hit is not None:
+            due = now + DAY
+        else:
+            continue
+        out[s[:40]] = due
+    return list(out.items())
+
+
+FOLLOWUP_CASES = [
+    ("明天要面试 → 明天问", "我明天要面试", True),
+    ("后天搬家 → 后天问", "我后天要搬家", True),
+    ("周末体检 → 未来一周内", "我周末要去体检", True),
+    ("只说要考试（无时间）→ 明天", "最近在准备考试", True),
+    ("她问我「你明天有空吗」→ 不是她的事", "你明天有空吗？", False),
+    ("闲聊 → 不记", "哈哈好的", False),
+]
+
+
 def main():
     ok = True
     for desc, text, want, identity in CASES:
@@ -145,6 +201,20 @@ def main():
     if not good:
         print("      实际:", mine)
     ok = ok and good
+
+    # ---- 跟进项（主动提问的素材）----
+    NOW = 1_700_000_000_000
+    for desc, text, should_have in FOLLOWUP_CASES:
+        got = extract_followups([Turn(text, True)], NOW)
+        good = bool(got) == should_have
+        if good and got:
+            due = got[0][1]
+            # 时间点必须落在合理区间：不能早于现在，也不能超过 31 天
+            good = NOW < due <= NOW + 31 * DAY
+        print(("  ✓ " if good else "  ✗ ") + f"跟进：{desc}（{text}）")
+        if not good:
+            print("      实际:", got, "期望有没有:", should_have)
+        ok = ok and good
 
     print()
     print("全部通过" if ok else "有样例不符，先修规则")

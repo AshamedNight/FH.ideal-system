@@ -352,6 +352,8 @@ class MainActivity : Activity() {
                 .digest(this@MainActivity, pkg, peer)
             com.autoreply.app.core.memory.SessionStore
                 .observe(this@MainActivity, pkg, peer, turns, selfIdentity = identity)
+            val dueFollowup = com.autoreply.app.core.memory.SessionStore
+                .dueFollowup(this@MainActivity, pkg, peer)
             val outcome = flow.decide(
                 turns,
                 selfSaidAgoSeconds = selfAgo,
@@ -366,7 +368,13 @@ class MainActivity : Activity() {
                 manual = true,
                 peer = peer,
                 facts = facts,
+                followup = dueFollowup?.text.orEmpty(),
             )
+            // 真生成了才标"问过"，否则一次闸门拦截就把这机会用光了
+            if (outcome is ReplyFlow.Outcome.Fill && dueFollowup != null) {
+                com.autoreply.app.core.memory.SessionStore
+                    .markFollowupAsked(this@MainActivity, dueFollowup.id)
+            }
             // trace 必须在这里取：下一次 decide 会清空它
             val trace = flow.lastTrace
             runOnUiThread {

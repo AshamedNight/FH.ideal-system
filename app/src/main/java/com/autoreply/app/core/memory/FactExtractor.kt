@@ -163,4 +163,89 @@ object FactExtractor {
         "avoid" -> "雷区"
         else -> key
     }
+
+    // ------------------------------------------------------------ 跟进项
+
+    /** 一条"她说过、还没下文"的事 + 该问的时间点。 */
+    data class FollowupDraft(val text: String, val dueAt: Long)
+
+    /** 有时间点的事件，命中就值得回访（不问"你几点睡"这种通用的）。 */
+    private val EVENT_WORDS = listOf(
+        "面试", "复试", "体检", "复查", "考试", "答辩", "上课", "加班", "出差",
+        "请假", "搬家", "看房", "相亲", "见家长", "生日", "纪念日", "发工资",
+        "交房租", "手术", "培训", "比赛", "入职", "辞职", "报班", "驾照",
+    )
+
+    /**
+     * 从她的消息里抽"以后可以问一句结果"的事。
+     *
+     * 这是主动提问的真正素材：不是从题库里挑「你平时几点睡」，
+     * 而是「她昨天说今天要面试」→ 今天问「面试怎么样」。
+     *
+     * 三条硬规则（都是为了不误伤）：
+     * 1. **只要她的消息**（fromOther）；
+     * 2. **跳过疑问句** —— 「你明天有空吗」是在问我，不是她的事；
+     * 3. 句子里必须有「我」或事件词，否则"明天"这种词到处都是。
+     */
+    fun extractFollowups(
+        turns: List<Turn>,
+        now: Long = System.currentTimeMillis(),
+    ): List<FollowupDraft> {
+        val day = 86_400_000L
+        val out = LinkedHashMap<String, FollowupDraft>()
+
+        for (t in turns) {
+            if (!t.fromOther) continue
+            val s = t.text.trim()
+            if (s.length < 4 || s.length > 60) continue
+            // 她在问我 → 那不是她的事
+            if (s.contains('？') || s.contains('?') || s.endsWith("吗") || s.endsWith("么")) continue
+
+            val hitEvent = EVENT_WORDS.firstOrNull { s.contains(it) }
+            if (!s.contains("我") && hitEvent == null) continue
+
+            val due = when {
+                s.contains("大后天") -> now + 3 * day
+                s.contains("后天") -> now + 2 * day
+                s.contains("明天") -> now + day
+                s.contains("周末") -> nextWeekend(now)
+                s.contains("下周") -> now + 7 * day
+                s.contains("下个月") -> now + 30 * day
+                s.contains("等会") || s.contains("一会儿") || s.contains("马上") -> now + 2 * 3_600_000L
+                s.contains("今晚") || s.contains("晚上") -> tonight(now)
+                // 只有事件没有时间（"我明天要面试"已被上面命中；"我在准备面试"落这里）→ 明天问
+                hitEvent != null -> now + day
+                else -> continue
+            }
+            val key = s.take(40)
+            out[key] = FollowupDraft(key, due)
+        }
+        return out.values.toList()
+    }
+
+    /** 下一个周六上午 10 点。已经过了今天就往后推一周。 */
+    private fun nextWeekend(now: Long): Long {
+        val c = java.util.Calendar.getInstance().apply {
+            timeInMillis = now
+            set(java.util.Calendar.HOUR_OF_DAY, 10)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val toSat = (java.util.Calendar.SATURDAY - c.get(java.util.Calendar.DAY_OF_WEEK) + 7) % 7
+        c.add(java.util.Calendar.DAY_OF_MONTH, if (toSat == 0) 7 else toSat)
+        return c.timeInMillis
+    }
+
+    /** 今晚 8 点；已经过了就两小时后，别问"昨晚"。 */
+    private fun tonight(now: Long): Long {
+        val c = java.util.Calendar.getInstance().apply {
+            timeInMillis = now
+            set(java.util.Calendar.HOUR_OF_DAY, 20)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        return if (c.timeInMillis > now) c.timeInMillis else now + 2 * 3_600_000L
+    }
 }

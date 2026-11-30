@@ -133,8 +133,17 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
          * 读不到昵称的平台这里是空的 —— 那时宁可什么都不带，也不能串到别人身上。
          */
         facts: List<String> = emptyList(),
+        /**
+         * 她提过、还没下文的事（"我明天要面试"）。
+         *
+         * 有它时**强制**在结尾问一句 —— 这类事有时效，不能靠概率。
+         * 也是主动提问唯一不像查户口的素材来源。
+         */
+        followup: String = "",
     ): Outcome {
         traceBuffer.clear()
+
+        if (followup.isNotBlank()) step("⓪ 跟进：${followup.take(20)}")
 
         // ---- 1. 平台风险闸门 ----
         when (val d = pacer.check(now, respectCooldown)) {
@@ -227,7 +236,7 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         }
 
         // ---- 4. 生成（内部已过输入边界与禁忌词） ----
-        val result = engine.generate(turns, peer, facts)
+        val result = engine.generate(turns, peer, facts, followup)
         val draftRes = when (result) {
             is ReplyEngine.Result.Blocked -> {
                 step("④ 生成：拦下 — ${result.reason}")
