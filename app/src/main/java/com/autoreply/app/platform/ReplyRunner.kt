@@ -239,9 +239,12 @@ class ReplyRunner(
         // 我方气泡可能还没渲染出来，读到的"最后一条"仍是对方那句旧的，
         // 再生成就是在回复自己刚说完的话。
         // 手动例外只给"真的卡住了想重来"的场合，不给"刚发完又点了一下"。
-        val justSent = SentTracker(service).lastConfirmedAt.let {
-            it > 0 && now - it < 30_000L
-        }
+        // 同会话才算"刚发过"：否则刚给 A 发完，30 秒内切到 B 手动生成会被误拦。
+        val sentTracker = SentTracker(service)
+        val samePeer = sentTracker.lastConfirmedPeer.isEmpty() ||
+            peer.isEmpty() ||
+            sentTracker.lastConfirmedPeer == peer
+        val justSent = samePeer && sentTracker.lastConfirmedAt.let { it > 0 && now - it < 30_000L }
         if (repeated && (!manual || justSent)) {
             val who = peer.ifEmpty { "这个会话" }
             val why = if (justSent) "刚发过一条，等对方回了再生成" else
@@ -297,8 +300,10 @@ class ReplyRunner(
                     com.autoreply.app.core.persona.PersonaLoader.resolve(service, config)
                         .persona.identity
                 }.getOrDefault("")
-                val facts = SessionStore.digest(service, pkg, peer)
+                // 先 observe 再 digest：本轮刚抽到的事实要能马上进提示词和统计，
+                // 反过来读的是上一轮的状态，新信息会晚一轮才生效。
                 SessionStore.observe(service, pkg, peer, turns, selfIdentity = identity)
+                val facts = SessionStore.digest(service, pkg, peer)
                 service.logAuto(
                     if (facts.isEmpty()) "记忆：这个名字还没有事实"
                     else "记忆：带上 ${facts.size} 条关于对方"
