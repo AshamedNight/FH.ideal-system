@@ -20,14 +20,20 @@ VERBOSE = '--verbose' in sys.argv
 
 # ---- 与 NodeQuery.kt 保持一致 ----
 SHORT_NOTICE_HINTS = ["回复赚积分", "回复领积分", "回复得积分", "回复可赚积分", "赚积分",
+                      "积分奖励", "获得积分", "积分到账", "已得积分", "奖励积分", "预计可得",
                       "对方正在输入", "正在输入", "查看更多", "展开全文",
                       "未及时回复", "积分退回", "下一个未读"]
-PLUS_POINTS = re.compile(r"^[+＋]\s*\d+(?:\.\d+)?\s*积分$")
-SYSTEM_SENDERS = ["缘分小助手", "缘分天使", "丘比特", "系统消息", "平台助手"]
-SYSTEM_NOTICE_HINTS = ["红包奖励", "金币收益", "金币", "额外红包", "分钟内回复", "有效内容",
+PLUS_POINTS = re.compile(
+    r"(?:[+＋]\s*\d+(?:\.\d+)?\s*(?:积分|金币)|(?:获得|奖励|可得|已得|赚|返)\s*[+＋]?\s*\d+(?:\.\d+)?\s*(?:积分|金币)|(?:积分|金币)\s*[+＋]\s*\d+(?:\.\d+)?)"
+)
+BARE_REWARD = re.compile(r"^\d+(?:\.\d+)?\s*(?:积分|金币)$")
+SYSTEM_SENDERS = ["缘分小助手", "缘分天使", "丘比特", "爱聊猫", "系统消息", "平台助手"]
+SYSTEM_NOTICE_HINTS = ["红包奖励", "金币收益", "金币", "额外红包",
+                       "积分奖励", "获得积分", "兑换现金", "牵线成功", "提高男生回复率", "提高回复率",
+                       "分钟内回复", "有效内容",
                        "试试热聊", "还没回复", "别错过缘分", "加深他对你的印象", "主动发一句",
                        "搭讪礼物", "回赠礼物", "去录制", "录制交友宣言", "解锁", "领取",
-                       "互聊", "亲密度", "养火花"]
+                       "互聊", "亲密度", "养火花", "免费畅聊", "一键申请加入", "深聊红包"]
 TIME_ONLY = re.compile(r"^(\d{1,2}:\d{2}(:\d{2})?|今天\s*\d{1,2}:\d{2}|昨天\s*\d{1,2}:\d{2}|"
                        r"刚刚|\d+\s*分钟前|\d{4}-\d{2}-\d{2}\s*\d{1,2}:\d{2})$")
 DATE_ONLY = re.compile(r"^(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2})$")
@@ -58,12 +64,12 @@ def is_other(l: int, r: int, width: int, ratio: float) -> bool:
 
 
 def looks_like_system_notice(t: str) -> bool:
-    t = t.strip()
+    t = t.replace("\uFFFC", "").replace("\u00A0", " ").strip()
     if any(s in t for s in SYSTEM_SENDERS):
         return True
+    if PLUS_POINTS.search(t) or BARE_REWARD.match(t):
+        return True
     if len(t) < 14:
-        if PLUS_POINTS.match(t):
-            return True
         return any(h in t for h in SHORT_NOTICE_HINTS)
     return any(h in t for h in SYSTEM_NOTICE_HINTS)
 

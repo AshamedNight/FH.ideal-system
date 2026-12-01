@@ -159,6 +159,10 @@ class ReplyRunner(
                 .ifEmpty {
                     if (notifyText.isNullOrBlank()) emptyList() else listOf(notifyText.trim())
                 }
+                .map { NodeQuery.normalizeMessageText(it) }
+                .filter { line ->
+                    NodeQuery.isRealMessage(line) && profile.exclude.none { line.contains(it) }
+                }
             if (lines.isNotEmpty()) {
                 messages = lines.map { ChatMessage(it, fromOther = true, rect = Rect()) }
                 fromNotify = lines.size

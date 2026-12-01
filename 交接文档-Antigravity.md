@@ -1,7 +1,7 @@
 # Antigravity 交接文档 · AutoReply 项目
 
-> **最后更新**：2026-12-01 11:59  
-> **代码基线**：`main` @ `8a8fa79`（已推包；含 `小张（淄博）` 按 `小张人设补充.md` 升级、对方单发表情/贴图识别与回复、`TalkStyle` 挪至 `user` 末尾与高冷防打架、SAF 导入修复与「同步最新内置人设（免导入）」）  
+> **最后更新**：2026-12-01 12:48  
+> **代码基线**：`main`（在 `8a8fa79` 基础上修复 `PersonaActivity` KDoc `*/` 编译错误、补强 `check_encoding.py` 块注释扫描，并修复爱聊误识别 `+0.18积分` 等积分奖励提示）  
 > **协作分工**：DeepSeek 负责日常编码落地与提交；Antigravity 负责架构诊断、Code Review、疑难排查、改造方案设计及人设/语料精修（用户需要时也可直接改码）。
 
 ---
@@ -67,6 +67,10 @@
    - **对方单发表情/贴图识别与回复**：`NodeQuery.kt` 新增 `\uFFFC` 标准化与三平台（心遇/同城夜聊/爱聊）无文字表情气泡识别（`extractMediaPlaceholders`，经 5 份真机 dump 验证 0 误判）；`ReplyEngine.kt` 新增 `isEmojiOnly()`、在 `buildUser()` 末尾注入单发表情接话引导，并在 `oocOf()` 对单发表情场景放行基础表情回复。
    - **`TalkStyle` 挪至 `user` 末尾**：保护 `system` 前缀缓存、增强切换体感，选「高冷」时自动压掉主动提问避免打架（已同步 `tools/verify_talk_style.py`）。
    - **修复 JSON 导入 & 一键同步内置人设**：`PersonaActivity.kt` 去掉易误拦 `.json` 的 `EXTRA_MIME_TYPES`、显式加读权限 flag 与 `ACTION_GET_CONTENT` 回退并暴露真实异常；`PersonaPresets.kt` 新增 `syncBundled()`，话术管理页新增「同步最新内置人设（免导入）」按钮，覆盖安装无需卸载即可更新内置人设且保留 API Key 与记忆库。
+
+6. **爱聊积分奖励误识别热修**
+   - **真机问题**：爱聊（`com.mosheng`）新匹配页仅含「爱聊猫牵线成功」与气泡下方 `[硬币图标] +0.18积分` 时，前置 ImageSpan `\uFFFC` / 图标字符绕过原有锚定正则 `PLUS_POINTS`，导致模型误将 `+0.18积分` 当作对方发言并生成「这么认真攒积分呀」；
+   - **修复**：`NodeQuery.normalizeMessageText()` 在保留纯 `\uFFFC`→`[表情]` 的同时剥离带正文文本中的 `\uFFFC`/零宽字符；`PLUS_POINTS` 改为支持任意位置匹配积分/金币结算模式并新增 `BARE_REWARD`（不看长度拦截，且不误伤「信用卡积分」等真人聊法）；`SYSTEM_SENDERS` 补入 `爱聊猫`、`profiles.json`（`com.mosheng`）补齐积分/牵线排除词；`ReplyRunner` 通知兜底同样过一遍系统提示与 `exclude` 过滤；已同步 `tools/verify_drill_pools.py` 与 `tools/verify_xinyu_dump.py`。
 
 ---
 

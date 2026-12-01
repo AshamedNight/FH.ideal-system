@@ -175,7 +175,7 @@ object NodeQuery {
         for (sel in profile.message) {
             val nodes = collect(scope) { sel.matches(it) }
             for (n in nodes) {
-                val t = textOf(n)
+                val t = normalizeMessageText(textOf(n))
                 if (t.isEmpty()) continue
                 matched++
                 if (profile.exclude.any { t.contains(it) } || !isRealMessage(t)) {
@@ -281,18 +281,23 @@ object NodeQuery {
         return raw
     }
 
+    /** 不可见格式字符（零宽空格/BOM），保留 `\u200D` 避免拆散组合表情。 */
+    private val INVISIBLE_CHARS = Regex("[\u200B\u200C\uFEFF]+")
+
     /**
-     * 规范化消息文本：部分平台把内嵌小表情渲染成 Android ImageSpan，
-     * 无障碍读出来只剩不可见占位符 `\uFFFC`（￼）。全都是占位符时转成 `[表情]`，
-     * 让下游去重、记忆和模型都能正确识别为对方发了表情。
+     * 规范化消息文本：
+     *   1. 部分平台把内嵌小表情渲染成 Android ImageSpan，无障碍读出来只剩占位符 `\uFFFC`（￼）。
+     *      全都是占位符时转成 `[表情]`，让下游去重、记忆和模型都能正确识别；
+     *   2. 带正文文字但夹杂内嵌图标（如爱聊的 `[硬币图标] +0.18积分` → `\uFFFC+0.18积分`）时，
+     *      剥离 `\uFFFC` 与零宽字符，避免前置占位符绕过积分结算正则或污染提示词。
      */
-    private fun normalizeMessageText(raw: String): String {
-        val t = raw.trim()
+    fun normalizeMessageText(raw: String): String {
+        val t = raw.replace('\u00A0', ' ').replace(INVISIBLE_CHARS, "").trim()
         if (t.isEmpty()) return ""
         if (t.contains('\uFFFC') && t.replace("\uFFFC", "").isBlank()) {
             return "[表情]"
         }
-        return t
+        return t.replace("\uFFFC", "").trim()
     }
 
     /**
@@ -455,12 +460,14 @@ object NodeQuery {
      */
     private fun isIgnorableRowLabel(text: String, id: String): Boolean {
         if (text.contains('\uFFFC') && text.replace("\uFFFC", "").isBlank()) return true
+        val cleaned = normalizeMessageText(text)
+        if (cleaned.isEmpty()) return true
         if (id == "tv_time" || id == "tv_gold_text" || id == "right_iv_text_readState_iv") return true
-        if (TIME_ONLY.matches(text) || DATE_ONLY.matches(text)) return true
-        if (PLUS_POINTS.matches(text)) return true
-        if (text == "未读" || text == "已读") return true
-        if (text.contains("金币") && text.length <= 14) return true
-        if (SHORT_NOTICE_HINTS.any { text.contains(it) } && text.length < 14) return true
+        if (TIME_ONLY.matches(cleaned) || DATE_ONLY.matches(cleaned)) return true
+        if (PLUS_POINTS.containsMatchIn(cleaned) || BARE_REWARD.matches(cleaned)) return true
+        if (cleaned == "未读" || cleaned == "已读") return true
+        if (cleaned.contains("金币") && cleaned.length <= 14) return true
+        if (SHORT_NOTICE_HINTS.any { cleaned.contains(it) } && cleaned.length < 14) return true
         return false
     }
 
@@ -531,13 +538,14 @@ object NodeQuery {
         return false
     }
 
-    private fun isRealMessage(text: String): Boolean {
-        if (text.isEmpty()) return false
+    fun isRealMessage(text: String): Boolean {
+        val t = normalizeMessageText(text)
+        if (t.isEmpty()) return false
         // 纯时间戳不是消息：几乎每个聊天页都会把时间插在列表里
-        if (TIME_ONLY.matches(text)) return false
-        if (DATE_ONLY.matches(text)) return false
+        if (TIME_ONLY.matches(t)) return false
+        if (DATE_ONLY.matches(t)) return false
         // 平台自己的营销提示混在同一个列表里，长得跟消息一模一样
-        if (looksLikeSystemNotice(text)) return false
+        if (looksLikeSystemNotice(t)) return false
         return true
     }
 
@@ -674,11 +682,16 @@ object NodeQuery {
      * 宁可漏判一句真人消息，也不要凭空生成一句答非所问的回复。
      */
     private fun looksLikeSystemNotice(text: String): Boolean {
-        val t = text.trim()
+        val t = normalizeMessageText(text)
+        if (t.isEmpty()) return false
         // 系统发送者：这类**根本不看长度**，命中就丢。
-        // 「缘分小助手」会以真人气泡的形式推一句招呼 —— 被当成对方说话时，
+        // 「缘分小助手」「爱聊猫」会以真人气泡的形式推一句招呼 —— 被当成对方说话时，
         // 程序会以为"对方第一次打招呼"，回一句开场白；而对方其实什么都没说。
         if (SYSTEM_SENDERS.any { t.contains(it) }) return true
+        // 积分/金币结算行：不论前面是否带硬币图标/占位符或附带前后缀（如爱聊 `￼ +0.18积分`、
+        // 心遇 `+0.80积分`、同城 `+0.93金币`），一律不看长度直接拦截；
+        // 正常人聊「信用卡积分」「积分商城」不含 `[+＋]数字积分` 或 `获得数字积分`，不会误杀。
+        if (PLUS_POINTS.containsMatchIn(t) || BARE_REWARD.matches(t)) return true
         // **再卡长度**：真人被这套规则误伤的典型是「你怎么还没回复我」（10 字），
         // 而平台文案基本都是完整的一句推销，很少短于 14 字。
         // 有了这个门槛，"还没回复""金币"这些词才敢放进词表。
@@ -688,9 +701,6 @@ object NodeQuery {
             // 而消息选择器在没有 id 时会退回 `className=TextView`，于是它被当成
             // 对方说的话，草稿就变成在回答"回复赚积分"（真机 2026-11-29）。
             // 这几个短语真人几乎不可能整句照抄，所以短句命中即丢。
-            // 再加一条形状规则：`+0.80积分` 这种"奖励结算"文案，长度只有 6~8 字，
-            // 但绝不是人说的话（心遇每个对方气泡下面挂一条）。
-            if (PLUS_POINTS.matches(t)) return true
             return SHORT_NOTICE_HINTS.any { t.contains(it) }
         }
         return SYSTEM_NOTICE_HINTS.any { t.contains(it) }
@@ -699,6 +709,7 @@ object NodeQuery {
     /** 平台挂在气泡旁边的小标签（3~8 个字，比正文短得多）。 */
     private val SHORT_NOTICE_HINTS = listOf(
         "回复赚积分", "回复领积分", "回复得积分", "回复可赚积分", "赚积分",
+        "积分奖励", "获得积分", "积分到账", "已得积分", "奖励积分", "预计可得",
         "对方正在输入", "正在输入",
         // 心遇：对方超时未回时插一条「未及时回复,积分退回」（10 个字，左对齐、
         // 就在对方气泡下面），长得跟真人消息一样（2026-11-30 语音模式 dump）。
@@ -708,16 +719,26 @@ object NodeQuery {
         "查看更多", "展开全文",
     )
 
-    /** 心遇的奖励结算行：`+0.80积分` / `+12积分`。 */
-    private val PLUS_POINTS = Regex("""^[+＋]\s*\d+(?:\.\d+)?\s*积分$""")
+    /**
+     * 平台挂在气泡旁边或下方的积分/金币结算行：
+     *   - 心遇 / 爱聊：`+0.18积分`、`+0.80积分`、`+12积分`、`获得+0.18积分`、`积分+0.18`
+     *   - 同城夜聊：`+0.93金币`、`获得0.93金币`
+     */
+    private val PLUS_POINTS = Regex(
+        """(?:[+＋]\s*\d+(?:\.\d+)?\s*(?:积分|金币)|(?:获得|奖励|可得|已得|赚|返)\s*[+＋]?\s*\d+(?:\.\d+)?\s*(?:积分|金币)|(?:积分|金币)\s*[+＋]\s*\d+(?:\.\d+)?)"""
+    )
+
+    /** 剥离硬币图标后仅剩纯数字奖励标签：`0.18积分`、`15金币`。 */
+    private val BARE_REWARD = Regex("""^\d+(?:\.\d+)?\s*(?:积分|金币)$""")
 
     /** 平台自己的发送者名。真人不会自称这些，所以不看长度直接丢。 */
     private val SYSTEM_SENDERS = listOf(
-        "缘分小助手", "缘分天使", "丘比特", "系统消息", "平台助手",
+        "缘分小助手", "缘分天使", "丘比特", "爱聊猫", "系统消息", "平台助手",
     )
 
     private val SYSTEM_NOTICE_HINTS = listOf(
         "红包奖励", "金币收益", "金币", "额外红包",
+        "积分奖励", "获得积分", "兑换现金", "牵线成功", "提高男生回复率", "提高回复率",
         "分钟内回复", "有效内容",
         "试试热聊", "还没回复",
         "别错过缘分", "加深他对你的印象", "主动发一句",
@@ -805,7 +826,7 @@ object NodeQuery {
         for (sel in profile.message) {
             val nodes = collect(root) { sel.matches(it) }
             for (n in nodes) {
-                val t = textOf(n)
+                val t = normalizeMessageText(textOf(n))
                 if (t.isEmpty()) continue
                 matched++
                 if (profile.exclude.any { t.contains(it) } || !isRealMessage(t)) {

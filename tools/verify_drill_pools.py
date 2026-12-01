@@ -28,26 +28,44 @@ def kotlin_list(src, name):
     return re.findall(r'"([^"]*)"', body)
 
 
-HINTS = kotlin_list(read("app/src/main/java/com/autoreply/app/platform/NodeQuery.kt"),
-                    "SYSTEM_NOTICE_HINTS")
+node_src = read("app/src/main/java/com/autoreply/app/platform/NodeQuery.kt")
+HINTS = kotlin_list(node_src, "SYSTEM_NOTICE_HINTS")
+SHORT_HINTS = kotlin_list(node_src, "SHORT_NOTICE_HINTS")
 drill = read("app/src/main/java/com/autoreply/app/core/llm/DrillReplier.kt")
 INVITE = kotlin_list(drill, "INVITE_WORDS")
 POOLS = {n: kotlin_list(drill, n)
          for n in ("DEFLECT", "TOPICS", "ACK", "FOLLOW_UP", "REJOIN")}
 
-SENDERS = kotlin_list(read("app/src/main/java/com/autoreply/app/platform/NodeQuery.kt"),
-                      "SYSTEM_SENDERS")
+SENDERS = kotlin_list(node_src, "SYSTEM_SENDERS")
+PLUS_POINTS = re.compile(
+    r"(?:[+＋]\s*\d+(?:\.\d+)?\s*(?:积分|金币)|(?:获得|奖励|可得|已得|赚|返)\s*[+＋]?\s*\d+(?:\.\d+)?\s*(?:积分|金币)|(?:积分|金币)\s*[+＋]\s*\d+(?:\.\d+)?)"
+)
+BARE_REWARD = re.compile(r"^\d+(?:\.\d+)?\s*(?:积分|金币)$")
+INVISIBLE_CHARS = re.compile("[\u200B\u200C\uFEFF]+")
 
 MIN_NOTICE_LEN = 14
 
 
+def normalize_text(raw):
+    t = INVISIBLE_CHARS.sub("", raw.replace("\u00A0", " ")).strip()
+    if not t:
+        return ""
+    if "\uFFFC" in t and not t.replace("\uFFFC", "").strip():
+        return "[表情]"
+    return t.replace("\uFFFC", "").strip()
+
+
 def is_system(text):
-    t = text.strip()
+    t = normalize_text(text)
+    if not t:
+        return True
     # 系统发送者不看长度
     if any(s in t for s in SENDERS):
         return True
+    if PLUS_POINTS.search(t) or BARE_REWARD.match(t):
+        return True
     if len(t) < MIN_NOTICE_LEN:
-        return False
+        return any(h in t for h in SHORT_HINTS)
     return any(h in t for h in HINTS)
 
 
@@ -91,6 +109,15 @@ for text, want in [
     ("晚上出来放松放松", False),
     ("缘分小助手：有人对你感兴趣", True),
     ("丘比特牵线成功", True),
+    ("+0.18积分", True),
+    ("\uFFFC +0.18积分", True),
+    ("🪙 +0.18 积分", True),
+    ("获得0.18积分", True),
+    ("0.18积分", True),
+    ("← \uFFFC爱聊猫→发现你和他很有缘，为你们牵线成功~", True),
+    ("爱聊猫牵线成功，发消息可获得积分奖励。", True),
+    ("信用卡积分可以换东西", False),
+    ("我在公司做积分商城", False),
 ]:
     expect(text[:30], is_system(text), want)
 
