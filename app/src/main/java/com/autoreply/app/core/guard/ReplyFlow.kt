@@ -170,11 +170,16 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
             }
         }
 
+        if (turns.isEmpty()) {
+            step("② 该不该回：不参与（没有对话消息）")
+            return Outcome.Silent("没有对话消息")
+        }
+
         val last = turns.lastOrNull { it.fromOther }
-            ?: run {
-                step("② 该不该回：不参与（没有对方发来的消息）")
-                return Outcome.Silent("没有对方发来的消息")
-            }
+        if (last == null && !reengage) {
+            step("② 该不该回：不参与（没有对方发来的消息）")
+            return Outcome.Silent("对方还没回，想主动换话题请点「破冰」")
+        }
 
         // ---- 2 之前：对方还没回，就别追一句 ----
         //
@@ -195,13 +200,16 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
             return Outcome.Silent("对方还没回（最后一句是你发的），等对方回了再生成")
         }
         if (lastIsMine && reengage) {
-            step("② 破冰模式：允许在对方沉默后主动换话头")
+            step(
+                if (last == null) "② 破冰模式：视口全是我方消息，结合记忆主动换话头"
+                else "② 破冰模式：允许在对方沉默后主动换话头"
+            )
         }
 
         // ---- 2. 该不该开口 ----
         // 破冰不是"回最后一句"，所以不做 NecessityJudge —— 那套判据里
         // "说太近""对方在敷衍"这些理由在破冰场景下全都不适用。
-        val judgment = if (reengage) null else NecessityJudge.judge(
+        val judgment = if (reengage || last == null) null else NecessityJudge.judge(
             text = last.text,
             persona = persona,
             isPrivate = true,

@@ -51,6 +51,23 @@ def build_history(turns):
     return out
 
 
+def merge_overlapping(older, newer):
+    if not older:
+        return list(newer)
+    if not newer:
+        return list(older)
+    max_overlap = min(len(older), len(newer))
+    for k in range(max_overlap, 0, -1):
+        matched = all(
+            older[len(older) - k + i].text == newer[i].text
+            and older[len(older) - k + i].from_other == newer[i].from_other
+            for i in range(k)
+        )
+        if matched:
+            return list(older) + list(newer[k:])
+    return list(older) + list(newer)
+
+
 CASES = []
 
 
@@ -87,9 +104,39 @@ def main():
     ok = all(roles[i] != roles[i + 1] for i in range(len(roles) - 1))
     check("相邻不同角色", ok, str(roles))
 
-    # 6) 只有我方消息 → 历史为空（不能以 assistant 开头）
-    hist = build_history([Turn("我在", False), Turn("我在啊", False)])
-    check("全是我方 → 历史为空", hist == [], str(hist))
+    # 6) 只有我方消息（跨天沉默破冰）→ 历史为空，整包 [system, tail_user] 合法不 400
+    hist = build_history([Turn("我在", False), Turn("干嘛呢这是", False)])
+    full_roles = ["system"] + [r for r, _ in hist] + ["user"]
+    check("全是我方（破冰）→ 历史为空且角色序列合法", hist == [] and full_roles == ["system", "user"], str(full_roles))
+
+    # 7) 破冰上滑补回第一天对方消息后，末尾仍是我方连续消息 → [system, user, assistant, tail_user] 严格交替
+    recovered = merge_overlapping(
+        [Turn("今天好累", True), Turn("咋了", False), Turn("干嘛呢这是", False)],
+        [Turn("干嘛呢这是", False)],
+    )
+    check("破冰上滑部分重叠合并无重复且末尾保我方",
+          [(t.text, t.from_other) for t in recovered] == [("今天好累", True), ("咋了", False), ("干嘛呢这是", False)],
+          str([(t.text, t.from_other) for t in recovered]))
+    hist_rec = build_history(recovered)
+    roles_rec = ["system"] + [r for r, _ in hist_rec] + ["user"]
+    check("破冰上滑补回后多轮严格交替",
+          roles_rec == ["system", "user", "assistant", "user"] and "干嘛呢这是" in hist_rec[-1][1],
+          str((roles_rec, hist_rec)))
+
+    # 8) 破冰上滑整页无重叠 → 拼接保留更早对方消息与底部我方消息
+    no_ov = merge_overlapping(
+        [Turn("吃过饭了", True), Turn("吃的啥", False)],
+        [Turn("干嘛呢这是", False)],
+    )
+    check("破冰上滑无重叠拼接保留双方上下文",
+          len(no_ov) == 3 and no_ov[0].from_other and not no_ov[-1].from_other,
+          str([(t.text, t.from_other) for t in no_ov]))
+
+    # 9) 破冰上滑未动（同一屏）→ 不重复叠加
+    same_page = merge_overlapping([Turn("干嘛呢这是", False)], [Turn("干嘛呢这是", False)])
+    check("破冰上滑未动不重复叠加",
+          len(same_page) == 1 and same_page[0].text == "干嘛呢这是",
+          str([(t.text, t.from_other) for t in same_page]))
 
     ok_all = True
     for desc, cond, detail in CASES:

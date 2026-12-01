@@ -1,7 +1,7 @@
 # Antigravity 交接文档 · AutoReply 项目
 
-> **最后更新**：2026-12-01 14:27  
-> **代码基线**：`main` @ `d298c83`（已推包；在 `8a8fa79` 基础上修复 `PersonaActivity` KDoc `*/` 编译错误 `9be6b11`、补强 `check_encoding.py` 块注释扫描、修复爱聊 `+0.18积分` 误识别 `7e32151`、新增跨会话异步写回校验与通知兜底隔离及爱情树系统卡过滤 `d298c83`）  
+> **最后更新**：2026-12-01 15:05  
+> **代码基线**：`main`（已落地 P0 跨天全我方消息破冰放行 + 表情短码归一化与防英文词转写 `EmojiTokens` 修复，并同步预检用例）  
 > **协作分工**：DeepSeek 负责日常编码落地与提交；Antigravity 负责架构诊断、Code Review、疑难排查、改造方案设计及人设/语料精修（用户需要时也可直接改码）。
 
 ---
@@ -72,33 +72,26 @@
    - **积分获得误识别（`7e32151`）**：爱聊（`com.mosheng`）新匹配页仅含「爱聊猫牵线成功」与气泡下方 `[硬币图标] +0.18积分` 时，前置 ImageSpan `\uFFFC` 绕过锚定正则 `PLUS_POINTS` → `NodeQuery.normalizeMessageText()` 剥离混排 `\uFFFC`/零宽字符、`PLUS_POINTS` 升级为任意位置匹配积分/金币结算模式并增 `BARE_REWARD`、`SYSTEM_SENDERS` 补入 `爱聊猫`、`profiles.json` 补齐排除词；
    - **跨会话串填防护 & 爱情树系统卡**：爱聊亲密度达 `3.0℃` 后顶栏 `#textTitle` 变为双方头像导致读不到昵称，叠加后台调模型期间切会话或能读树平台误走通知兜底可能将其他会话草稿（如「玫瑰花」）填入当前会话 → `ReplyRunner.deliver()` 写回前增加「同包名 + 同昵称 + 末条可见消息一致」校验；通知兜底与 `notifyPeer` 回退仅限 `readFallback || profile.message.isEmpty()`（他趣/剪贴板模式）；`CaptureService.tryAutoReply()` 拦截异会话通知；`NodeQuery` 与 `profiles.json` 同步加入 `爱情树` / `邀请合种` / `小树苗` / `爱情树勋章`；已同步 `tools/verify_drill_pools.py` 与 `tools/verify_xinyu_dump.py`。
 
+7. **跨天沉默破冰放行 + 表情防英文转写（2026-12-01）**
+   - **跨天沉默后视口全是我方消息放行「破冰」链路**：
+     - `ReplyRunner.kt`：当 `reengage == true && lastOther == null` 时，先尝试上滑 1 页拉回更早对方消息并按重叠后缀合并（保留我方未回消息在末尾），同时用 `visibleMessages` 同步异步写回校验锚点与 `SentTracker` 基线；拉不到也允许纯靠我方历史 + `SessionStore` 记忆破冰；普通点击遇到全我方消息提示改为「对方还没回，想主动换话题请点「破冰」」。
+     - `ReplyFlow.kt` / `ReplyEngine.kt`：`reengage == true` 时允许 `last == null`（空对话仍拦截）；输入侧边界检查仅在 `last != null` 时执行；破冰关闭 `burst`、修复演练模式空 `last` 兜底；`oocOf()` 规则 ④ 与 `adaptiveMaxChars()` / `buildUser()` 跳过对无对方消息/破冰场景的短回复误判，并在破冰提示词补充「不重复已发未回话术、不编造已滚出屏幕的对方内容」。
+   - **对方发表情（如 🌙）时回复变成英文单词（如 `moon`）根治**：
+     - 新增 `core/llm/EmojiTokens.kt` 供读屏与生成共用：① `NodeQuery.normalizeMessageText()` 归一化 `:moon:`/`[moon]`/`/:moon` 等带定界符英文表情短码为真实 Unicode 表情；② `ReplyEngine.oocOf()` 放宽至对方近期消息夹带表情（含文字+表情或连续气泡）时也放行回真实表情，避免 `tone.emoji <= 10` 逼出英文替代词；③ `buildUser()` 注入禁止把表情写成英文单词或短码的指令（不动 `system`，保护 Prefix Cache）；④ `restorePeerEmojiWords()` 在输出侧兜底把中文语境里模型偶发吐出的英文词（如 `moon`）精准还原回对方所发的表情符号（如 `🌙`），且对方原文含英文或复合词时不误替换。
+   - 已同步 `tools/verify_message_merge.py` 与 `tools/verify_style_and_ask.py`，16 步预检全绿。
+
 ---
 
 ## 三、新会话优先待办
 
-### P0 优先修复：跨天沉默后视口全是我方消息，点「破冰」仍报「最后一条不是对方发的」
-- **真机复现场景（同城夜聊 `com.huwei.fox`，2026-12-01 14:25 截图）**：
-  - 第一天正常聊过 → 第二天我方发了消息对方没回 → 第三天再进该会话，此时当前视口内只剩我方气泡（如 `干嘛呢这是`）和平台提示卡（`消息发出还没回复？试试热聊话题吧~`），第一天对方的消息已滚出视口上方，且跨天后内存 `ConversationMemory` 也已清空。
-  - 用户点击面板「破冰」（或「生成下一条」）时，面板直接提示：**`最后一条不是对方发的 · 上下文 3 条`**，无法生成破冰草稿。
-- **根因定位（三处硬拦截未对 `reengage = true` 放行）**：
-  1. `ReplyRunner.kt`（L236-240）：`val lastOther = messages.lastOrNull { it.fromOther }; if (lastOther == null) { finish(..., "最后一条不是对方发的", ...); return }` —— 视口里全是我方消息时，即使 `reengage == true` 也直接拦截（正是截图里的文案）。
-  2. `ReplyFlow.kt`（L173-177）：`val last = turns.lastOrNull { it.fromOther } ?: return Outcome.Silent("没有对方发来的消息")` —— 下面的 `lastIsMine`（L192-199）和 `NecessityJudge`（L204）已对 `reengage` 放行，但 L173 仍硬要求必须有一条对方消息。
-  3. `ReplyEngine.kt`（L115-116）：`val last = turns.lastOrNull { it.fromOther } ?: return Result.Blocked("没有对方发来的消息")` —— 同样未对 `reengage == true` 放行。
-- **下个会话实施要点**：
-  1. **三处对 `reengage == true` 放行**（非破冰模式保持原拦截，避免对方没回时自动/误点连发）：
-     - `ReplyRunner.kt`：当 `reengage == true && lastOther == null` 且 `messages.isNotEmpty()` 时，允许继续走破冰链路（`deliver` / `dedup` 锚点文本回退用 `messages.last().text`；并可考虑先尝试上滑 1 页拉回第一天对方的上下文后再 `scrollToBottom = false` 读，若拉不到也允许纯靠我方历史 + `SessionStore` 记忆破冰）。
-     - `ReplyFlow.kt`：`reengage == true` 时跳过 `turns.lastOrNull { it.fromOther }` 非空硬门槛（但仍要求 `turns.isNotEmpty()` 且照常过平台闸门）。
-     - `ReplyEngine.kt`：`reengage == true` 时 `last` 允许为 `null`；输入侧 `boundaries` 检查仅在 `last != null` 时执行；检查 `adaptiveMaxChars()` 和 `oocOf()`（`lastOtherText` 为空时规则 ④ `lastOtherText.length <= 4` 不能把破冰句误判为「对方只回了几个字」）；`buildUser()` 中已有的 `# 这一次是沉默破冰` 分支与 `SessionStore` 持久化 `facts` 可直接复用，同时让模型看到我方前两天发过的未回消息避免重复发类似的话。
-  2. **非破冰点击的提示语优化**：当普通点击「生成下一条」遇到全是我方消息时，提示可更清晰地引导「对方还没回，想主动换话题请点「破冰」」（避免用户误以为读屏出错）。
-  3. **同步单测与预检**：在 `tools/verify_message_merge.py` / `tools/verify_style_and_ask.py` 补测「全是我方消息 + `reengage = true`」场景，跑完所有静态与逻辑预检后再推包。
-
-### 待跟踪：`d298c83` 新包真机实测反馈
+### 待跟踪：最新包真机实测反馈
 - 重点观察：
-  1. 爱聊 `+0.18积分` / 爱聊猫 / 爱情树不再误识别，以及跨会话切屏/3.0℃ 顶栏无昵称时不再把上一个会话草稿串填进来；
-  2. 升级版 `小张（淄博）` 与新版 `小陈大夫`（覆盖安装老设备点「话术管理 → 同步最新内置人设（免导入）」即可升级）；
-  3. 对方单发一个表情/大表情包时，能否顺利识别并自然回表情或继续聊下去；
-  4. 切换「温柔 / 俏皮 / 高冷 / 直接」语气后的真实体感差异；
-  5. 同城夜聊下午底部全是 `来自缘分小助手` 时自动上滑，以及两行以上宽 VIP 气泡方向判定是否 100% 稳定。
+  1. 跨天沉默后视口全是我方消息时，点「破冰」能自动尝试上滑补上下文并顺利生成破冰草稿；普通点「生成下一条」清晰提示去点「破冰」；
+  2. 对方发送月亮 `🌙` 等表情（单发或与文字混发）时，回复直接输出对应真实表情符号，不再出现 `moon` 等英文词或 `:moon:` 短码；
+  3. 爱聊 `+0.18积分` / 爱聊猫 / 爱情树不再误识别，以及跨会话切屏/3.0℃ 顶栏无昵称时不再把上一个会话草稿串填进来；
+  4. 升级版 `小张（淄博）` 与新版 `小陈大夫`（覆盖安装老设备点「话术管理 → 同步最新内置人设（免导入）」即可升级）；
+  5. 切换「温柔 / 俏皮 / 高冷 / 直接」语气后的真实体感差异；
+  6. 同城夜聊下午底部全是 `来自缘分小助手` 时自动上滑，以及两行以上宽 VIP 气泡方向判定是否 100% 稳定。
 
 ---
 
@@ -129,6 +122,5 @@
 ## 六、给下一个 Antigravity 会话的启动提示
 
 1. 接手后先跑 `git log -n 5 --oneline` 和 `git status --short` 确认最新提交与工作区状态。
-2. **首要任务**：按第三节 P0 直接落地「跨天沉默后视口全是我方消息时，放行『破冰』链路」的修复（`ReplyRunner.kt` / `ReplyFlow.kt` / `ReplyEngine.kt` + 预检用例）。
-3. 如用户带回真机实测截图/日志：优先看 AutoReply 首页诊断日志，定位具体平台（心遇 `com.netease.moyi` / 同城夜聊 `com.huwei.fox` / 爱聊 `com.mosheng`）后再精准修改。
-4. 如需继续推进 Backlog，按第四节优先级（会话记忆进阶 / 提问时间闸门 / 非心遇同城 dump 验证 / 同城校验脚本固化）与用户确认后落地。
+2. 如用户带回真机实测截图/日志：优先看 AutoReply 首页诊断日志，定位具体平台（心遇 `com.netease.moyi` / 同城夜聊 `com.huwei.fox` / 爱聊 `com.mosheng`）后再精准修改。
+3. 如需继续推进 Backlog，按第四节优先级（会话记忆进阶 / 提问时间闸门 / 非心遇同城 dump 验证 / 同城校验脚本固化）与用户确认后落地。

@@ -233,9 +233,31 @@ class ReplyRunner(
             return
         }
 
-        val lastOther = messages.lastOrNull { it.fromOther }
-        if (lastOther == null) {
-            finish(emptyList(), "", "最后一条不是对方发的", false, false, onDone)
+        // 保留当前屏幕上真正可见的这批消息，供异步写回防串会话校验与发送基线使用；
+        // 若破冰上滑补回历史，屏幕停在上滑后的位置，visibleMessages 会同步更新。
+        var visibleMessages = messages
+        var lastOther = messages.lastOrNull { it.fromOther }
+        if (lastOther == null && reengage && !readFallback && profile.message.isNotEmpty()) {
+            // 跨天沉默常见场景：视口内只剩我方前两天发出的气泡（和平台提示卡），
+            // 第一天对方发的消息已滚出视口上方。先尝试上滑 1 页拉回对方上下文；
+            // 拉不到也不阻断，后面仍允许纯靠我方历史 + SessionStore 记忆破冰。
+            if (NodeQuery.scrollUpOnce(root, profile)) {
+                SystemClock.sleep(250)
+                root = service.targetRoot() ?: root
+                val scrolled = NodeQuery.readMessages(root, profile, scrollToBottom = false)
+                if (scrolled.isNotEmpty()) {
+                    visibleMessages = scrolled
+                    messages = mergeOverlapping(scrolled, messages)
+                    lastOther = messages.lastOrNull { it.fromOther }
+                    val recovered = scrolled.count { it.fromOther }
+                    if (recovered > 0) {
+                        service.logAuto("破冰时视口全是我方消息，已自动上滑 1 页拉回 $recovered 条对方消息")
+                    }
+                }
+            }
+        }
+        if (lastOther == null && !reengage) {
+            finish(emptyList(), "", "对方还没回，想主动换话题请点「破冰」", false, false, onDone)
             return
         }
 
@@ -267,9 +289,11 @@ class ReplyRunner(
         // 面板上直接显示「这条已经处理过（30 分钟内不重复）」，
         // 而这个会话你其实什么都没发出去。手动重来会多花一次 token，
         // 那是用户自己选的，比"点了没反应"便宜得多。
-        // 我最近说过的那一条：去重指纹要带上它（见 ReplyDedup 的注释）
+        // 我最近说过的那一条：去重指纹要带上它（见 ReplyDedup 的注释）。
+        // 破冰且视口全是我方消息时没有对方锚点，回退用我方最后一条文本。
+        val anchorText = lastOther?.text ?: messages.lastOrNull()?.text.orEmpty()
         val lastSelfText = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
-        val repeated = dedup.isDuplicate(peer, lastOther.text, now, selfText = lastSelfText)
+        val repeated = dedup.isDuplicate(peer, anchorText, now, selfText = lastSelfText)
         // 刚发过（30 秒内）又对同一条旧消息下手 —— 这就是"点得快"那一下：
         // 我方气泡可能还没渲染出来，读到的"最后一条"仍是对方那句旧的，
         // 再生成就是在回复自己刚说完的话。
@@ -328,8 +352,8 @@ class ReplyRunner(
 
         // 生成开始前的会话锚点：后台调模型需要 2~6 秒，如果期间用户切到了别的会话
         //（或点了「下一个未读」），回到主线程 deliver 时必须拦截，绝不把 A 的草稿填进 B 的输入框。
-        val expectedLastText = messages.lastOrNull()?.text.orEmpty()
-        val expectedLastFromOther = messages.lastOrNull()?.fromOther ?: true
+        val expectedLastText = visibleMessages.lastOrNull()?.text.orEmpty()
+        val expectedLastFromOther = visibleMessages.lastOrNull()?.fromOther ?: true
 
         Thread {
             // 整段包 try：这里抛任何异常都会让 onDone 永远不回调，
@@ -391,11 +415,11 @@ class ReplyRunner(
                 service.logAuto("提问：${flow.lastAskNote}")
                 mainHandler.post {
                     deliver(
-                        outcome, trace, profile, peer, lastOther.text, now, dedup,
-                        selfCount = messages.count { !it.fromOther },
+                        outcome, trace, profile, peer, anchorText, now, dedup,
+                        selfCount = visibleMessages.count { !it.fromOther },
                         // 和 detectNewSent 的 key 同一套算法
                         sessionKey = peer.ifEmpty {
-                            messages.firstOrNull()?.text?.take(12).orEmpty()
+                            visibleMessages.firstOrNull()?.text?.take(12).orEmpty()
                         },
                         expectedLastText = expectedLastText,
                         expectedLastFromOther = expectedLastFromOther,
@@ -654,6 +678,31 @@ class ReplyRunner(
 
     // 读取剪贴板对方原话的过滤规则已抽到 [ClipboardPeerText] ——
     // 首页「生成并填入」按钮也要用它，两处共用一份，避免规则漂移。
+
+    /**
+     * 把上滑补读到的更早一页与原本底部那页按重叠后缀合并，避免重复且保留底部我方未回消息在末尾。
+     */
+    private fun mergeOverlapping(
+        older: List<ChatMessage>,
+        newer: List<ChatMessage>,
+    ): List<ChatMessage> {
+        if (older.isEmpty()) return newer
+        if (newer.isEmpty()) return older
+        val maxOverlap = minOf(older.size, newer.size)
+        for (k in maxOverlap downTo 1) {
+            var matched = true
+            for (i in 0 until k) {
+                val a = older[older.size - k + i]
+                val b = newer[i]
+                if (a.text != b.text || a.fromOther != b.fromOther) {
+                    matched = false
+                    break
+                }
+            }
+            if (matched) return older + newer.drop(k)
+        }
+        return older + newer
+    }
 
     /** 日志/记录里显示的名字：优先中文名，没有就用包名。 */
     private fun platformLabel(profile: PlatformProfile): String =

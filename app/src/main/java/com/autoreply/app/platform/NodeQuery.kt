@@ -4,6 +4,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import com.autoreply.app.core.llm.EmojiTokens
 
 /**
  * 节点查找与读取。全部是纯查询，**不持有跨调用的节点引用** ——
@@ -292,7 +293,9 @@ object NodeQuery {
      *      剥离 `\uFFFC` 与零宽字符，避免前置占位符绕过积分结算正则或污染提示词。
      */
     fun normalizeMessageText(raw: String): String {
-        val t = raw.replace('\u00A0', ' ').replace(INVISIBLE_CHARS, "").trim()
+        val t = EmojiTokens.normalizeShortcodes(
+            raw.replace('\u00A0', ' ').replace(INVISIBLE_CHARS, "").trim()
+        )
         if (t.isEmpty()) return ""
         if (t.contains('\uFFFC') && t.replace("\uFFFC", "").isBlank()) {
             return "[表情]"

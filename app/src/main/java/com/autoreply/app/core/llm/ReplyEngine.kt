@@ -112,13 +112,20 @@ class ReplyEngine(
          */
         reengage: Boolean = false,
     ): Result {
+        if (turns.isEmpty()) {
+            return Result.Blocked("没有对话消息")
+        }
         val last = turns.lastOrNull { it.fromOther }
-            ?: return Result.Blocked("没有对方发来的消息")
+        if (last == null && !reengage) {
+            return Result.Blocked("没有对方发来的消息")
+        }
 
-        // 输入侧边界：命中就整条转人工，不生成
-        val boundary = persona.boundaries.firstOrNull { last.text.contains(it) }
-        if (boundary != null) {
-            return Result.Blocked("对方提到「$boundary」，这类话题交给人工")
+        // 输入侧边界：命中就整条转人工，不生成（破冰且视口无对方消息时跳过）
+        if (last != null) {
+            val boundary = persona.boundaries.firstOrNull { last.text.contains(it) }
+            if (boundary != null) {
+                return Result.Blocked("对方提到「$boundary」，这类话题交给人工")
+            }
         }
 
         val userBanned = config.bannedWords.split('\n', '，', ',')
@@ -198,7 +205,8 @@ class ReplyEngine(
         // 分条（偶尔）：掷一次骰子，命中就让模型把它拆成 2~3 条短消息。
         // **掷骰子只发生在这一处**，所以同一次生成里重试的几次都保持同一策略，
         // 不会"第一次单条、重写时又变三条"。
-        val burst = config.burstChance > 0 && Random.nextInt(100) < config.burstChance
+        // 破冰只发轻松的一句，不触发分条连发（对方已经沉默，再连发 2~3 条更像刷屏）。
+        val burst = !reengage && config.burstChance > 0 && Random.nextInt(100) < config.burstChance
 
         // 回完递个话头：概率命中 **且** 距上次提问够久。
         //
@@ -290,6 +298,11 @@ class ReplyEngine(
         val baseUser = buildUser(turns, burst, facts, askMode, followup, goodReplies, reengage)
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
+        val recentOtherTurns = turns.filter { it.fromOther }.takeLast(4)
+        val recentOtherText = recentOtherTurns.joinToString("\n") { it.text }
+        val peerHasEmoji = EmojiTokens.containsEmoji(recentOtherText) ||
+            recentOtherTurns.any { isEmojiOnly(it.text) }
+
         var lastHit = ""
         // 只补写一次：再多就是烧钱，而且模型越补越机械。
         // 两类问题共用这一次机会 —— "该问没问" 和 "冒出套话句式"，
@@ -328,15 +341,19 @@ class ReplyEngine(
                 // 于是三次都给同一句，输入框里还叠成「怎么说怎么说怎么说」。
                 val nudge = config.drillNudge
                 config.drillNudge = nudge + 1
-                LlmClient.Result.Ok(
+                val drillText = if (reengage && last == null) {
+                    val topics = (TopicBank.of("二选一") + TopicBank.of("轻猜")).map { it.text }
+                    if (topics.isNotEmpty()) topics[Math.floorMod(nudge, topics.size)] else "最近忙啥呢"
+                } else {
                     DrillReplier.reply(
-                        persona, last.text, turns.count { it.fromOther }, nudge,
+                        persona, last?.text.orEmpty(), turns.count { it.fromOther }, nudge,
                         // 二次招呼不能再走"查表拿开场白"：样例里 q=你好 的答案是
                         // 「突然有点想认识你」，那是开场白，已经说过一遍了
                         alreadyTalking = iSaidAlready,
                         peerJustGreeted = peerOpenedWithGreeting,
                     )
-                )
+                }
+                LlmClient.Result.Ok(drillText)
             } else {
                 // 采样参数来自人设：0.75 左右最像人，频率惩罚 0.25 压复读
                 client.chat(
@@ -353,7 +370,11 @@ class ReplyEngine(
 
             // 去掉句尾的句号：小陈打字不发句号（微习惯，见人设 few_shot）。
             // 只处理末尾一个字符，问号、感叹号、省略号都保留 —— 那些是有意义的。
-            val text = stripTrailingPeriod(clear(ok.text))
+            // 同时还原模型偶发吐出的英文表情短码或直译英文词（如对方发 🌙，模型写成 moon）。
+            val text = EmojiTokens.restorePeerEmojiWords(
+                stripTrailingPeriod(clear(ok.text)),
+                recentOtherText,
+            )
             if (text.isEmpty()) {
                 lastHit = "空回复"
                 continue
@@ -369,7 +390,13 @@ class ReplyEngine(
                 // 为什么合并：两次独立重写=两次调用，而这两件事的修法都是"重写一遍"，
                 // 放在同一条指令里更省也更稳（MAX_ATTEMPTS 只有 2，本来就不够分）。
                 val needAsk = ask && !looksLikeQuestion(text)
-                val slop = oocOf(text, turns.lastOrNull { it.fromOther }?.text.orEmpty(), burst)
+                val slop = oocOf(
+                    text,
+                    last?.text.orEmpty(),
+                    burst,
+                    reengage,
+                    peerUsedEmoji = peerHasEmoji,
+                )
                 if ((needAsk || slop != null) && !reinforced) {
                     reinforced = true
                     reinforceTail = buildString {
@@ -475,7 +502,13 @@ class ReplyEngine(
      *
      * 只收真人聊天里几乎不会出现的句式，宁可漏判：误判会白花一次调用。
      */
-    private fun oocOf(text: String, lastOtherText: String, burst: Boolean): String? {
+    private fun oocOf(
+        text: String,
+        lastOtherText: String,
+        burst: Boolean,
+        reengage: Boolean = false,
+        peerUsedEmoji: Boolean = isEmojiOnly(lastOtherText) || EmojiTokens.containsEmoji(lastOtherText),
+    ): String? {
         // ① AI 套话 / 总结腔 / 客服腔
         if (NEGATION_FRAME.containsMatchIn(text)) return "不是…而是…这种总结腔"
         val tags = listOf(
@@ -488,10 +521,11 @@ class ReplyEngine(
         if (LIST_MARKER.containsMatchIn(text)) return "分点罗列（真人发微信不列 1. 2. 3.）"
 
         // ② 违背人设标点：波浪号、连感叹号、刷「哈」始终拦截；
-        // 表情符号仅在 tone.emoji <= 10 且对方没单发表情时拦截 ——
-        // 对方刚发了一个表情时，允许顺手回基础表情，不误杀。
+        // 表情符号仅在 tone.emoji <= 10 且对方近期消息没带表情时拦截 ——
+        // 对方发了表情（单发或夹在句子里，如 🌙绿泡泡）时，允许直接用真实表情呼应，
+        // 避免逼着模型在重写时把表情翻译成英文单词（如 moon）。
         if (text.contains('~') || text.contains('～')) return "用了波浪号"
-        if (persona.tone.emoji <= 10 && !isEmojiOnly(lastOtherText) && EMOJI.containsMatchIn(text)) {
+        if (persona.tone.emoji <= 10 && !peerUsedEmoji && EMOJI.containsMatchIn(text)) {
             return "用了表情符号"
         }
         if (text.contains("!!") || text.contains("！！")) return "连用感叹号"
@@ -506,8 +540,9 @@ class ReplyEngine(
             }
         }
 
-        // ④ 节奏失衡：对方只回几个字，这边写小作文
-        if (!burst && lastOtherText.length <= 4 && text.length > 48) {
+        // ④ 节奏失衡：对方只回几个字，这边写小作文。
+        // 破冰模式或视口无对方消息（lastOtherText 为空）时不套用此条，避免把破冰句误判为「对方只回了几个字」。
+        if (!burst && !reengage && lastOtherText.isNotEmpty() && lastOtherText.length <= 4 && text.length > 48) {
             return "对方只回了几个字，你写得太长"
         }
         return null
@@ -569,7 +604,8 @@ class ReplyEngine(
      * 对方只回一个「嗯」，回 35 字又太热情。
      */
     private fun adaptiveMaxChars(turns: List<Turn>, base: Int): Int {
-        val len = turns.lastOrNull { it.fromOther }?.text?.length ?: 0
+        val lastOther = turns.lastOrNull { it.fromOther } ?: return base
+        val len = lastOther.text.length
         return when {
             len >= 40 -> (base * 2).coerceIn(40, 90)
             len >= 15 -> base
@@ -936,14 +972,18 @@ class ReplyEngine(
         // 长度跟着对方走。**放 user 不放 system** —— 这个数随对方消息长度变，
         // 塞进 system 会让前缀缓存每次都失效（按字面命中，一个字变了就整段重算）。
         // system 里留的是 config 的基准值，这里的数字与它不同时以这里为准。
+        // 破冰模式由文末「# 这一次是沉默破冰」单独约束 25 字以内，且视口可能没有对方消息，
+        // 不再输出「对方刚说了 0 字」这类自相矛盾的长度指令。
         // 要提问时多给 12 字：字数压得太紧，"自然接话 + 顺势问一句"会被压成干瘪模板。
-        val cap = adaptiveMaxChars(turns, config.maxReplyChars)
-            .let { if (askMode == AskMode.NONE) it else maxOf(it + 12, 26) }
-        if (cap != config.maxReplyChars) {
-            val otherLen = turns.lastOrNull { it.fromOther }?.text?.length ?: 0
-            appendLine("# 这一条的长度")
-            appendLine("对方刚说了 $otherLen 字，这条控制在 $cap 字以内（比系统里那个通用上限优先）。")
-            appendLine()
+        if (!reengage && lastOther != null) {
+            val cap = adaptiveMaxChars(turns, config.maxReplyChars)
+                .let { if (askMode == AskMode.NONE) it else maxOf(it + 12, 26) }
+            if (cap != config.maxReplyChars) {
+                val otherLen = lastOther.text.length
+                appendLine("# 这一条的长度")
+                appendLine("对方刚说了 $otherLen 字，这条控制在 $cap 字以内（比系统里那个通用上限优先）。")
+                appendLine()
+            }
         }
 
         // 偶尔分条。**放在 user 里，不放 system**。
@@ -1018,12 +1058,19 @@ class ReplyEngine(
             appendLine()
         }
 
-        // 对方刚单发了一个表情（没有文字）：放 user 末尾引导模型自然接住，不破坏 system 缓存。
+        // 对方近期消息带了表情：放 user 末尾引导模型用真实表情符号回应，不破坏 system 缓存。
+        val recentOtherTurns = turns.filter { it.fromOther }.takeLast(4)
+        val peerHasEmoji = recentOtherTurns.any { EmojiTokens.containsEmoji(it.text) || isEmojiOnly(it.text) }
         if (!reengage && lastOther != null && isEmojiOnly(lastOther.text)) {
             appendLine("# 对方刚单发了一个表情")
             appendLine("对方刚只发了一个表情（没有文字）。自然接住并把话聊下去：")
-            appendLine("- 可以顺着语境回一个合适的基础表情（如 😂 😊 👋），或「基础表情 + 一句很短的接话」（如「怎么啦」「这么开心呀」）")
+            appendLine("- 可以顺着语境回一个合适的基础表情（如 🌙 😂 😊 👋），或「基础表情 + 一句很短的接话」（如「怎么啦」「这么开心呀」）")
+            appendLine("- 必须直接发真实表情符号，绝不要把表情写成英文单词（如 moon、smile）或英文短码（如 :moon:、[moon]）")
             appendLine("- 别生硬地问「你发这个表情是什么意思」，也别装作没看到")
+            appendLine()
+        } else if (!reengage && peerHasEmoji) {
+            appendLine("# 对方消息里带了表情")
+            appendLine("如果要呼应对方发的表情或接这个梗，直接发对应的真实表情符号（如 🌙 😂 😊），绝不要把表情写成英文单词（如 moon、smile、heart）或英文短码（如 :moon:、[moon]）。")
             appendLine()
         }
 
@@ -1046,8 +1093,12 @@ class ReplyEngine(
             appendLine("# 这一次是沉默破冰")
             appendLine("你上一条发出后对方一直没回。现在自然换个轻松的话头重新聊一句：")
             appendLine("- 绝不质问「怎么不回我」「在忙吗」「人呢」，不带怨气、不卑微")
+            appendLine("- 不要重复上面「最近的对话」里你已经发过但对方没回的话或类似句式")
             appendLine("- 优先结合上面「关于对方」或之前聊过的轻松线索随口聊一句，")
             appendLine("  或者结合现在这个时段抛一个低门槛的二选一 / 日常小事")
+            if (lastOther == null) {
+                appendLine("- 更早之前对方的话已滚出屏幕，不要凭空编造对方说过什么，按上面线索或当下日常自然起个新话头即可")
+            }
             appendLine("- 控制在 25 字以内，像随手发的一条微信")
             appendLine()
             append("直接写这一句，不要解释你为什么又说了一句。")
@@ -1129,8 +1180,8 @@ class ReplyEngine(
         )
 
         private val LIST_MARKER = Regex("""(?m)^\s*[1-3][.、]""")
-        private val EMOJI = Regex("[\uD83C-\uDBFF\uDC00-\uDFFF\u2600-\u27BF]")
-        private val EMOJI_STRIP = Regex("[\uD83C-\uDBFF\uDC00-\uDFFF\u2600-\u27BF\uFE0E\uFE0F\u200D\\s]+")
+        private val EMOJI = Regex("[\uD83C-\uDBFF\uDC00-\uDFFF\u2600-\u27BF\u2B50]")
+        private val EMOJI_STRIP = Regex("[\uD83C-\uDBFF\uDC00-\uDFFF\u2600-\u27BF\u2B50\uFE0E\uFE0F\u200D\\s]+")
         private val BRACKET_EMOJI_ONLY = Regex("""^(\[[^\[\]]{1,8}\]\s*)+$""")
         private val BIG_LAUGH = Regex("哈{4,}")
         private val BOT_SELF_EXPOSE = Regex("""(我是|是个|当成|像个|AI|人工智能|自动回复)\s*机器人""")

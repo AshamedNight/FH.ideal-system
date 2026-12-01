@@ -26,11 +26,76 @@ FILLER_REPLIES = {
 PUNCT = re.compile(r"[\s!-/:-@\[-`{-~，。！？、～~…]")
 NEGATION_FRAME = re.compile(r"不是[^。！？\n]{1,14}[，,]\s*而是")
 LIST_MARKER = re.compile(r"(?m)^\s*[1-3][.、]")
-EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
-EMOJI_STRIP = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0E\uFE0F\u200D\\s]+")
+EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50]")
+EMOJI_STRIP = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50\uFE0E\uFE0F\u200D\\s]+")
 BRACKET_EMOJI_ONLY = re.compile(r"^(\[[^\[\]]{1,8}\]\s*)+$")
 BIG_LAUGH = re.compile(r"哈{4,}")
 BOT_SELF_EXPOSE = re.compile(r"(我是|是个|当成|像个|AI|人工智能|自动回复)\s*机器人")
+CJK_CHAR = re.compile(r"[\u4E00-\u9FFF]")
+DELIMITED_SHORTCODE = re.compile(r"(?::([a-zA-Z0-9_+]{2,20}):|\[([a-zA-Z0-9_+]{2,20})\]|/:([a-zA-Z0-9_+]{2,20})(?![a-zA-Z0-9_]))")
+
+SHORTCODE_TO_EMOJI = {
+    "moon": "🌙", "crescent_moon": "🌙", "full_moon": "🌕", "new_moon": "🌑",
+    "sun": "☀️", "sunny": "☀️", "star": "⭐", "star2": "🌟",
+    "heart": "❤️", "red_heart": "❤️", "broken_heart": "💔", "rose": "🌹",
+    "smile": "😊", "blush": "😊", "grin": "😁", "joy": "😂",
+    "laugh": "😂", "laughing": "😆", "rofl": "🤣", "wink": "😉",
+    "kiss": "😘", "kissing_heart": "😘", "hug": "🤗", "cry": "😢",
+    "sob": "😭", "sweat_smile": "😅", "thinking": "🤔", "angry": "😠",
+    "rage": "😡", "sleepy": "😪", "zzz": "💤", "wave": "👋",
+    "ok": "👌", "ok_hand": "👌", "thumbsup": "👍", "+1": "👍",
+    "clap": "👏", "fire": "🔥", "coffee": "☕", "beer": "🍺",
+    "cake": "🎂", "gift": "🎁", "100": "💯",
+}
+
+EMOJI_WORD_GROUPS = [
+    (["🌙", "🌕", "🌖", "🌗", "🌘", "🌑", "🌒", "🌓", "🌔", "🌛", "🌜", "🌝", "🌚"], ["moon"]),
+    (["☀️", "🌞"], ["sun", "sunny"]),
+    (["⭐", "🌟"], ["star"]),
+    (["❤️", "❤", "💕", "💗", "💖", "💘", "💓"], ["heart"]),
+    (["🌹"], ["rose"]),
+    (["😂", "🤣"], ["laugh", "joy"]),
+    (["😊", "🙂", "😁", "😄"], ["smile"]),
+    (["😭", "😢"], ["cry", "sob"]),
+    (["😘"], ["kiss"]),
+    (["🤗"], ["hug"]),
+    (["👋"], ["wave"]),
+    (["🔥"], ["fire"]),
+    (["👍"], ["thumbsup"]),
+    (["😴", "😪", "💤"], ["sleepy", "zzz"]),
+]
+
+
+def normalize_emoji_shortcodes(text: str) -> str:
+    if not text:
+        return text
+    def repl(m):
+        raw = (m.group(1) or m.group(2) or m.group(3)).lower()
+        if raw.startswith("emoji_"):
+            raw = raw[len("emoji_"):]
+        return SHORTCODE_TO_EMOJI.get(raw, m.group(0))
+    return DELIMITED_SHORTCODE.sub(repl, text)
+
+
+def contains_emoji(text: str) -> bool:
+    return bool(text) and ("[表情]" in text or bool(EMOJI.search(text)))
+
+
+def restore_peer_emoji_words(reply: str, peer_recent: str) -> str:
+    out = normalize_emoji_shortcodes(reply)
+    if not out or not peer_recent or not CJK_CHAR.search(out):
+        return out
+    for emojis, words in EMOJI_WORD_GROUPS:
+        peer_emoji = next((e for e in emojis if e in peer_recent), None)
+        if not peer_emoji:
+            continue
+        for w in words:
+            pat = re.compile(r"(?<![A-Za-z])" + re.escape(w) + r"(?![A-Za-z])", re.IGNORECASE)
+            if pat.search(peer_recent):
+                continue
+            if pat.search(out):
+                out = pat.sub(lambda _: peer_emoji, out)
+    return out
 
 
 def is_emoji_only(text: str) -> bool:
@@ -58,7 +123,9 @@ def ask_mode(last_other: str, followup: str = "") -> str:
     return "CHANGE_TOPIC"
 
 
-def ooc_of(text: str, last_other: str, burst: bool = False, emoji: int = 0) -> str | None:
+def ooc_of(text: str, last_other: str, burst: bool = False, emoji: int = 0, reengage: bool = False, peer_used_emoji: bool | None = None) -> str | None:
+    if peer_used_emoji is None:
+        peer_used_emoji = is_emoji_only(last_other) or contains_emoji(last_other)
     if NEGATION_FRAME.search(text):
         return "不是…而是…这种总结腔"
     for t in TAGS:
@@ -68,7 +135,7 @@ def ooc_of(text: str, last_other: str, burst: bool = False, emoji: int = 0) -> s
         return "分点罗列"
     if "~" in text or "～" in text:
         return "用了波浪号"
-    if emoji <= 10 and not is_emoji_only(last_other) and EMOJI.search(text):
+    if emoji <= 10 and not peer_used_emoji and EMOJI.search(text):
         return "用了表情符号"
     if "!!" in text or "！！" in text:
         return "连用感叹号"
@@ -80,9 +147,35 @@ def ooc_of(text: str, last_other: str, burst: bool = False, emoji: int = 0) -> s
         for i in range(len(hers) - 7):
             if hers[i:i + 8] in mine:
                 return "复述了对方的话"
-    if not burst and len(last_other or "") <= 4 and len(text) > 48:
+    if not burst and not reengage and last_other and len(last_other) <= 4 and len(text) > 48:
         return "对方只回了几个字，你写得太长"
     return None
+
+
+def adaptive_max_chars(turns: list[tuple[str, bool]], base: int) -> int:
+    others = [text for text, from_other in turns if from_other]
+    if not others:
+        return base
+    length = len(others[-1])
+    if length >= 40:
+        return max(40, min(90, base * 2))
+    if length >= 15:
+        return base
+    if length >= 5:
+        return max(15, int(base * 0.8))
+    return max(10, int(base * 0.6))
+
+
+def can_proceed_reengage_gate(turns: list[tuple[str, bool]], reengage: bool) -> bool:
+    if not turns:
+        return False
+    has_other = any(from_other for _, from_other in turns)
+    if not has_other and not reengage:
+        return False
+    last_is_mine = not turns[-1][1]
+    if last_is_mine and not reengage:
+        return False
+    return True
 
 
 def main():
@@ -155,6 +248,45 @@ def main():
     ]:
         hit = bool(BOT_SELF_EXPOSE.search(text))
         cases.append((f"hitTaboo(机器人)：{desc}", hit == want_hit, f"实际 {hit}"))
+
+    # ---- 跨天沉默全是我方消息 + reengage=True 场景 ----
+    all_self_turns = [("干嘛呢这是", False), ("今天忙啥呢", False)]
+    cases.append(("闸门：全是我方 + 普通模式仍拦截", not can_proceed_reengage_gate(all_self_turns, reengage=False), "应拦截"))
+    cases.append(("闸门：全是我方 + 破冰模式放行", can_proceed_reengage_gate(all_self_turns, reengage=True), "应放行"))
+    cases.append(("闸门：空对话即使破冰仍拦截", not can_proceed_reengage_gate([], reengage=True), "应拦截"))
+    cases.append(("adaptiveMaxChars：全是我方不缩成0字档", adaptive_max_chars(all_self_turns, 35) == 35,
+                  f"实际 {adaptive_max_chars(all_self_turns, 35)}"))
+
+    long_icebreaker = "这两天降温挺明显的，我刚出门差点被风吹回来，你那边这几天是不是也挺冷的，周末打算窝家里还是出去逛逛"
+    got_empty_other = ooc_of(long_icebreaker, "", reengage=True)
+    cases.append(("oocOf：破冰且无对方消息时不误报「对方只回了几个字」", got_empty_other is None, f"实际 {got_empty_other!r}"))
+    got_short_other_reengage = ooc_of(long_icebreaker, "嗯", reengage=True)
+    cases.append(("oocOf：破冰且更早对方消息很短时不误报节奏失衡", got_short_other_reengage is None, f"实际 {got_short_other_reengage!r}"))
+    got_reengage_slop = ooc_of("我理解你的感受，祝你今天开心", "", reengage=True)
+    cases.append(("oocOf：破冰无对方消息时仍拦 AI 套话", got_reengage_slop is not None, f"实际 {got_reengage_slop!r}"))
+    got_reengage_tilde = ooc_of("在忙啥呢~", "", reengage=True)
+    cases.append(("oocOf：破冰无对方消息时仍拦波浪号", got_reengage_tilde is not None, f"实际 {got_reengage_tilde!r}"))
+
+    # ---- 表情短码归一化 + 防模型把月亮表情写成英文 moon ----
+    cases.append(("EmojiTokens：短码 [moon] 转 🌙", normalize_emoji_shortcodes("[moon]可以吗") == "🌙可以吗",
+                  normalize_emoji_shortcodes("[moon]可以吗")))
+    cases.append(("EmojiTokens：短码 :moon: 转 🌙", normalize_emoji_shortcodes(":moon:绿泡泡") == "🌙绿泡泡",
+                  normalize_emoji_shortcodes(":moon:绿泡泡")))
+    cases.append(("EmojiTokens：短码 [emoji_moon] 转 🌙", normalize_emoji_shortcodes("[emoji_moon]") == "🌙",
+                  normalize_emoji_shortcodes("[emoji_moon]")))
+    restored_moon = restore_peer_emoji_words("moon我可以，moon绿泡泡不行，你想先聊啥？", "🌙")
+    cases.append(("EmojiTokens：对方发 🌙、模型写 moon → 还原为 🌙",
+                  restored_moon == "🌙我可以，🌙绿泡泡不行，你想先聊啥？", restored_moon))
+    restored_full_moon = restore_peer_emoji_words("moon不错", "🌕")
+    cases.append(("EmojiTokens：保留对方具体表情 🌕", restored_full_moon == "🌕不错", restored_full_moon))
+    keep_english = restore_peer_emoji_words("你也喜欢moon吗", "I like moon 🌙")
+    cases.append(("EmojiTokens：对方原文含英文 moon 时不误替换", keep_english == "你也喜欢moon吗", keep_english))
+    keep_compound = restore_peer_emoji_words("honeymoon去哪玩", "🌙")
+    cases.append(("EmojiTokens：复合英文词 honeymoon 不误替换", keep_compound == "honeymoon去哪玩", keep_compound))
+    keep_no_emoji = restore_peer_emoji_words("sailor moon小时候看过", "你爱看什么动漫")
+    cases.append(("EmojiTokens：对方没发月亮表情时不误替换", keep_no_emoji == "sailor moon小时候看过", keep_no_emoji))
+    got_mixed_emoji = ooc_of("🌙我可以，🌙绿泡泡不行", "🌙绿泡泡吗", emoji=0)
+    cases.append(("oocOf：对方文字夹带表情时 emoji=0 也放行回表情", got_mixed_emoji is None, f"实际 {got_mixed_emoji!r}"))
 
     for desc, cond, detail in cases:
         print(("  ✓ " if cond else "  ✗ ") + desc + ("" if cond else f"  ({detail})"))
