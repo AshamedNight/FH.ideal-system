@@ -1,8 +1,8 @@
 # Antigravity 交接文档 · AutoReply 项目
 
-> **最后更新**：2026-11-30 11:55  
-> **代码基线**：`main` @ `2cb41bb`（本地工作区干净，前 4 笔提交 `a15618f` / `41a15d4` / `b58f0a2` / `2cb41bb` 由 DeepSeek 落地）  
-> **协作分工**：DeepSeek 负责日常编码落地与提交；Antigravity 负责架构诊断、Code Review、疑难排查、改造方案设计（用户需要时也可直接改码）。
+> **最后更新**：2026-12-01 11:59  
+> **代码基线**：`main` @ `8a8fa79`（已推包；含 `小张（淄博）` 按 `小张人设补充.md` 升级、对方单发表情/贴图识别与回复、`TalkStyle` 挪至 `user` 末尾与高冷防打架、SAF 导入修复与「同步最新内置人设（免导入）」）  
+> **协作分工**：DeepSeek 负责日常编码落地与提交；Antigravity 负责架构诊断、Code Review、疑难排查、改造方案设计及人设/语料精修（用户需要时也可直接改码）。
 
 ---
 
@@ -12,78 +12,80 @@
 - **产品铁律**：
   1. **永远不代点发送文字**（只填草稿，发送由人点）；语音条采用 `dispatchGesture` 长按平台「按住 说话」录用户真声。
   2. **零第三方依赖**：不引 androidx / Material / OkHttp / Gson，网络/JSON/SQLite/UI 全部用 Android 原生 API。
-  3. **本机无 JDK / Android SDK**：无法本地编译，出包走 GitHub Actions；**任何改码后必须跑 `bash tools/precheck.sh`**（共 14 步静态检查 + Python 逻辑复刻校验），且 SQLite `selectionArgs` 里时间戳必须显式 `.toString()`。
-  4. **保护上游 Prefix Cache**：`system` prompt 必须保持字面稳定，任何按轮次/概率/时间变化的内容一律放 `user`。
-  5. **隐私边界**：默认不落盘聊天原文（`ChatLogStore` 默认关），记忆库只存抽取后的事实、跟进项、统计与正样例。
+  3. **本机无 JDK / Android SDK**：无法本地编译，出包走 GitHub Actions；**任何改码后必须跑完所有静态与逻辑预检**（`tools/precheck.sh` 16 步；Windows 沙箱内 MSYS bash 可能受限，可直接用 `python` 跑 `tools/check_*.py`、`tools/verify_*.py` 及 JSON 校验）。
+  4. **Kotlin 编译期高频踩坑（无本地编译必须人眼核对）**：
+     - SQLite `selectionArgs` 中时间戳/数字必须显式 `.toString()`，写库走后台线程；
+     - **带尾随 lambda 的函数（如 `runOnce(..., onDone = ...)`）新增默认参数必须放在 lambda 参数之前**，否则所有 `{ r -> ... }` 调用方都会类型不匹配；
+     - **会被重新赋值的非空局部变量（如 `var root`）必须用 `?: run { ...; return }` 直接声明为非空类型**，不能先接可空再 `if (root == null) return`（重赋后 Kotlin 会丢 smart cast）。
+  5. **保护上游 Prefix Cache**：`system` prompt 必须保持字面稳定（`few_shot` 与 `dialogues` 固定顺序、绝不打乱），任何按轮次/概率/时间变化的内容一律放 `user`。
+  6. **隐私边界**：默认不落盘聊天原文（`ChatLogStore` 默认关），`/素材/` 在 `.gitignore` 内绝不入库，记忆库只存抽取后的事实、跟进项、统计与正样例。
 - **项目记忆库**：`.workbuddy/memory/MEMORY.md` 及每日 `.workbuddy/memory/YYYY-MM-DD.md` 记录了全部踩坑与决策背景，排查前优先查阅最新日期日志。
 
 ---
 
-## 二、截至 `2cb41bb` 的功能现状
+## 二、截至 `8a8fa79` 的代码现状（已完成并推包）
 
-1. **会话记忆体系（[SessionStore.kt](app/src/main/java/com/autoreply/app/core/memory/SessionStore.kt)、[FactExtractor.kt](app/src/main/java/com/autoreply/app/core/memory/FactExtractor.kt)、[ConversationMemory.kt](app/src/main/java/com/autoreply/app/core/llm/ConversationMemory.kt)）**
-   - 内存滑动窗口 `ConversationMemory`（40 条/会话，32 会话，含尾部重叠 + 翻历史识别 + `lastReset` 联动清断句）。
-   - SQLite `session_memory.db`：
-     - `sessions` / `facts`（带 `confidence`、`src` 来源原文、`last_seen_at` 指数衰减，支持 [MemoryActivity.kt](app/src/main/java/com/autoreply/app/ui/MemoryActivity.kt) 查看/编辑/删除）。
-     - `followups`（提取“她明天要面试”等有下文事件，到点强制在回复末尾跟进提问一次）。
-     - `reply_stats`（最近 500 条：记录我发出消息与对方是否回复/回复长度，**数据层已通，UI 未做**）。
-     - `good_replies`（最近 200 条：对方回 ≥ 6 字时自动沉淀我方原话，生成时召回 3 条塞进 `user`）。
-2. **方向判定与防回自己（P0 已落地，commit `a15618f`）**
-   - [NodeQuery.kt](app/src/main/java/com/autoreply/app/platform/NodeQuery.kt) 改为四档判定：`id 前缀` → [EchoGuard.kt](app/src/main/java/com/autoreply/app/core/guard/EchoGuard.kt) 回声表 → `avatarOnLeft` 同行头像 → `doubleMarginIsOther` 双边留白。
-   - [CaptureService.kt](app/src/main/java/com/autoreply/app/capture/CaptureService.kt) 补齐：5 秒防抖期满补检（`scheduleDeferredAutoCheck`）、对方插话清 `DraftQueue`。
-   - [ReplyDedup.kt](app/src/main/java/com/autoreply/app/core/guard/ReplyDedup.kt) 指纹加入我方上一条文本；[SentTracker.kt](app/src/main/java/com/autoreply/app/core/guard/SentTracker.kt) `justSent` 按会话隔离。
-3. **拟真度与回复率（P1/P2 部分落地，commits `41a15d4` / `b58f0a2`）**
-   - [小陈大夫.json](app/src/main/assets/personas/小陈大夫.json) 已剥离 17 条女号/撒娇话术（备份在根目录 `素材-女方话术备份.json`），`rules` 11 → 4 条，去除了回复句尾句号，长度只给上限。
-   - [Persona.kt](app/src/main/java/com/autoreply/app/core/persona/Persona.kt) 已有 `never_say` 字段；[ReplyEngine.kt](app/src/main/java/com/autoreply/app/core/llm/ReplyEngine.kt) 已有 AI 套话检测重写（`slopOf`）、4 种递球方式、分层姿态控制。
-   - [TopicBank.kt](app/src/main/java/com/autoreply/app/core/llm/TopicBank.kt) 已重写为低门槛钩子（二选一 / 轻猜 / 画面 / 共鸣），淘汰查户口题库。
-4. **发语音条（commits `36a24f3` / `7423a74`）**
-   - 面板支持自动点击输入框左侧模式切换键 → 收键盘 → `dispatchGesture` 长按「按住 说话」6 秒录用户真声。
+1. **一期基础 + 4 项评审修复（`a15618f`..`323baa3`）**
+   - 方向判定、5 秒防抖补检、对方插话清 `DraftQueue`、`ReplyDedup` 带我方锚点。
+   - 会话记忆 SQLite（`sessions` / `facts` 指数衰减且人工确认 `confidence >= 0.99` 保护 / `followups` / `reply_stats` / `good_replies` 跨 `peer` 查）；`CaptureService` 写库走单线程 `dbExecutor`；`forget`/`clear` 全表清理。
+   - 发语音条：自动切语音模式 → 收键盘 → `dispatchGesture` 长按「按住 说话」录真声。
 
----
+2. **二期全部 5 个批次（`5eb1d24`..`4bcbe63`）**
+   - 原生多轮 `messages` + 合并连续同向气泡 + 人设级 `temperature`/`frequency_penalty`；
+   - 提问三模式（`FOLLOWUP` / `ON_TOPIC` / `CHANGE_TOPIC`）+ 字数补偿 + 按会话隔离提问间隔 + `oocOf` 五类防破功；
+   - 沉默破冰按钮（`reengage`）全链路 + 面板第 1 页第 2 行三格含「破冰」；
+   - `MemoryActivity`「回复效果」汇总卡与每人副标题「发 N 回 M」。
 
-## 三、本次 Code Review 发现的 4 个实锤隐患（优先修）
+3. **人设重塑 + `dialogues` 多轮切片 + 二期评审修复（`25b3e3b`、`106d05d`）**
+   - **P1-2 `dialogues` 多轮切片落地**：`Persona.kt` 新增 `DialogueTurn`/`Dialogue`/`dialogues`（`fromJson` 可选解析）；`PersonaLoader.resolve` 的 `copy()` 原样保留；`ReplyEngine.buildSystem` 在 `few_shot` 后固定顺序渲染，保持 Prefix Cache 稳定。
+   - **真实女号版 `小陈大夫.json`（同步根目录 `人设-小陈大夫.json`）**：
+     - 依据 26 张心遇截屏（`素材/小陈-真实聊天记录整理.txt`）+ `日常细节.md` + `日常新补.md` + `判断像与不像.md` + `素材-女方话术备份.json` 重写；
+     - 身份：女生号、学医淄博医院实习毕业、现常驻济南历城华山（偶尔回淄博）、老家云南文山家里橘子多、做流量给商家获客/副业规划师（主要和中律捷合作、先成交再收钱）；爱做饭/散步/爬山/关注西藏、吃鱼和牛肉、玩王者荣耀貂蝉 7 年、爱看《天道》《大明王朝》；
+     - 口头禅：`是这样的`/`好家伙哈`/`好好好`/`这样玩是吧`/`唉`/`对呀`/`可以的`/`话说`/`好的喔`/`你呢`；`tone.emoji = 18`；写入 4 段脱敏高光 `dialogues` 切片；
+     - 硬护栏：禁用 `小哥哥`/`老公`/`哥哥`/`亲亲`/`揉揉肩`、不用感叹号与波浪号、绝不发嗲哄人，加班累了正经关心。
+   - **新建并精修第二套女号人设 `小张-淄博.json`（同步根目录 `人设-小张-淄博.json`）**：
+     - 脱敏素材（`素材/女号2-真实聊天记录脱敏整理.txt`）与完整设定档（`素材/小张人设补充.md`）均已合并入库；
+     - 预设名保留 `小张（淄博）`（正文中注明常用名 `Ada`），25 岁淄博张店、哈尔滨大数据本科略带东北口音、毕业后曾在上海从事硬件工程师相关工作、现北京路副业规划师（早 9 晚 5）、INFP、11 点多早睡、完整兴趣/隐私边界/幽默拒关注与拒绿泡泡话术，并保留 3 段真实 `dialogues` 切片。
+   - **二期评审修复**：
+     - `Persona.styleRules()` 改为按 `tone.emoji` 动态切换；`ReplyEngine.oocOf()` 把波浪号检查移出 `emoji <= 10`，实现 `emoji = 18` 放行基础表情同时严拦波浪号与 AI 套话（已同步 `verify_style_and_ask.py`）；
+     - `ReplyRunner.kt` 修复 `reengage` 模式下 30 秒 `justSent` 防手滑连点失效；修正 `runOnce` 参数顺序把 `reengage` 放回 `onDone` 之前；
+     - `SessionStore.phraseStats()` 避免高低回复率重叠；`MemoryActivity.statsCard()` 补 `MATCH_PARENT` 对齐；
+     - `PersonaPresets.seedBundled()` 由一次性布尔 `seeded` 升级为按文件名增量记录 `seeded_files`（老用户覆盖安装会自动补入新增内置预设，不覆写已有预设）；
+     - `tools/precheck.sh` 第 5 步已覆盖 `assets/personas/*.json`。
 
-> 以下是审查 DeepSeek 刚提交代码（`a15618f`..`b58f0a2`）时直接读源码发现的问题，**尚未修复**：
+4. **真机实测两轮热修（`44ea4a8`、`721a6f1`、`f80d3ee`）**
+   - **禁忌词防误杀（`44ea4a8`）**：
+     - 真机问题：对方说「机器人公司」，被默认禁忌词 `机器人` 连续拦两次卡死；
+     - 修复：全量 JSON 与 `DEFAULT_TABOO` 中 `机器人` → `我是机器人`/`AI机器人`、`裸` → `裸聊`/`裸照`；`ReplyEngine.hitTaboo()` 兼容手机里未重导的老预设（对旧词 `机器人` 仅匹配自曝句式 `BOT_SELF_EXPOSE`），同时强化命中禁词后的重写提示词。
+   - **同城夜聊两处读屏问题根治（`721a6f1` + `f80d3ee`）**：
+     - **问题 A（上午聊完、下午提示「没读到消息 · 命中 1 条，但全被当系统提示排掉了（例如『来自缘分小助手』）」）**：平台下午在底部塞满家族卡/推荐卡/`来自缘分小助手`，叠加输入法占半屏和自动滚到底把真消息顶出视口 → `NodeQuery.kt` 改为保留滚前真消息 + 新增 `hasOnlyExcludedMessages()` / `scrollUpOnce()`；`ReplyRunner.kt` 新增多窗口回退与底部全系统提示时自动上滑 1~2 页重读（`scrollToBottom = false`），并将 `root` 声明为非空类型防 smart cast 丢失；
+     - **问题 B（`傲娇的仙人球` 宽 VIP 气泡明明是对方发的却提示「最后一条不是对方发的」）**：同城夜聊头像节点为 `[0,0,0,0] hidden`，两行宽气泡 `[195..900]` 导致 `leftMargin(195) > rightMargin(180)` 被双边留白反判成我方 → `NodeQuery.kt` 新增高优先级结构判据 `rowStructuralSide()`（同城 `#fl_gold_text`/`#tv_gold_text` 金币角标 + `#ccv_content` 与隐藏头像的兄弟顺序），已在 `dumps/同城语音dump.txt` 与 `dumps/测试dump.txt` 8/8 全部验通。
 
-1. **`NodeQuery.avatarOnLeft()` 向上遍历深度不够，心遇上实际永远返回 `null`**
-   - 位置：`app/src/main/java/com/autoreply/app/platform/NodeQuery.kt:303`（`while (cur != null && depth < 4)`）。
-   - 证据：对照 `心遇dump.txt`（L47–55 / L75–84），消息 `TextView` 往上到整行容器 `[0, y1, 1080, y2]` 隔了 **5 层 parent**（`depth = 0,1,2,3,4`）。当前 `depth < 4` 在 `depth = 3` 停下，刚好差一层，导致第 3 档同行头像在心遇上永远不命中，全靠第 4 档双边留白兜底。
-   - 修法：放宽到 `depth < 7`（向下搜头像的 `d < 3` 也建议放到 `d < 4`），并在 `tools/verify_xinyu_dump.py` 里把 `avatarOnLeft` 纳入验证。
-
-2. **`good_replies` 召回按 `peer` 隔离，导致新会话永远召回为空、同会话易复读**
-   - 位置：`app/src/main/java/com/autoreply/app/core/memory/SessionStore.kt:598-610`。
-   - 现状：`WHERE pkg=? AND peer=? AND created_at>?`。
-   - 问题：`good_replies` 是模仿**“我自己怎么说话”**的语感池，按单人隔离会导致和新人聊天永远拿不到正样例，而和同一个人聊又把刚才对他说过的话塞回 prompt 引发复读。
-   - 修法：改为跨 `peer` 查（例如按 `pkg` 或全局最近 30 天，优先排除当前 `peer` 最近刚说过的句子，或按关键词相关性挑选 3 条）。
-
-3. **`CaptureService` 在主线程直接写 SQLite**
-   - 位置：`app/src/main/java/com/autoreply/app/capture/CaptureService.kt:976`（`SessionStore.rememberSent`）及 `markReplied` 调用处。
-   - 问题：`maybeAutoReplyOnChange()` 运行在无障碍服务主线程，直接同步写 SQLite 存在卡顿/ANR 风险（违反项目“SQLite 不落主线程”约定）。
-   - 修法：丢进轻量后台线程（或单线程 `ExecutorService`）异步落库。
-
-4. **`SessionStore` 清理遗漏 + 人工确认事实被规则覆盖**
-   - 位置：`app/src/main/java/com/autoreply/app/core/memory/SessionStore.kt:280-294`、`613-630`。
-   - 问题：
-     - `forget()` 和 `clear()` 漏删了新增的 `reply_stats` 和 `good_replies` 两张表；
-     - `observe()` 对 `facts` 仍是无条件 `CONFLICT_REPLACE`，用户在「会话记忆」页手动改成 `confidence = 1.0f` 的事实，下一轮若对话里还留着旧句子，会被规则覆盖回错误值；
-     - `ReplyRunner.kt:298-299` 仍是先 `digest()` 后 `observe()`（顺序可对调）。
+5. **小张人设精修 + 对方单发表情支持 + `TalkStyle` 增强 + 免导入同步内置人设（`8a8fa79`）**
+   - **升级 `小张（淄博）` 人设**：合并 `素材/小张人设补充.md` 至 `app/src/main/assets/personas/小张-淄博.json` 与根目录 `人设-小张-淄博.json`（保留预设名 `小张（淄博）`、正文注明常用名 `Ada`、职业统一为北京路副业规划师并补入上海硬件工程师经历、12 条 `knowledge` / 24 条 `few_shot` / 保留 3 段真实 `dialogues`）；4 份未入库参考文档归入 `.gitignore` 的 `素材/`。
+   - **对方单发表情/贴图识别与回复**：`NodeQuery.kt` 新增 `\uFFFC` 标准化与三平台（心遇/同城夜聊/爱聊）无文字表情气泡识别（`extractMediaPlaceholders`，经 5 份真机 dump 验证 0 误判）；`ReplyEngine.kt` 新增 `isEmojiOnly()`、在 `buildUser()` 末尾注入单发表情接话引导，并在 `oocOf()` 对单发表情场景放行基础表情回复。
+   - **`TalkStyle` 挪至 `user` 末尾**：保护 `system` 前缀缓存、增强切换体感，选「高冷」时自动压掉主动提问避免打架（已同步 `tools/verify_talk_style.py`）。
+   - **修复 JSON 导入 & 一键同步内置人设**：`PersonaActivity.kt` 去掉易误拦 `.json` 的 `EXTRA_MIME_TYPES`、显式加读权限 flag 与 `ACTION_GET_CONTENT` 回退并暴露真实异常；`PersonaPresets.kt` 新增 `syncBundled()`，话术管理页新增「同步最新内置人设（免导入）」按钮，覆盖安装无需卸载即可更新内置人设且保留 API Key 与记忆库。
 
 ---
 
-## 四、明确未做的待办（下一阶段 Backlog）
+## 三、新会话优先待办
 
-1. **P1-3：原生多轮 `messages` 数组 + 合并连续同向气泡 + 采样参数可配**
-   - `LlmClient.kt` 目前仍是单条 `user` 文本 + 写死 `temperature = 0.8`（无 `frequency_penalty`）。
-   - 改动涉及 `ReplyEngine.buildUser` 拆分为 `[system, ...history(user/assistant), tailUser]` 并新增 `LlmClient.chat(messages, temp, freqPenalty)`。需安排在可跑 CI 验证的批次一次做完。
-2. **P1-2 剩余：多轮真实对话切片 `dialogues`**
-   - 等用户提供 3~4 段本人真实聊天的 4~6 轮脱敏对话切片后，加入 `Persona` Schema 并渲染进 `system`。
-3. **P2-3：沉默破冰按钮（`reengage`）**
-   - 在输入法面板加「破冰」入口，给 `ReplyRunner.runOnce` / `ReplyFlow.decide` 增加 `reengage: Boolean = false`，允许在距我方上一条发送超阈值（如 >2h）时绕过“最后一句是我发的”拦截，结合 `SessionStore` 事实生成不带怨气的换话题破冰句。
-4. **P3-1 剩余：回复率统计 UI**
-   - `SessionStore.statsOf()` 已就绪，需在设置页或 `MemoryActivity` 展示各会话/各开场白的发出数、回复数与回复率，便于淘汰低效开场白。
-5. **会话记忆进阶（跨会话断层 + 滚动摘要）**
-   - `ConversationMemory.merge()` 在同 `peer` 发生视口断层时目前仍走 `cached.clear()`，可改为保留尾部 + `[中间省略]` 软拼接，并在 `CaptureService` 读屏时被动同步；
-   - 长期可按需引入“切会话/每 8 轮后台异步滚动摘要”存 `sessions.summary`，记下对方非结构化事实 + 我方承诺过的细节。
+### 待跟踪：`8a8fa79` 新包真机实测反馈
+- 重点观察：
+  1. 升级版 `小张（淄博）` 与新版 `小陈大夫`（覆盖安装老设备点「话术管理 → 同步最新内置人设（免导入）」即可升级；全新卸载重装亦会自动带出）；
+  2. 对方单发一个表情/大表情包时，能否顺利识别并自然回表情或继续聊下去（如某平台特殊贴图漏抓，用首页「抓取当前界面」抓一份 dump 即可按真实节点精准微调）；
+  3. 切换「温柔 / 俏皮 / 高冷 / 直接」语气后的真实体感差异；
+  4. 同城夜聊下午底部全是 `来自缘分小助手` 时自动上滑，以及两行以上宽 VIP 气泡方向判定是否 100% 稳定。
+
+---
+
+## 四、后续 Backlog（真机跑满 3~7 天后再按需做）
+
+1. **会话记忆进阶**：`ConversationMemory.merge()` 视口断层软拼接（保留尾部 + `[中间省略]`）+ 读屏被动同步；每 8 轮/切会话异步滚动摘要存 `sessions.summary`。
+2. **提问时间闸门**：深夜不主动问 / 每日主动提问上限（等真机跑几天看 `MemoryActivity` 里的 `reply_stats` 和体感定阈值）。
+3. **非心遇/同城平台 dump 验证**：如后续在爱聊 / 他趣 / 抖音使用，补对应平台聊天页 + 语音页 dump 校验方向与语音按钮。
+4. **把同城夜聊方向校验脚本固化进 `tools/precheck.sh`**：将针对 `dumps/同城语音dump.txt` 与 `dumps/测试dump.txt` 的 `rowStructuralSide` 校验抽成独立 `tools/verify_tongcheng_dump.py`（有 dump 文件时自动跑），避免后续改动回归。
 
 ---
 
@@ -91,22 +93,19 @@
 
 | 模块 | 文件 |
 |---|---|
-| 无障碍监听 / 自动触发 / 发语音 | `app/src/main/java/com/autoreply/app/capture/CaptureService.kt` |
-| 节点读取 / 方向四档判定 | `app/src/main/java/com/autoreply/app/platform/NodeQuery.kt` |
-| 主链路调度（读→记→判→填） | `app/src/main/java/com/autoreply/app/platform/ReplyRunner.kt` |
-| 5 层决策链 / 防回自己门禁 | `app/src/main/java/com/autoreply/app/core/guard/ReplyFlow.kt` |
-| 回声表 / 去重 / 发送检测 | `core/guard/EchoGuard.kt`、`ReplyDedup.kt`、`SentTracker.kt` |
-| 提示词拼装 / 套话重写 / 提问 | `app/src/main/java/com/autoreply/app/core/llm/ReplyEngine.kt` |
-| HTTP 客户端（OpenAI 兼容） | `app/src/main/java/com/autoreply/app/core/llm/LlmClient.kt` |
-| 内存窗口 / SQLite 记忆与统计 | `core/llm/ConversationMemory.kt`、`core/memory/SessionStore.kt`、`FactExtractor.kt` |
-| 话题库 / 人设模型与内置人设 | `core/llm/TopicBank.kt`、`core/persona/Persona.kt`、`assets/personas/小陈大夫.json` |
-| 平台选择器配置 | `app/src/main/assets/profiles.json` |
-| 预检脚本（14 步） | `tools/precheck.sh`、`tools/verify_xinyu_dump.py` |
+| 已吸收的参考文档 / 脱敏素材（均在 `.gitignore` 的 `素材/`） | `素材/小张人设补充.md`、`素材/日常细节.md`、`素材/日常新补.md`、`素材/判断像与不像.md`、`素材/小陈-真实聊天记录整理.txt`、`素材/女号2-真实聊天记录脱敏整理.txt`、`素材-女方话术备份.json` |
+| 内置人设与根目录导入副本 | `app/src/main/assets/personas/小陈大夫.json`、`人设-小陈大夫.json`、`app/src/main/assets/personas/小张-淄博.json`、`人设-小张-淄博.json` |
+| 提示词 / 追问 / 防破功 / 禁词 / 多轮 | `app/src/main/java/com/autoreply/app/core/llm/ReplyEngine.kt`、`LlmClient.kt` |
+| 人设模型 / 加载 / 预设增量发现 | `core/persona/Persona.kt`、`PersonaLoader.kt`、`PersonaPresets.kt` |
+| 读屏 / 上滑兜底 / 同城结构方向 | `platform/NodeQuery.kt`、`platform/ReplyRunner.kt`、`app/src/main/assets/profiles.json` |
+| 破冰 / 决策链 / 面板 | `core/guard/ReplyFlow.kt`、`ime/AutoReplyImeService.kt` |
+| 记忆库与回复率统计 UI | `core/memory/SessionStore.kt`、`ui/MemoryActivity.kt` |
+| 预检脚本（16 步） | `tools/precheck.sh`、`verify_xinyu_dump.py`、`verify_message_merge.py`、`verify_style_and_ask.py` |
 
 ---
 
 ## 六、给下一个 Antigravity 会话的启动提示
 
-1. 接手后先跑 `git log -n 5 --oneline` 确认用户或 DeepSeek 是否有新提交，并核对第三节 4 个隐患是否已被修掉。
-2. Windows 环境里 PowerShell 无内置 `bash`，若需跑预检可用 Git Bash 路径或直接 `python tools/verify_*.py` 逐项验证。
-3. 切记不要破坏 `system` 前缀缓存，所有改动前先看 `MEMORY.md` 的约束清单。
+1. 接手后先跑 `git log -n 5 --oneline` 和 `git status --short` 确认最新提交与工作区状态。
+2. 如用户带回真机实测截图/日志：优先看 AutoReply 首页诊断日志，定位具体平台（心遇 `com.netease.moyi` vs 同城夜聊 `com.huwei.fox`）后再精准修改。
+3. 如需继续推进 Backlog，按第四节优先级（会话记忆进阶 / 提问时间闸门 / 非心遇同城 dump 验证 / 同城校验脚本固化）与用户确认后落地。
