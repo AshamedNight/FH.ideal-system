@@ -1,7 +1,7 @@
 # Antigravity 交接文档 · AutoReply 项目
 
-> **最后更新**：2026-12-01 12:48  
-> **代码基线**：`main`（在 `8a8fa79` 基础上修复 `PersonaActivity` KDoc `*/` 编译错误、补强 `check_encoding.py` 块注释扫描，并修复爱聊误识别 `+0.18积分` 等积分奖励提示）  
+> **最后更新**：2026-12-01 13:00  
+> **代码基线**：`main`（在 `8a8fa79` 基础上修复 `PersonaActivity` KDoc `*/` 编译错误、补强 `check_encoding.py` 块注释扫描、修复爱聊 `+0.18积分` / `爱情树` 系统提示拦截，并新增异步防串会话写回校验与通知兜底隔离）  
 > **协作分工**：DeepSeek 负责日常编码落地与提交；Antigravity 负责架构诊断、Code Review、疑难排查、改造方案设计及人设/语料精修（用户需要时也可直接改码）。
 
 ---
@@ -68,9 +68,9 @@
    - **`TalkStyle` 挪至 `user` 末尾**：保护 `system` 前缀缓存、增强切换体感，选「高冷」时自动压掉主动提问避免打架（已同步 `tools/verify_talk_style.py`）。
    - **修复 JSON 导入 & 一键同步内置人设**：`PersonaActivity.kt` 去掉易误拦 `.json` 的 `EXTRA_MIME_TYPES`、显式加读权限 flag 与 `ACTION_GET_CONTENT` 回退并暴露真实异常；`PersonaPresets.kt` 新增 `syncBundled()`，话术管理页新增「同步最新内置人设（免导入）」按钮，覆盖安装无需卸载即可更新内置人设且保留 API Key 与记忆库。
 
-6. **爱聊积分奖励误识别热修**
-   - **真机问题**：爱聊（`com.mosheng`）新匹配页仅含「爱聊猫牵线成功」与气泡下方 `[硬币图标] +0.18积分` 时，前置 ImageSpan `\uFFFC` / 图标字符绕过原有锚定正则 `PLUS_POINTS`，导致模型误将 `+0.18积分` 当作对方发言并生成「这么认真攒积分呀」；
-   - **修复**：`NodeQuery.normalizeMessageText()` 在保留纯 `\uFFFC`→`[表情]` 的同时剥离带正文文本中的 `\uFFFC`/零宽字符；`PLUS_POINTS` 改为支持任意位置匹配积分/金币结算模式并新增 `BARE_REWARD`（不看长度拦截，且不误伤「信用卡积分」等真人聊法）；`SYSTEM_SENDERS` 补入 `爱聊猫`、`profiles.json`（`com.mosheng`）补齐积分/牵线排除词；`ReplyRunner` 通知兜底同样过一遍系统提示与 `exclude` 过滤；已同步 `tools/verify_drill_pools.py` 与 `tools/verify_xinyu_dump.py`。
+6. **爱聊两轮热修（积分奖励误识别 + 跨会话串填防护 + 爱情树系统卡）**
+   - **积分获得误识别（`7e32151`）**：爱聊（`com.mosheng`）新匹配页仅含「爱聊猫牵线成功」与气泡下方 `[硬币图标] +0.18积分` 时，前置 ImageSpan `\uFFFC` 绕过锚定正则 `PLUS_POINTS` → `NodeQuery.normalizeMessageText()` 剥离混排 `\uFFFC`/零宽字符、`PLUS_POINTS` 升级为任意位置匹配积分/金币结算模式并增 `BARE_REWARD`、`SYSTEM_SENDERS` 补入 `爱聊猫`、`profiles.json` 补齐排除词；
+   - **跨会话串填防护 & 爱情树系统卡**：爱聊亲密度达 `3.0℃` 后顶栏 `#textTitle` 变为双方头像导致读不到昵称，叠加后台调模型期间切会话或能读树平台误走通知兜底可能将其他会话草稿（如「玫瑰花」）填入当前会话 → `ReplyRunner.deliver()` 写回前增加「同包名 + 同昵称 + 末条可见消息一致」校验；通知兜底与 `notifyPeer` 回退仅限 `readFallback || profile.message.isEmpty()`（他趣/剪贴板模式）；`CaptureService.tryAutoReply()` 拦截异会话通知；`NodeQuery` 与 `profiles.json` 同步加入 `爱情树` / `邀请合种` / `小树苗` / `爱情树勋章`；已同步 `tools/verify_drill_pools.py` 与 `tools/verify_xinyu_dump.py`。
 
 ---
 

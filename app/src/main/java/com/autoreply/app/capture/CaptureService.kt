@@ -238,6 +238,15 @@ class CaptureService : AccessibilityService() {
             logAuto("收到「${hit.title ?: hit.packageName}」的消息，但当前不在聊天页，等你点进去")
             return
         }
+        // 能读树的平台：如果当前停在 B 的聊天页、来的却是 A 的通知，先留着 pendingHit，
+        // 等真正切进 A 的聊天页再触发，绝不把 A 的通知塞进 B 的上下文。
+        if (!profile.readFallback && profile.message.isNotEmpty()) {
+            val curPeer = NodeQuery.peerName(root, profile)
+            val hitPeer = hit.title.orEmpty().trim()
+            if (curPeer.isNotEmpty() && hitPeer.isNotEmpty() && curPeer != hitPeer) {
+                return
+            }
+        }
 
         pendingHit = null
         // 昵称随通知一起带下去：他趣没有 peerName 选择器，

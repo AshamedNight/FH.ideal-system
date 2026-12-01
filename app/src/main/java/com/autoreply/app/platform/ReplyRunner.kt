@@ -83,12 +83,6 @@ class ReplyRunner(
             return
         }
 
-        // 昵称：界面读得到就用界面的（它更准，跟着会话走），读不到才用通知标题。
-        // var：通知兜底算出来的名字要**回写**进来（见"读空"那一段），
-        // 否则记忆/去重/会话键全用空串，十个人的对话会挤进同一个桶。
-        var peer = NodeQuery.peerName(root, profile)
-            .ifEmpty { notifyPeer.orEmpty().trim() }
-
         // 读侧降级：全局剪贴板模式、平台标了 readFallback（他趣），或整条走剪贴板。
         // 抓不到页面时，用户复制的对方原话就是上下文。
         //
@@ -96,6 +90,14 @@ class ReplyRunner(
         // 但它的输入框能用输入法 commitText 写 —— 一个开关管两头，会把能自动填的
         // 平台一起退成手动粘贴。
         val readFallback = config.clipboardOnly || profile.readFallback || profile.clipboardPreferred
+
+        // 昵称：能读树的平台只信当前界面的 peerName（爱聊 3.0℃ 顶栏换成双方头像、读不到昵称时
+        // 宁可留空，也绝不借用另一会话来通知时的 notifyPeer，避免把 A 的上下文串给 B）；
+        // 树被摘（他趣）或读侧降级时，才回退到通知标题。
+        var peer = NodeQuery.peerName(root, profile).let { p ->
+            if (p.isNotEmpty() || (!readFallback && profile.message.isNotEmpty())) p
+            else notifyPeer.orEmpty().trim()
+        }
 
         var messages = NodeQuery.readMessages(root, profile)
         // 如果 targetRoot 读空，先检查同包名的其他窗口（平台浮层/挂件常把焦点窗口抢走）
@@ -143,7 +145,10 @@ class ReplyRunner(
         val fromTree = messages.size
         var fromNotify = 0
         var fromClip = 0
-        if (messages.isEmpty()) {
+        // 通知兜底仅用于「读不到树」的平台（他趣）或全局读侧降级模式。
+        // 能读树的平台（心遇 / 爱聊 / 同城夜聊）树读空说明页面还在加载或全是系统卡，
+        // 绝不能去拿通知栏里**别的会话**的缓存消息凑上下文（2026-12-01 爱聊跨会话串话）。
+        if (messages.isEmpty() && (readFallback || profile.message.isEmpty())) {
             // 通知兜底。他趣这类平台唯一还能看到"对方说了什么"的就是通知栏：
             // 攒的是同一会话最近几条（30 分钟内），有就整段给；
             // 只回最后一条的话，模型看到的是半句话。
@@ -321,6 +326,11 @@ class ReplyRunner(
             ((now - lastSent) / 1000L).toInt().coerceAtLeast(0)
         }
 
+        // 生成开始前的会话锚点：后台调模型需要 2~6 秒，如果期间用户切到了别的会话
+        //（或点了「下一个未读」），回到主线程 deliver 时必须拦截，绝不把 A 的草稿填进 B 的输入框。
+        val expectedLastText = messages.lastOrNull()?.text.orEmpty()
+        val expectedLastFromOther = messages.lastOrNull()?.fromOther ?: true
+
         Thread {
             // 整段包 try：这里抛任何异常都会让 onDone 永远不回调，
             // 而连点的推进就靠 onDone —— 一次网络抖动就能把整条连点卡死，
@@ -387,6 +397,8 @@ class ReplyRunner(
                         sessionKey = peer.ifEmpty {
                             messages.firstOrNull()?.text?.take(12).orEmpty()
                         },
+                        expectedLastText = expectedLastText,
+                        expectedLastFromOther = expectedLastFromOther,
                         onDone = onDone,
                         // 这一条本来在去重窗口里，是用户手动要求再来一次
                         replay = repeated,
@@ -416,6 +428,8 @@ class ReplyRunner(
         selfCount: Int,
         /** 会话标识，和 detectNewSent 里算的 key 保持一致（昵称读不到时用会话首条消息） */
         sessionKey: String,
+        expectedLastText: String,
+        expectedLastFromOther: Boolean,
         onDone: ((Result) -> Unit)?,
         /** 这条本来在去重窗口里，是用户手动要求重来。状态行前面标一下，别让人以为是新消息。 */
         replay: Boolean = false,
@@ -463,6 +477,34 @@ class ReplyRunner(
                 )
             }
             return
+        }
+
+        // 异步防串会话校验：后台调模型期间如果用户切走了 App / 换了聊天对象 / 聊了新消息，
+        // 立刻放弃写回输入框，绝不能把上一个会话的草稿填进当前会话。
+        if (!writeToClipboard && outcome is ReplyFlow.Outcome.Fill && profile.message.isNotEmpty()) {
+            val curRoot = service.targetRoot()
+            val curPkg = curRoot?.packageName?.toString().orEmpty()
+            if (curRoot == null || curPkg != profile.pkg) {
+                finish(trace, outcome.text, "已离开当前聊天页，取消填入草稿", false, false, onDone)
+                return
+            }
+            val curPeer = NodeQuery.peerName(curRoot, profile)
+            if (peer.isNotEmpty() && curPeer.isNotEmpty() && curPeer != peer) {
+                finish(trace, outcome.text, "已切换到「$curPeer」，取消填入「$peer」的旧草稿", false, false, onDone)
+                return
+            }
+            if (expectedLastText.isNotEmpty()) {
+                val curMsgs = NodeQuery.readMessages(curRoot, profile, scrollToBottom = false)
+                if (curMsgs.isNotEmpty()) {
+                    val curLast = curMsgs.last()
+                    val stillSame = curLast.text == expectedLastText &&
+                        curLast.fromOther == expectedLastFromOther
+                    if (!stillSame) {
+                        finish(trace, outcome.text, "聊天内容已变化或已切会话，取消填入旧草稿", false, false, onDone)
+                        return
+                    }
+                }
+            }
         }
 
         when (outcome) {
