@@ -85,20 +85,19 @@ for sid, label, hint in items:
 
 # ── 5. 注入点 ───────────────────────────────────────────────────
 eng = read(ENGINE_KT)
-print("\n【5】system 提示词里的注入点")
+print("\n【5】user 提示词末尾注入点（保护 system 前缀缓存 + 强注意力）")
 check("ReplyEngine 引用了 TalkStyle.hintOf", "TalkStyle.hintOf(" in eng)
 check("有「hint 为空就不加」的判断", "if (styleHint.isNotEmpty())" in eng)
 
+i_sys = eng.find("private fun buildSystem")
+i_usr = eng.find("private fun buildUser")
 i_style = eng.find("TalkStyle.hintOf(")
-i_rules = eng.find("persona.styleRules(maxChars)")
-if i_style < 0 or i_rules < 0:
-    fails.append("找不到风格注入点或 styleRules，检查 ReplyEngine.buildSystem")
+if i_style < 0 or i_sys < 0 or i_usr < 0:
+    fails.append("找不到风格注入点或 buildSystem / buildUser，检查 ReplyEngine.kt")
     print("  ✗ 定位失败")
 else:
-    check("在 buildSystem 里", eng.find("private fun buildSystem") < i_style)
-    # 顺序很关键：styleRules 里通常写着「每句不超过 X 字」，
-    # 让它排在风格之后发声，风格才压不过长度。
-    check("排在 styleRules 之前（长度等硬约束后置生效）", i_style < i_rules)
+    check("在 buildUser 里（不污染 system 前缀缓存）", i_style > i_usr)
+    check("选「高冷」时自动压掉主动提问，不和答完就停打架", 'config.talkStyle == "cool"' in eng)
 
 # ── 6. 面板是否真的用这张表 ─────────────────────────────────────
 ime = read(IME_KT)

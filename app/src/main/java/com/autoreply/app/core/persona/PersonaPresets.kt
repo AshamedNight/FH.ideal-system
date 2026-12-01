@@ -318,6 +318,74 @@ object PersonaPresets {
         return added
     }
 
+    /**
+     * 强制把 APK 里 `assets/personas` 目录下的最新版本人设同步进预设列表：
+     *   - 已有同名预设 → 覆盖更新为最新内置内容（清空旧覆盖层；若正在生效则立刻刷新）；
+     *   - 还没有 → 自动补入（不抢当前激活态）；
+     *   - 用户另起名字建的自定义预设完全不受影响。
+     *
+     * 专治「覆盖安装新包的老设备 / 文件管理器无法授权读取 JSON」：
+     * 不用卸载 App，不丢 API Key 和记忆库，点一下就能直接用上最新版内置人设。
+     */
+    fun syncBundled(context: Context): Pair<Int, Int> {
+        val files = runCatching { context.assets.list("personas") }.getOrNull().orEmpty().sorted()
+        var updated = 0
+        var added = 0
+        val seededSet = HashSet<String>()
+        load(context).optJSONArray("seeded_files")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "")
+                if (s.isNotEmpty()) seededSet.add(s)
+            }
+        }
+
+        for (f in files) {
+            if (!f.endsWith(".json")) continue
+            val text = runCatching {
+                context.assets.open("personas/$f").bufferedReader().use { it.readText() }
+            }.getOrNull() ?: continue
+            val persona = parsePersonaText(text) ?: continue
+            if (persona.optString("identity", "").trim().isEmpty()) continue
+            val name = persona.optString("name", "").trim().ifEmpty { f.removeSuffix(".json") }
+            val jsonPretty = persona.toString(2)
+
+            val root = load(context)
+            val arr = root.optJSONArray("presets") ?: continue
+            val active = activeId(context)
+            var matched: JSONObject? = null
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optString("name", "") == name) {
+                    matched = item
+                    break
+                }
+            }
+            if (matched != null) {
+                matched.put("body", bodyOf(jsonPretty, JSONObject()))
+                if (persist(context, root)) {
+                    if (matched.optString("id", "") == active) {
+                        PersonaStore.writeRaw(context, JSONObject())
+                        AppConfig(context).personaJson = jsonPretty
+                    }
+                    updated++
+                }
+            } else {
+                if (insert(context, name, jsonPretty, JSONObject(), activate = false) != null) {
+                    added++
+                }
+            }
+            seededSet.add(f)
+        }
+
+        val fresh = load(context)
+        fresh.put("seeded", true)
+        val seededArr = JSONArray()
+        seededSet.sorted().forEach { seededArr.put(it) }
+        fresh.put("seeded_files", seededArr)
+        persist(context, fresh)
+        return updated to added
+    }
+
     fun rename(context: Context, id: String, name: String): Boolean {
         val o = load(context)
         val arr = o.optJSONArray("presets") ?: return false

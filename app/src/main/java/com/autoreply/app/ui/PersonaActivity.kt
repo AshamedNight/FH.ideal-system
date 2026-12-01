@@ -108,10 +108,12 @@ class PersonaActivity : Activity() {
         // 导入：一份 JSON 直接变成一份可用的预设，不用再回设置页粘。
         // 走 SAF，不申请存储权限 —— 和「导出聊天记录」同一套做法。
         content.addView(ghostButton("＋ 从文件导入 JSON") { pickPersonaFile() })
+        content.addView(ghostButton("同步最新内置人设（免导入）") { confirmSyncBundled() })
         content.addView(
             note(
                 "文件里带「我是谁」（identity）= 整套人设 → 新建一份预设并切过去。\n" +
-                    "只带样例 / 情况 / 准则 = 话术包 → 会问你是替换还是追加到**当前**预设，身份不动。"
+                    "只带样例 / 情况 / 准则 = 话术包 → 会问你是替换还是追加到**当前**预设，身份不动。\n" +
+                    "覆盖安装新包或设备无法选文件时，直接点「同步最新内置人设」即可，不丢 API Key 和记忆库。"
             )
         )
 
@@ -469,19 +471,57 @@ class PersonaActivity : Activity() {
     /**
      * 选一份人设 JSON。
      *
-     * 用 ACTION_OPEN_DOCUMENT（SAF）：用户自己选文件，不给存储权限 ——
-     * 和「导出聊天记录」是同一套做法。mime 只做优先提示不做硬过滤，
-     * 手机上的文件管理器对 .json 的标注很随意，硬过滤常常让人选不到自己的文件。
+     * 用 ACTION_OPEN_DOCUMENT（SAF）：用户自己选文件，不申请存储权限。
+     * 不再传 EXTRA_MIME_TYPES：部分国产 ROM 会把 .json 识别成 application/octet-stream，
+     * 传了 EXTRA_MIME_TYPES 会反过来覆盖 type = "*/*" 导致无法选择或读不到流；
+     * 同时显式加 FLAG_GRANT_READ_URI_PERMISSION，失败时回退 ACTION_GET_CONTENT。
      */
     private fun pickPersonaFile() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain", "text/*"))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         if (runCatching { startActivityForResult(intent, reqImport) }.isFailure) {
-            Toast.makeText(this, "这台设备没有文件选择器", Toast.LENGTH_SHORT).show()
+            val fallback = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (runCatching { startActivityForResult(fallback, reqImport) }.isFailure) {
+                Toast.makeText(
+                    this,
+                    "这台设备没有文件选择器，可直接点「同步最新内置人设」",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
         }
+    }
+
+    /** 把 APK 内置的最新版本人设一键覆盖同步到同名预设（免卸载、免文件权限）。 */
+    private fun confirmSyncBundled() {
+        AlertDialog.Builder(this)
+            .setTitle("同步最新内置人设")
+            .setMessage(
+                "会把 APK 里内置的最新人设（如「小陈大夫」「小张（淄博）」）更新到同名预设，缺失的会自动补齐。\n\n" +
+                    "不会清空你的 API Key、设置和记忆库，其他自定义名字的预设也不受影响。"
+            )
+            .setPositiveButton("同步") { _, _ ->
+                persist(exitAfter = false)
+                val (updated, added) = PersonaPresets.syncBundled(this)
+                if (updated + added == 0) {
+                    Toast.makeText(this, "没有找到可同步的内置人设", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "已同步内置人设：更新 $updated 份，新增 $added 份",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    recreate()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -489,11 +529,19 @@ class PersonaActivity : Activity() {
         if (requestCode != reqImport || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
 
-        val text = runCatching {
+        val readRes = runCatching {
             contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
-        }.getOrNull()
+        }
+        val text = readRes.getOrNull()
         if (text.isNullOrBlank()) {
-            Toast.makeText(this, "读不到文件内容（可能没给访问权限）", Toast.LENGTH_LONG).show()
+            val err = readRes.exceptionOrNull()?.let {
+                "${it.javaClass.simpleName}: ${it.message.orEmpty()}"
+            }?.take(60) ?: "文件为空或系统未授读取权限"
+            Toast.makeText(
+                this,
+                "读不到文件内容（$err）；也可直接点「同步最新内置人设」",
+                Toast.LENGTH_LONG,
+            ).show()
             return
         }
         // 人设是纯文本，超过 200KB 基本是选错文件；先拦，别把主线程读死

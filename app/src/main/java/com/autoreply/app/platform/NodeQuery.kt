@@ -220,7 +220,7 @@ object NodeQuery {
         for (sel in profile.message) {
             val nodes = collect(scope) { sel.matches(it) }
             for (n in nodes) {
-                val t = textOf(n)
+                val t = normalizeMessageText(textOf(n))
                 if (!isRealMessage(t)) continue
                 // 平台的安全提示混在同一个列表里，不排除会被当成"对方说的话"
                 if (profile.exclude.any { t.contains(it) }) continue
@@ -271,9 +271,215 @@ object NodeQuery {
             if (raw.isNotEmpty()) break
         }
 
+        // 补抓「无文字的大表情 / 表情包 / 贴图」行：
+        // 平台大表情在无障碍树里只有 ImageView、没有 TextView 文字。
+        // 不补抓的话，对方单发一个表情包会被跳过，导致系统误以为「最后一条还是我发的」而卡死。
+        extractMediaPlaceholders(root, scope, rootRect, areaTop, areaBottom, profile, raw)
+
         // DFS 顺序不保证等于视觉顺序，按 top 排一次
         raw.sortBy { it.rect.top }
         return raw
+    }
+
+    /**
+     * 规范化消息文本：部分平台把内嵌小表情渲染成 Android ImageSpan，
+     * 无障碍读出来只剩不可见占位符 `\uFFFC`（￼）。全都是占位符时转成 `[表情]`，
+     * 让下游去重、记忆和模型都能正确识别为对方发了表情。
+     */
+    private fun normalizeMessageText(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        if (t.contains('\uFFFC') && t.replace("\uFFFC", "").isBlank()) {
+            return "[表情]"
+        }
+        return t
+    }
+
+    /**
+     * 补抓聊天列表里「只有图片/大表情、没有正文文字」的消息行。
+     *
+     * 严格防误判四道门槛（宁可漏抓一个贴图，也绝不能把礼物卡/系统条/资料卡当成对方说话）：
+     *   1. 行必须完整落在聊天内容区（areaTop..areaBottom）内，且不在 WebView / 横滑条 / 悬浮广告里；
+     *   2. 行不能与已读出的文字消息在垂直方向重叠（有文字的行本来就不是纯表情）；
+     *   3. 行内剥离时间戳和平台积分/金币/已读小标签后，**不能残留任何文字**（礼物卡、资料卡、
+     *      语音转文字、系统横幅全都有文字，会被这一条全部挡掉）；
+     *   4. 行内必须同时具备「明确的左右归属线索（贴边头像 / #fl_gold_text / 左右容器）」和
+     *      「尺寸合理的贴图气泡区域（70..520px）」。
+     */
+    private fun extractMediaPlaceholders(
+        root: AccessibilityNodeInfo,
+        scope: AccessibilityNodeInfo,
+        rootRect: Rect,
+        areaTop: Int,
+        areaBottom: Int,
+        profile: PlatformProfile,
+        out: MutableList<ChatMessage>,
+    ) {
+        if (rootRect.width() <= 0) return
+        val pkg = profile.pkg
+        if (pkg != "com.netease.moyi" && pkg != "com.huwei.fox" && pkg != "com.mosheng") return
+
+        val minRowWidth = (rootRect.width() * 0.9f).toInt()
+        val candidateRows: List<AccessibilityNodeInfo> = when (pkg) {
+            // 同城夜聊 / 爱聊：消息列表就是直接父容器，逐行看直接子节点最干净
+            "com.huwei.fox", "com.mosheng" -> {
+                if (scope === root) emptyList()
+                else (0 until scope.childCount).mapNotNull { scope.getChild(it) }
+            }
+            // 心遇：新版消息列表无 id，扫描聊天区内的全宽叶子行容器
+            else -> collect(scope, maxDepth = 16) { n ->
+                if (insideNoiseContainer(n) || insideRefreshHeader(n)) return@collect false
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                if (r.width() < minRowWidth || r.height() !in 110..700) return@collect false
+                if (areaTop > 0 && r.top < areaTop) return@collect false
+                if (areaBottom != Int.MAX_VALUE && r.bottom > areaBottom) return@collect false
+                // 只取最内层的全宽行容器（避免把整个列表容器当成一行）
+                var hasFullWidthChild = false
+                for (i in 0 until n.childCount) {
+                    val ch = n.getChild(i) ?: continue
+                    val cr = Rect()
+                    ch.getBoundsInScreen(cr)
+                    if (cr.width() >= minRowWidth && cr.height() >= 100) {
+                        hasFullWidthChild = true
+                        break
+                    }
+                }
+                !hasFullWidthChild
+            }
+        }
+
+        val screenW = rootRect.width()
+        for (row in candidateRows) {
+            if (insideNoiseContainer(row) || insideRefreshHeader(row)) continue
+            val rowRect = Rect()
+            row.getBoundsInScreen(rowRect)
+            if (rowRect.width() < minRowWidth || rowRect.height() !in 90..720) continue
+            if (areaTop > 0 && rowRect.top < areaTop) continue
+            if (areaBottom != Int.MAX_VALUE && rowRect.bottom > areaBottom) continue
+
+            // 已读出文字消息的行直接跳过
+            val overlapsText = out.any { msg ->
+                minOf(msg.rect.bottom, rowRect.bottom) - maxOf(msg.rect.top, rowRect.top) > 20
+            }
+            if (overlapsText) continue
+
+            // 遍历整行，收集「正文类文字」「头像」「媒体气泡」「同城金币角标」
+            var hasBlockingText = false
+            var hasGoldBadge = false
+            var avatarLeftSide: Boolean? = null
+            var mediaNode: AccessibilityNodeInfo? = null
+            var mediaRect: Rect? = null
+
+            val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+            stack.addLast(row to 0)
+            while (stack.isNotEmpty() && !hasBlockingText) {
+                val (n, depth) = stack.removeLast()
+                val cls = n.className?.toString().orEmpty()
+                val id = n.viewIdResourceName?.substringAfterLast('/').orEmpty()
+                if (id == "fl_gold_text" || id == "tv_gold_text") {
+                    hasGoldBadge = true
+                }
+                val txt = n.text?.toString()?.trim().orEmpty()
+                if (txt.isNotEmpty() && !isIgnorableRowLabel(txt, id)) {
+                    hasBlockingText = true
+                    break
+                }
+                val nr = Rect()
+                n.getBoundsInScreen(nr)
+                val nw = nr.width()
+                val nh = nr.height()
+                if (nw > 0 && nh > 0 && nr.top >= rowRect.top - 10 && nr.bottom <= rowRect.bottom + 10) {
+                    val isAvatarId = id == "left_avatar" || id == "right_avatar" || id == "user_avatar_iv"
+                    val isHuggingSquare = nw in 60..190 && nh in 60..190 &&
+                        nw.toFloat() / nh in 0.7f..1.4f &&
+                        (nr.left - rowRect.left <= 200 || rowRect.right - nr.right <= 200)
+                    if (isAvatarId || isHuggingSquare) {
+                        if (avatarLeftSide == null) {
+                            avatarLeftSide = when {
+                                id == "left_avatar" -> true
+                                id == "right_avatar" -> false
+                                else -> nr.centerX() < rootRect.centerX()
+                            }
+                        }
+                    } else {
+                        val isImageLike = cls.endsWith("ImageView") ||
+                            cls.contains("Drawee", ignoreCase = true) ||
+                            cls.contains("Lottie", ignoreCase = true) ||
+                            cls.contains("Gif", ignoreCase = true) ||
+                            cls.contains("Svga", ignoreCase = true) ||
+                            id == "ccv_content" ||
+                            id == "cl_container" ||
+                            (pkg == "com.netease.moyi" && n.isClickable && cls.endsWith("ViewGroup"))
+                        if (isImageLike &&
+                            nw in 70..560 && nh in 70..560 &&
+                            nr.left >= 150 && nr.right <= screenW - 150
+                        ) {
+                            // 避开贴在屏幕边缘的小挂件/角标，优先选面积更大的图片/表情气泡
+                            if (mediaRect == null || nw * nh > mediaRect.width() * mediaRect.height()) {
+                                mediaNode = n
+                                mediaRect = nr
+                            }
+                        }
+                    }
+                }
+                if (depth < 8) {
+                    for (i in 0 until n.childCount) {
+                        n.getChild(i)?.let { stack.addLast(it to depth + 1) }
+                    }
+                }
+            }
+
+            if (hasBlockingText) continue
+            val bubble = mediaNode ?: continue
+            val bubbleRect = mediaRect ?: continue
+
+            val fromOther = when (pkg) {
+                "com.huwei.fox" -> when {
+                    hasGoldBadge -> true
+                    else -> rowStructuralSide(bubble)
+                        ?: avatarLeftSide
+                        ?: doubleMarginIsOther(bubbleRect, rootRect, profile)
+                }
+                // 心遇 / 爱聊：必须有明确贴边头像（否则不冒充消息行）
+                else -> avatarLeftSide ?: continue
+            }
+
+            out.add(ChatMessage("[表情]", fromOther, bubbleRect))
+        }
+    }
+
+    /**
+     * 一行消息里可以忽略的辅助标签（时间戳 / 积分角标 / 金币角标 / 已读未读）。
+     * 除此之外只要出现任何文字（礼物卡、语音转文字、系统提示、资料卡），就不算纯表情行。
+     */
+    private fun isIgnorableRowLabel(text: String, id: String): Boolean {
+        if (text.contains('\uFFFC') && text.replace("\uFFFC", "").isBlank()) return true
+        if (id == "tv_time" || id == "tv_gold_text" || id == "right_iv_text_readState_iv") return true
+        if (TIME_ONLY.matches(text) || DATE_ONLY.matches(text)) return true
+        if (PLUS_POINTS.matches(text)) return true
+        if (text == "未读" || text == "已读") return true
+        if (text.contains("金币") && text.length <= 14) return true
+        if (SHORT_NOTICE_HINTS.any { text.contains(it) } && text.length < 14) return true
+        return false
+    }
+
+    /** 只排除真正的下拉刷新头 / 加载更多条，不误伤外层包住整张消息列表的 `#refreshLayout`。 */
+    private fun insideRefreshHeader(node: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (cur != null && depth < 6) {
+            val id = cur.viewIdResourceName?.substringAfterLast('/').orEmpty()
+            if (id.startsWith("srl_") ||
+                id.contains("fetch_more", ignoreCase = true) ||
+                id.contains("load_more", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.parent
+            depth++
+        }
+        return false
     }
 
     /**

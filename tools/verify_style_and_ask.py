@@ -27,8 +27,21 @@ PUNCT = re.compile(r"[\s!-/:-@\[-`{-~，。！？、～~…]")
 NEGATION_FRAME = re.compile(r"不是[^。！？\n]{1,14}[，,]\s*而是")
 LIST_MARKER = re.compile(r"(?m)^\s*[1-3][.、]")
 EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+EMOJI_STRIP = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0E\uFE0F\u200D\\s]+")
+BRACKET_EMOJI_ONLY = re.compile(r"^(\[[^\[\]]{1,8}\]\s*)+$")
 BIG_LAUGH = re.compile(r"哈{4,}")
 BOT_SELF_EXPOSE = re.compile(r"(我是|是个|当成|像个|AI|人工智能|自动回复)\s*机器人")
+
+
+def is_emoji_only(text: str) -> bool:
+    t = (text or "").strip()
+    if not t or t in ("[语音]", "[视频]", "[红包]", "[通话]"):
+        return False
+    if t == "[表情]" or BRACKET_EMOJI_ONLY.match(t):
+        return True
+    if not EMOJI.search(t):
+        return False
+    return EMOJI_STRIP.sub("", t) == ""
 
 TAGS = ["总之", "一句话说", "说到底", "综上所述", "总结一下",
         "希望对你有帮助", "如果你想的话", "我还可以帮你", "需要的话我",
@@ -55,7 +68,7 @@ def ooc_of(text: str, last_other: str, burst: bool = False, emoji: int = 0) -> s
         return "分点罗列"
     if "~" in text or "～" in text:
         return "用了波浪号"
-    if emoji <= 10 and EMOJI.search(text):
+    if emoji <= 10 and not is_emoji_only(last_other) and EMOJI.search(text):
         return "用了表情符号"
     if "!!" in text or "！！" in text:
         return "连用感叹号"
@@ -117,6 +130,21 @@ def main():
         got = ooc_of(text, "", emoji=emoji_val)
         hit = got is not None
         cases.append((f"oocOf(emoji)：{desc}", hit == want_hit, f"实际 {got!r}"))
+
+    # ---- 对方单发表情判定 & emoji=0 人设遇到对方发表情时放行基础表情 ----
+    for desc, text, want in [
+        ("占位符[表情]", "[表情]", True),
+        ("平台方括号[微笑]", "[微笑]", True),
+        ("纯Unicode表情😂", "😂", True),
+        ("带变体符❤️", "❤️", True),
+        ("文字+表情不算纯表情", "哈哈😂", False),
+        ("[语音]不算表情", "[语音]", False),
+    ]:
+        got = is_emoji_only(text)
+        cases.append((f"isEmojiOnly：{desc}", got == want, f"实际 {got}"))
+
+    got_reply_emoji = ooc_of("😂", "[表情]", emoji=0)
+    cases.append(("oocOf：对方单发表情时 emoji=0 也放行回表情", got_reply_emoji is None, f"实际 {got_reply_emoji!r}"))
 
     # ---- 「机器人」防误杀：聊机器人公司/扫地机器人不拦，自曝仍拦 ----
     for desc, text, want_hit in [

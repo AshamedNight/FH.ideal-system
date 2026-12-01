@@ -236,6 +236,10 @@ class ReplyEngine(
                 lastAskNote = "不问：演练模式用样例回复，样例里没有提问"
                 false
             }
+            config.talkStyle == "cool" -> {
+                lastAskNote = "不问：当前是「高冷」风格"
+                false
+            }
             config.askChance < 100 && askGapMs > 0 && sinceAsk < askGapMs -> {
                 lastAskNote = "不问：距上次提问才 ${sinceAsk / 60_000} 分钟（间隔 ${config.askGapMinutes} 分钟）"
                 false
@@ -484,9 +488,12 @@ class ReplyEngine(
         if (LIST_MARKER.containsMatchIn(text)) return "分点罗列（真人发微信不列 1. 2. 3.）"
 
         // ② 违背人设标点：波浪号、连感叹号、刷「哈」始终拦截；
-        // 表情符号仅在 tone.emoji <= 10 时拦截，允许开放基础表情的人设正常带一两个表情。
+        // 表情符号仅在 tone.emoji <= 10 且对方没单发表情时拦截 ——
+        // 对方刚发了一个表情时，允许顺手回基础表情，不误杀。
         if (text.contains('~') || text.contains('～')) return "用了波浪号"
-        if (persona.tone.emoji <= 10 && EMOJI.containsMatchIn(text)) return "用了表情符号"
+        if (persona.tone.emoji <= 10 && !isEmojiOnly(lastOtherText) && EMOJI.containsMatchIn(text)) {
+            return "用了表情符号"
+        }
         if (text.contains("!!") || text.contains("！！")) return "连用感叹号"
         if (BIG_LAUGH.containsMatchIn(text)) return "刷「哈哈哈哈」"
 
@@ -644,24 +651,11 @@ class ReplyEngine(
     private fun buildSystem(persona: Persona, maxChars: Int): String = buildString {
         appendLine(persona.identity.trim())
 
-        // 注：「现在几点」放在 buildUser 里，不放这里。
+        // 注：「现在几点」和「说话风格（TalkStyle）」都放在 buildUser 里，不放这里。
         //
-        // system 提示词是**按前缀命中缓存**的，里面只要有一个字随时间变
-        //（哪怕只是"10点"→"11点"），整段都要按未命中重算，费用翻倍。
-        // 挪到 user 消息里：user 本来就每条都不同，缓存损失为零，
-        // 而 system 完全稳定 —— 一天下来能省掉几十次全量重算。
-        // 说话风格。「自然」的 hint 是空串 —— 不加指令就是原来的行为，
-        // 所以老用户升级上来提示词一个字都没变（前缀缓存也不用重建）。
-        //
-        // 位置在 persona 的 styleRules **之前**：后面那段里通常写着
-        // 「每句不超过 X 字」这类硬约束，让它排在风格之后发声，风格就压不过长度。
-        val styleHint = TalkStyle.hintOf(config.talkStyle)
-        if (styleHint.isNotEmpty()) {
-            appendLine()
-            appendLine("# 这一次的语气（只影响怎么说，不影响说什么）")
-            appendLine(styleHint)
-        }
-
+        // system 提示词是**按前缀命中缓存**的，里面只要有一个字随时间或临时切换变掉，
+        // 整段 3000 字人设都要按未命中重算。挪到 user 末尾既保护缓存，又让模型对
+        // 语气调整的注意力远强于埋在 system 顶部。
         appendLine()
         appendLine(persona.styleRules(maxChars))
 
@@ -803,6 +797,19 @@ class ReplyEngine(
         val t = text.trim()
         if (t.isEmpty() || t.length > 12) return false
         return GREETING_WORDS.any { t.contains(it) }
+    }
+
+    /**
+     * 这句话是不是「对方单发了一个表情」（无正文文字）。
+     * 覆盖三类形态：① 读屏合成的 `[表情]`；② 平台方括号表情 `[微笑]`；③ 纯 Unicode 表情 `😂`。
+     */
+    private fun isEmojiOnly(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        if (t == "[语音]" || t == "[视频]" || t == "[红包]" || t == "[通话]") return false
+        if (t == "[表情]" || BRACKET_EMOJI_ONLY.matches(t)) return true
+        if (!EMOJI.containsMatchIn(t)) return false
+        return t.replace(EMOJI_STRIP, "").isEmpty()
     }
 
     /**
@@ -1011,6 +1018,24 @@ class ReplyEngine(
             appendLine()
         }
 
+        // 对方刚单发了一个表情（没有文字）：放 user 末尾引导模型自然接住，不破坏 system 缓存。
+        if (!reengage && lastOther != null && isEmojiOnly(lastOther.text)) {
+            appendLine("# 对方刚单发了一个表情")
+            appendLine("对方刚只发了一个表情（没有文字）。自然接住并把话聊下去：")
+            appendLine("- 可以顺着语境回一个合适的基础表情（如 😂 😊 👋），或「基础表情 + 一句很短的接话」（如「怎么啦」「这么开心呀」）")
+            appendLine("- 别生硬地问「你发这个表情是什么意思」，也别装作没看到")
+            appendLine()
+        }
+
+        // 说话风格（TalkStyle）：放 user 末尾（紧贴最终指令之前），既保护 system 前缀缓存，
+        // 又避免被 3000 字人设样例淹没，切「温柔 / 俏皮 / 高冷 / 直接」体感立刻明显。
+        val styleHint = TalkStyle.hintOf(config.talkStyle)
+        if (styleHint.isNotEmpty()) {
+            appendLine("# 这一条的语气调整（只调语气，不改人设事实、字数上限和底线）")
+            appendLine(styleHint)
+            appendLine()
+        }
+
         // 结尾这句决定模型"回谁"。
         //
         // 最后一条如果是**我方**的（刚发完招呼、或用户手动点生成），
@@ -1105,6 +1130,8 @@ class ReplyEngine(
 
         private val LIST_MARKER = Regex("""(?m)^\s*[1-3][.、]""")
         private val EMOJI = Regex("[\uD83C-\uDBFF\uDC00-\uDFFF\u2600-\u27BF]")
+        private val EMOJI_STRIP = Regex("[\uD83C-\uDBFF\uDC00-\uDFFF\u2600-\u27BF\uFE0E\uFE0F\u200D\\s]+")
+        private val BRACKET_EMOJI_ONLY = Regex("""^(\[[^\[\]]{1,8}\]\s*)+$""")
         private val BIG_LAUGH = Regex("哈{4,}")
         private val BOT_SELF_EXPOSE = Regex("""(我是|是个|当成|像个|AI|人工智能|自动回复)\s*机器人""")
 
