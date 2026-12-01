@@ -16,7 +16,8 @@
   4. **Kotlin 编译期高频踩坑（无本地编译必须人眼核对）**：
      - SQLite `selectionArgs` 中时间戳/数字必须显式 `.toString()`，写库走后台线程；
      - **带尾随 lambda 的函数（如 `runOnce(..., onDone = ...)`）新增默认参数必须放在 lambda 参数之前**，否则所有 `{ r -> ... }` 调用方都会类型不匹配；
-     - **会被重新赋值的非空局部变量（如 `var root`）必须用 `?: run { ...; return }` 直接声明为非空类型**，不能先接可空再 `if (root == null) return`（重赋后 Kotlin 会丢 smart cast）。
+     - **会被重新赋值的非空局部变量（如 `var root`）必须用 `?: run { ...; return }` 直接声明为非空类型**，不能先接可空再 `if (root == null) return`（重赋后 Kotlin 会丢 smart cast）；
+     - **块注释 / KDoc 内严禁出现 `/*` 或 `*/`（包括写成 `"*/*"`）**：Kotlin 注释内引号不生效，`*/` 会直接提前截断块注释报 `Expecting member declaration`（已补强 `tools/check_encoding.py` 块注释扫描）。
   5. **保护上游 Prefix Cache**：`system` prompt 必须保持字面稳定（`few_shot` 与 `dialogues` 固定顺序、绝不打乱），任何按轮次/概率/时间变化的内容一律放 `user`。
   6. **隐私边界**：默认不落盘聊天原文（`ChatLogStore` 默认关），`/素材/` 在 `.gitignore` 内绝不入库，记忆库只存抽取后的事实、跟进项、统计与正样例。
 - **项目记忆库**：`.workbuddy/memory/MEMORY.md` 及每日 `.workbuddy/memory/YYYY-MM-DD.md` 记录了全部踩坑与决策背景，排查前优先查阅最新日期日志。

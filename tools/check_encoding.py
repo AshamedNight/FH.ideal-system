@@ -37,7 +37,7 @@ SUFFIXES = (".kt", ".xml", ".json")
 
 
 def scan_comments(raw):
-    """按 Kotlin 规则扫块注释：`/*` 可嵌套；字符串里的不算。"""
+    """按 Kotlin 规则扫块注释：`/*` 可嵌套；注释内的引号和 // 不生效，代码字符串里的 /* */ 不算。"""
     problems = []
     depth = 0
     in_str = in_raw = in_line = False
@@ -49,6 +49,21 @@ def scan_comments(raw):
         if ch == "\n":
             line += 1
             in_line = False
+            i += 1
+            continue
+        if depth > 0:
+            # 块注释内部没有字符串字面量也没有行注释：
+            # 哪怕写成 "*/*"，其中的 */ 也会立刻把块注释提前截断（2026-12-01 PersonaActivity:476）。
+            if ch == "/" and nxt == "*":
+                depth += 1
+                snippet = raw[max(0, i - 24):i + 24].replace("\n", " ").strip()
+                problems.append(f"{line} 注释里又出现 /*（嵌套）→ …{snippet}…")
+                i += 2
+                continue
+            if ch == "*" and nxt == "/":
+                depth -= 1
+                i += 2
+                continue
             i += 1
             continue
         if in_line:
@@ -73,6 +88,16 @@ def scan_comments(raw):
             in_raw = True
             i += 3
             continue
+        if ch == "'":
+            # 跳过字符字面量（如 '"' 或 '\''），避免误把单引号里的 " 当成字符串起点
+            if i + 2 < len(raw) and raw[i + 1] == "\\" and i + 3 < len(raw) and raw[i + 3] == "'":
+                i += 4
+                continue
+            if i + 2 < len(raw) and raw[i + 2] == "'":
+                i += 3
+                continue
+            i += 1
+            continue
         if ch == '"':
             in_str = True
             i += 1
@@ -83,16 +108,10 @@ def scan_comments(raw):
             continue
         if ch == "/" and nxt == "*":
             depth += 1
-            if depth > 1:
-                snippet = raw[max(0, i - 24):i + 24].replace("\n", " ").strip()
-                problems.append(f"{line} 注释里又出现 /*（嵌套）→ …{snippet}…")
             i += 2
             continue
         if ch == "*" and nxt == "/":
-            if depth == 0:
-                problems.append(f"{line} 多余的 */（前面没有 /*）")
-            else:
-                depth -= 1
+            problems.append(f"{line} 多余的 */（前面没有 /*，多半是注释内提前出现 */）")
             i += 2
             continue
         i += 1

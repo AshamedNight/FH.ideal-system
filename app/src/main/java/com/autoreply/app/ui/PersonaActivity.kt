@@ -473,7 +473,7 @@ class PersonaActivity : Activity() {
      *
      * 用 ACTION_OPEN_DOCUMENT（SAF）：用户自己选文件，不申请存储权限。
      * 不再传 EXTRA_MIME_TYPES：部分国产 ROM 会把 .json 识别成 application/octet-stream，
-     * 传了 EXTRA_MIME_TYPES 会反过来覆盖 type = "*/*" 导致无法选择或读不到流；
+     * 传了 EXTRA_MIME_TYPES 会反过来覆盖通配 MIME 类型导致无法选择或读不到流；
      * 同时显式加 FLAG_GRANT_READ_URI_PERMISSION，失败时回退 ACTION_GET_CONTENT。
      */
     private fun pickPersonaFile() {
