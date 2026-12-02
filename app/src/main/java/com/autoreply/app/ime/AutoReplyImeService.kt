@@ -932,11 +932,36 @@ class AutoReplyImeService : InputMethodService() {
         setStatus("已切到 $label —— 打完按地球图标切回来")
     }
 
-    /** 只在用户点「说一句」时创建；用系统语音识别，不发音频给任何第三方。 */
+    /** 只在用户点「说话」时创建；用系统语音识别，不发音频给任何第三方。 */
     private var recognizer: android.speech.SpeechRecognizer? = null
+
+    /**
+     * 「语音没响应」的看门狗。
+     *
+     * 真机症状（2026-12-02，小米）：状态停在「正在启动语音…」不动，
+     * 既没有 onReadyForSpeech 也没有 onError —— 有些 ROM 上
+     * `startListening` 会**静默失败**，回调一个都不来，界面就永远卡在那句话上。
+     *
+     * 用户能做的只有"再点一次"或"换键盘"，所以超时后要主动把状态改成能操作的话，
+     * 而不是让它一直转。
+     */
+    private var voiceWatchdog: Runnable? = null
+
+    private fun clearVoiceWatchdog() {
+        voiceWatchdog?.let { mainHandler.removeCallbacks(it) }
+        voiceWatchdog = null
+    }
+
+    /** 释放识别器。**每次调用都换新实例** —— 失败过的实例在部分 ROM 上会假死。 */
+    private fun destroyRecognizer() {
+        clearVoiceWatchdog()
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+    }
 
     private val voiceListener = object : android.speech.RecognitionListener {
         override fun onReadyForSpeech(params: android.os.Bundle?) {
+            clearVoiceWatchdog()
             setStatus("听着… 说完自动填进输入框")
         }
 
@@ -951,12 +976,18 @@ class AutoReplyImeService : InputMethodService() {
         }
 
         override fun onError(error: Int) {
-            // 5 = 没听清，7 = 超时，9 = 缺权限。都给同一句可操作的提示，
-            // 因为用户能做的只有"再说一次"或者"换键盘自己打"。
-            setStatus("没听清（$error）—— 再说一次，或点「换键盘」自己打")
+            // 5 = 没听清，6 = 语音服务忙，7 = 超时，9 = 缺权限。
+            // 都给同一句可操作的提示 —— 用户能做的只有"再说一次"或"换键盘"。
+            clearVoiceWatchdog()
+            android.util.Log.w("AutoReplyIme", "SpeechRecognizer onError=$error")
+            // 用完就释放：失败过的实例在部分 ROM 上会假死，下次 startListening 不回调
+            destroyRecognizer()
+            setStatus(if (error == 6 || error == 7) "语音服务没响应（$error）—— 再点一次，或换键盘的语音"
+            else "没听清（$error）—— 再说一次，或点「换键盘」自己打")
         }
 
         override fun onResults(results: android.os.Bundle?) {
+            clearVoiceWatchdog()
             val text = results
                 ?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()?.trim().orEmpty()
@@ -1011,7 +1042,13 @@ class AutoReplyImeService : InputMethodService() {
             runCatching { switchToOtherKeyboard() }
             return
         }
-        val r = recognizer ?: runCatching {
+        // 每次都换一个新实例。
+        //
+        // 之前是"复用上一次的 recognizer"，在小米上踩到过：上一次失败之后
+        // 实例进入假死状态，之后再点 startListening 一个回调都不来，
+        // 状态就永远停在「正在启动语音…」。
+        destroyRecognizer()
+        val r = runCatching {
             android.speech.SpeechRecognizer.createSpeechRecognizer(this).also {
                 it.setRecognitionListener(voiceListener)
                 recognizer = it
@@ -1022,6 +1059,14 @@ class AutoReplyImeService : InputMethodService() {
             return
         }
         setStatus("正在启动语音…")
+        // 6 秒还没有任何回调 → 判定为静默失败，主动给一条能操作的提示
+        voiceWatchdog = Runnable {
+            voiceWatchdog = null
+            android.util.Log.w("AutoReplyIme", "SpeechRecognizer 6s 无回调")
+            setStatus("语音没响应 —— 再点一次；还不行就用「换键盘」里的语音")
+            runCatching { r.cancel() }
+            destroyRecognizer()
+        }.also { mainHandler.postDelayed(it, 6_000L) }
         runCatching {
             r.startListening(
                 android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {

@@ -445,5 +445,22 @@
       "邀你",
       "say hi"
     ]
+  },
+  "com.jiaoliuqu.fengyue": {
+    "_note": "觅友（2026-12-02 登记，依据用户抓的 dump）。**整棵树只有一个空 View** —— 和他趣同属「读侧降级」：拿不到消息节点，只能靠通知 / 用户贴原话补上下文（readFallback=true）。**写侧正常**：dump 末尾的可编辑节点清单里有 `EditText #editContent editable=true`，所以生成结果可以直接写进输入框，不需要走剪贴板。读到节点的希望不大（noimp 一片），先按降级档接入，等以后平台开放节点再说。",
+    "label": "觅友",
+    "readFallback": true,
+    "message": [],
+    "messageList": [],
+    "input": [
+      {
+        "by": "viewId",
+        "value": "editContent"
+      },
+      {
+        "by": "className",
+        "value": "android.widget.EditText"
+      }
+    ]
   }
 }

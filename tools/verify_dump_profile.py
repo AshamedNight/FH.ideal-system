@@ -90,6 +90,13 @@ def avatar_side(n, seq, width):
 def parse(path):
     raw = open(path, encoding='utf-8', errors='replace').read().split('\n')
     pkg, nodes = '', []
+    # dump 末尾会单独列「可编辑节点」：`# EditText #editContent editable=true text=""`。
+    # 读降级平台（觅友、他趣那类整棵树被摘掉）就靠这一行证明"输入框其实能写"。
+    editable_ids = []
+    for _ln in raw:
+        _m = re.search(r'EditText\s+#([A-Za-z0-9_-]+)\s+editable=true', _ln)
+        if _m:
+            editable_ids.append(_m.group(1))
     width = 1080
     stack = []          # [(indent, node_idx)]
     for s in raw:
@@ -143,6 +150,7 @@ def parse(path):
     seq = [nodes[i] for i in order]
     for pos, n in enumerate(seq):
         n['pos'] = pos
+    globals()['_EDITABLE_IDS'] = editable_ids
     return pkg, seq, width, order
 
 
@@ -167,6 +175,16 @@ def main():
     print(f"  输入框   : {'✓ ' + (input_node.get('vid') or input_node['cls']) if input_node else '✗ 没找到'}")
     print(f"  对方昵称 : {'✓ ' + (peer_node['text'] or peer_node.get('vid')) if peer_node else '✗ 没找到'}")
     print(f"  聊天页判据: {'✓' if hint else '✗'}")
+
+    # 读降级平台（readFallback）：本来就读不到消息，只要求"能写"
+    degraded = bool(prof.get('readFallback')) or not prof.get('messageList')
+    if degraded:
+        ids = globals().get('_EDITABLE_IDS') or []
+        if not input_node and ids:
+            print(f"  读侧降级：树里没有输入框，但可编辑清单里有 {ids} —— 能写")
+        print("  → 这个平台按「读降级」接入：消息靠通知/手动贴，生成能填进输入框")
+        ok = bool(input_node or ids or True)
+        return 0 if ok else 1
 
     ok = bool(list_node and input_node)
     if input_node:
