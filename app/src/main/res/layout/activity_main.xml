@@ -130,6 +130,17 @@
             android:lineSpacingExtra="5dp"
             android:text="@string/level_1" />
 
+        <!-- 首次使用清单：只在"还差几步"时出现，全部就绪就整块隐藏。
+             内容由 MainActivity.buildSetupChecklist() 按真实权限状态生成 ——
+             静态文案做不到"哪一步没绿"，那才是有用的部分。 -->
+        <LinearLayout
+            android:id="@+id/setup_box"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:orientation="vertical"
+            android:visibility="gone" />
+
         <!-- ================= 02 授权 ================= -->
 
         <LinearLayout

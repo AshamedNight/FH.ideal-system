@@ -958,6 +958,93 @@ class MainActivity : Activity() {
      * 为什么值得为这八行单开一个函数：状态原来是一行灰字，得逐字读才知道好没好；
      * 换成颜色之后扫一眼就够。这是"像不像成品"最便宜的差别。
      */
+    /** 首次使用清单的一步。 */
+    private data class SetupStep(
+        val ok: Boolean,
+        val name: String,
+        val hint: String,
+        val go: () -> Unit,
+    )
+
+    /**
+     * 读屏服务在不在系统的那份白名单里。
+     *
+     * 不用 `CaptureService.instance != null`：那个只在服务**正在运行**时为真，
+     * 用户刚开完权限还没被系统拉起来时会是 false，清单就会一直显示"没开"。
+     */
+    private fun isAccessibilityEnabled(): Boolean {
+        val flat = Settings.Secure.getString(
+            contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        return flat.contains(packageName + "/")
+    }
+
+    /**
+     * 「还差几步就能用了」清单。
+     *
+     * 为什么需要它：这五项里任何一项没开，界面上都只是"没反应"——
+     * 用户不知道是坏了还是没配。把"哪一步没绿 + 点这里"直接摆出来，
+     * 比任何使用说明都管用；全绿时整块消失，不占地方。
+     */
+    private fun buildSetupChecklist() {
+        val box = findViewById<android.widget.LinearLayout>(R.id.setup_box) ?: return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+
+        val steps = listOf(
+            SetupStep(
+                isAccessibilityEnabled(), "读屏服务",
+                "没开就看不到聊天页，也不会自动填",
+            ) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+            SetupStep(
+                isNotificationListenerEnabled(), "通知读取",
+                "平台不发通知时，这是唯一能拿到她原话的途径",
+            ) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+            SetupStep(
+                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED,
+                "麦克风",
+                "只有「说话」用得上，不用语音可以跳过",
+            ) { askMic() },
+            SetupStep(
+                com.autoreply.app.platform.TextWriter.isOurImeSelected(this), "输入法",
+                "切到 AutoReply 才能往隐藏的输入框里写字",
+            ) { findViewById<Button>(R.id.btn_ime).performClick() },
+            SetupStep(
+                config.llmApiKey.isNotBlank() && config.llmBaseUrl.isNotBlank(), "模型接口",
+                "填 Key 和接口地址，否则生成不了回复",
+            ) { startActivity(Intent(this, SettingsActivity::class.java)) },
+        )
+
+        val missing = steps.filter { !it.ok }
+        if (missing.isEmpty()) {
+            box.visibility = android.view.View.GONE
+            return
+        }
+        box.visibility = android.view.View.VISIBLE
+        box.removeAllViews()
+        box.addView(TextView(this).apply {
+            text = "还差 ${missing.size} 步就能用了"
+            setTextAppearance(R.style.TextMono)
+            setTextColor(getColor(R.color.ink))
+            setPadding(0, 0, 0, dp(2))
+        })
+        missing.forEach { s ->
+            box.addView(TextView(this).apply {
+                text = "· ${s.name} —— ${s.hint}\n  点这里去开"
+                textSize = 12f
+                setTextColor(getColor(R.color.ink_soft))
+                setBackgroundResource(R.drawable.bg_input)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(8) }
+                setOnClickListener { runCatching { s.go() } }
+            })
+        }
+    }
+
     private fun styleChip(v: TextView, on: Boolean) {
         v.setBackgroundResource(if (on) R.drawable.bg_chip_on else R.drawable.bg_chip_off)
         v.setTextColor(if (on) getColor(R.color.chip_on_text) else getColor(R.color.ink_soft))
@@ -975,6 +1062,9 @@ class MainActivity : Activity() {
             if (notifyOn) R.string.status_notify_on else R.string.status_notify_off
         )
         styleChip(statusNotify, notifyOn)
+
+        // 首次使用清单：每次回到首页都重算一次（用户可能刚去开了某个权限）
+        buildSetupChecklist()
 
         statusLevel.text = when (config.level) {
             AppConfig.LEVEL_FILL_ONLY -> getString(R.string.level_0)
