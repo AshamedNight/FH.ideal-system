@@ -269,10 +269,10 @@ class MainActivity : Activity() {
         val turns = if (named) {
             ConversationMemory.merge(
                 ConversationMemory.keyOf(pkg, peer),
-                messages.map { Turn(it.text, it.fromOther) },
+                messages.map { Turn(it.text, it.fromOther, it.fromAssistant) },
             )
         } else {
-            messages.map { Turn(it.text, it.fromOther) }
+            messages.map { Turn(it.text, it.fromOther, it.fromAssistant) }
         }
         // 记忆判定"换人了"→ 输入法那边挂着的后续分段不能留给下一个人
         if (named && ConversationMemory.lastReset) {

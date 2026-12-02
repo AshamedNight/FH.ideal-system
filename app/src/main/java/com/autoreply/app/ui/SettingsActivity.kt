@@ -382,6 +382,35 @@ class SettingsActivity : Activity() {
             ).show()
         })
 
+        // ---- 二次招呼话术：已打过招呼或聊过后，对方/系统（含缘分小助手）再次打招呼 ----
+        root.addView(
+            note(
+                "二次招呼（已聊过/已打过招呼，对方或缘分小助手等系统再次打招呼）：\n" +
+                    "填了就生效，按顺序轮换发 1 条（区别于首次开场白，不走上面的多发三条、不花 token）；" +
+                    "留空则交给模型接着聊。同样支持 {昵称} {原话} {时段}。"
+            )
+        )
+        root.addView(
+            field(
+                "rejoinGreetingLines", "二次招呼话术（一行一条，留空走模型）",
+                config.rejoinGreetingLines.joinToString("\n"),
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+                singleLine = false,
+            )
+        )
+        root.addView(action("全屏编辑二次招呼") {
+            fullScreenEdit("rejoinGreetingLines", "二次招呼话术 · 一行一条")
+        })
+        root.addView(action("载入 8 条二次招呼示例") {
+            inputs["rejoinGreetingLines"]?.setText(GreetingHooks.REJOIN_DEFAULT.joinToString("\n"))
+            config.rejoinGreetingLines = GreetingHooks.REJOIN_DEFAULT
+            Toast.makeText(
+                this@SettingsActivity,
+                "已载入 8 条二次招呼示例并立即生效（清空保存即恢复走模型）",
+                Toast.LENGTH_SHORT,
+            ).show()
+        })
+
         // 人设整份挪进「话术管理」了（2026-11-26）。
         //
         // 原来这里有两个大输入框：一段自由文本 + 一个 JSON 框。它们和话术管理页改的
@@ -555,6 +584,8 @@ class SettingsActivity : Activity() {
             textOf("greetingM2"),
             textOf("greetingM3"),
         )
+        config.rejoinGreetingLines = inputs["rejoinGreetingLines"]?.text?.toString().orEmpty()
+            .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
         // 分发模式下这三个 field 根本没建，textOf 会返回空串。
         // 写进去虽不影响 getter（它优先返回内置值），但会污染 sp ——
         // 万一哪天关掉分发模式，开发版就变成一套空配置。所以只在非分发版写。
@@ -840,11 +871,17 @@ class SettingsActivity : Activity() {
             config.greetingMulti -> "三条 · ${config.greetingMultiLines.count { it.isNotBlank() }} 已填"
             else -> "${config.greetingLines.size} 条"
         }
+        val rejoinGreet = if (config.rejoinGreetingLines.isEmpty()) {
+            "留空（走模型）"
+        } else {
+            "${config.rejoinGreetingLines.size} 条轮换"
+        }
         val rows = listOf(
             "模型" to model,
             "目标平台" to "${config.targetPackages.size} 个",
             "当前人设" to "$preset（${p.fewShot.size} 样例 / ${p.rules.size} 准则）",
             "开场白" to greet,
+            "二次招呼" to rejoinGreet,
         )
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

@@ -1045,19 +1045,27 @@ class AutoReplyImeService : InputMethodService() {
      */
     private fun useGreetingHook() {
         val cfg = AppConfig(this)
-        // 面板里拿不到昵称/原话，带槽位的那几条填不上 → 只挑纯文本的
+        val timeWord = currentTimeWord(cfg)
+        // 面板里拿不到昵称/原话，但 {时段} 可以直接填；带 {昵称}/{原话} 的条由 GreetingHooks.fill 返回 null 自动跳过
         val multi = if (cfg.greetingMulti) {
             cfg.greetingMultiLines.map { it.trim() }
-                .filter { it.isNotEmpty() && !it.contains("{") }
+                .filter { it.isNotEmpty() }
+                .mapNotNull {
+                    com.autoreply.app.core.llm.GreetingHooks.fill(it, "", "", timeWord)
+                }
         } else {
             emptyList()
         }
         if (multi.isNotEmpty()) {
-            commitGreeting(multi.first())
+            val first = multi.first()
+            commitGreeting(first)
             val rest = multi.drop(1)
             if (rest.isEmpty()) return
             com.autoreply.app.core.guard.DraftQueue.reset(rest)
-            com.autoreply.app.capture.CaptureService.instance?.scheduleNextSegment()
+            com.autoreply.app.capture.CaptureService.instance?.let { svc ->
+                svc.armGreetingBaseline(first)
+                svc.scheduleNextSegment()
+            }
             setStatus("已写入第 1 条，发出后自动填下一条（共 ${multi.size} 条）")
             refreshDraftLine()
             return
@@ -1066,11 +1074,13 @@ class AutoReplyImeService : InputMethodService() {
         val lines = cfg.greetingLines.ifEmpty {
             com.autoreply.app.core.llm.GreetingHooks.DEFAULT
         }
-        val pick = lines.filter { !it.contains("{") }.randomOrNull()
+        val pick = lines
+            .mapNotNull { com.autoreply.app.core.llm.GreetingHooks.fill(it, "", "", timeWord) }
+            .randomOrNull()
         if (pick == null) {
             setStatus(
                 if (cfg.greetingMulti) {
-                    "多发的三条都带槽位或为空 —— 面板里填不上，改用单条库"
+                    "多发的三条都带昵称/原话槽位或为空 —— 面板里填不上"
                 } else {
                     "开场白库里没有可用的纯文本条目"
                 }
@@ -1078,6 +1088,28 @@ class AutoReplyImeService : InputMethodService() {
             return
         }
         commitGreeting(pick)
+    }
+
+    /** 和 ReplyEngine 同一套时段词，供面板「用开场白」填 {时段} 槽位。 */
+    private fun currentTimeWord(cfg: AppConfig): String {
+        val forced = when (cfg.timeOfDay) {
+            "morning" -> "上午"
+            "afternoon" -> "下午"
+            "evening" -> "晚上"
+            "night" -> "深夜"
+            else -> null
+        }
+        if (forced != null) return forced
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        return when (hour) {
+            in 0..5 -> "凌晨"
+            in 6..8 -> "早上"
+            in 9..11 -> "上午"
+            in 12..13 -> "中午"
+            in 14..17 -> "下午"
+            in 18..22 -> "晚上"
+            else -> "深夜"
+        }
     }
 
     /** 清掉我们自己的草稿再写入，避免和上一次的句子叠在一起。 */

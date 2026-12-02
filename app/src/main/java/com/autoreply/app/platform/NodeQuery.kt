@@ -266,7 +266,8 @@ object NodeQuery {
                         ?: avatarOnLeft(n, rootRect)
                         ?: doubleMarginIsOther(r, rootRect, profile)
                 }
-                raw.add(ChatMessage(t, fromOther, r))
+                val fromAssistant = fromOther && hasAssistantTagInRow(n, rootRect)
+                raw.add(ChatMessage(t, fromOther, r, fromAssistant))
             }
             // 第一种选择器命中就够了；多条候选是给版本差异用的，不是用来叠加的
             if (raw.isNotEmpty()) break
@@ -276,6 +277,10 @@ object NodeQuery {
         // 平台大表情在无障碍树里只有 ImageView、没有 TextView 文字。
         // 不补抓的话，对方单发一个表情包会被跳过，导致系统误以为「最后一条还是我发的」而卡死。
         extractMediaPlaceholders(root, scope, rootRect, areaTop, areaBottom, profile, raw)
+
+        // 把紧贴在对方气泡下方/上方的独立小助手来源标签（如「来自缘分小助手」）回挂到最近的气泡上。
+        // 标签节点本身仍被 exclude / SYSTEM_SENDERS 丢弃，不会变成一条假消息。
+        attachAdjacentAssistantTags(scope, areaTop, areaBottom, raw)
 
         // DFS 顺序不保证等于视觉顺序，按 top 排一次
         raw.sortBy { it.rect.top }
@@ -739,6 +744,91 @@ object NodeQuery {
     private val SYSTEM_SENDERS = listOf(
         "缘分小助手", "缘分天使", "丘比特", "爱聊猫", "系统消息", "平台助手",
     )
+
+    /**
+     * 附着在对方气泡同行或紧邻下方的「平台代发/小助手来源」短标签。
+     *
+     * 与整段居中推荐横幅（如心遇 29 字「缘分天使 发现你俩匹配度较高…」）不同，
+     * 来源标签很短（3~18 字），用来标记「这一条对方气泡是系统帮对方打的招呼」。
+     */
+    private val ASSISTANT_ATTRIBUTION_TAGS = listOf(
+        "来自缘分小助手", "来自缘分天使", "来自小助手", "来自丘比特", "来自爱聊猫",
+        "缘分小助手", "自动打招呼", "系统打招呼", "系统代发",
+    )
+
+    internal fun isAssistantAttributionTag(text: String): Boolean {
+        val t = normalizeMessageText(text)
+        return t.length in 3..18 && ASSISTANT_ATTRIBUTION_TAGS.any { t.contains(it) }
+    }
+
+    /** 检查当前消息节点所在的单行容器内，是否同时存在「来自缘分小助手」等来源标签。 */
+    private fun hasAssistantTagInRow(node: AccessibilityNodeInfo, rootRect: Rect): Boolean {
+        val rowWidth = (rootRect.width() * 0.9f).toInt()
+        val maxRowHeight = (rootRect.height() / 2).coerceAtLeast(300)
+        var cur: AccessibilityNodeInfo? = node.parent
+        var depth = 0
+        while (cur != null && depth < 7) {
+            val row = Rect()
+            cur.getBoundsInScreen(row)
+            if (row.width() >= rowWidth && row.height() in 1..maxRowHeight) {
+                val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+                stack.addLast(cur to 0)
+                while (stack.isNotEmpty()) {
+                    val (n, d) = stack.removeLast()
+                    if (n !== node && isAssistantAttributionTag(textOf(n))) return true
+                    if (d < 4) {
+                        for (i in 0 until n.childCount) n.getChild(i)?.let { stack.addLast(it to d + 1) }
+                    }
+                }
+                return false
+            }
+            cur = cur.parent
+            depth++
+        }
+        return false
+    }
+
+    /**
+     * 有些平台把「来自缘分小助手」放在对方气泡紧邻的下一行（独立 item），
+     * 这里把聊天区内的短来源标签回挂到垂直距离最近且属于对方的气泡上。
+     */
+    private fun attachAdjacentAssistantTags(
+        scope: AccessibilityNodeInfo,
+        areaTop: Int,
+        areaBottom: Int,
+        raw: MutableList<ChatMessage>,
+    ) {
+        if (raw.isEmpty()) return
+        val tagNodes = collect(scope) { isAssistantAttributionTag(textOf(it)) }
+        for (tn in tagNodes) {
+            if (insideNoiseContainer(tn)) continue
+            val tr = Rect()
+            tn.getBoundsInScreen(tr)
+            if (tr.width() <= 0 || tr.height() <= 0) continue
+            if (areaTop > 0 || areaBottom != Int.MAX_VALUE) {
+                if (tr.top < areaTop || tr.bottom > areaBottom) continue
+            }
+            val tagY = tr.centerY()
+            var bestIdx = -1
+            var bestDist = Int.MAX_VALUE
+            for (i in raw.indices) {
+                val mr = raw[i].rect
+                if (tr.top < mr.top - 100 || tr.top > mr.bottom + 160) continue
+                val dist = when {
+                    tagY < mr.top -> mr.top - tagY
+                    tagY > mr.bottom -> tagY - mr.bottom
+                    else -> 0
+                }
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestIdx = i
+                }
+            }
+            if (bestIdx >= 0 && raw[bestIdx].fromOther && !raw[bestIdx].fromAssistant) {
+                raw[bestIdx] = raw[bestIdx].copy(fromAssistant = true)
+            }
+        }
+    }
 
     private val SYSTEM_NOTICE_HINTS = listOf(
         "红包奖励", "金币收益", "金币", "额外红包",

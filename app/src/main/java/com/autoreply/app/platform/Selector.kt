@@ -58,6 +58,12 @@ data class ChatMessage(
     val text: String,
     val fromOther: Boolean,
     val rect: Rect,
+    /**
+     * 这条对方消息是否带有平台代发/小助手来源标签（如「来自缘分小助手」「自动打招呼」）。
+     * 标签本身仍按系统提示过滤不进入正文，但把来源信号挂到对应气泡上，
+     * 方便下游把「已聊过 + 缘分小助手再次代发招呼」准确识别为二次招呼。
+     */
+    val fromAssistant: Boolean = false,
 )
 
 /**

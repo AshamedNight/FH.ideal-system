@@ -9,7 +9,12 @@ import kotlin.random.Random
  * 那个类带着 Rect（Android 类型），拉进来会把 core 绑在 Android 上，
  * 单测就跑不了了。platform 层负责把 ChatMessage 映射成这个。
  */
-data class Turn(val text: String, val fromOther: Boolean)
+data class Turn(
+    val text: String,
+    val fromOther: Boolean,
+    /** 这条对方消息是否带有平台小助手来源标签（如「来自缘分小助手」「自动打招呼」）。 */
+    val fromAssistant: Boolean = false,
+)
 
 /**
  * 回复生成。
@@ -138,15 +143,16 @@ class ReplyEngine(
         val iSaidAlready = turns.any { !it.fromOther }
         val greetings = config.greetingLines
 
-        // 还有一个条件：**对方先说的得是招呼**。
+        // 还有一个条件：**对方先说的得是招呼**（或是带「来自缘分小助手」等标签的平台代发招呼）。
         //
         // 只看"我没说过话"是不够的 —— 心遇这类平台对方可能一上来就问
         // 「你多大」「哪的人」，那是具体问题，该正面答，
         // 拿模板开场白糊过去等于答非所问（对方会觉得你在敷衍）。
-        val peerOpenedWithGreeting = turns.lastOrNull { it.fromOther }
-            ?.let { isJustGreeting(it.text) } == true
+        val lastOtherTurn = turns.lastOrNull { it.fromOther }
+        val peerOpenedWithGreeting = lastOtherTurn != null &&
+            (lastOtherTurn.fromAssistant || isJustGreeting(lastOtherTurn.text))
 
-        val echo = turns.lastOrNull { it.fromOther }?.text.orEmpty()
+        val echo = lastOtherTurn?.text.orEmpty()
         if (config.greetingEnabled && !iSaidAlready && peerOpenedWithGreeting) {
             // ---- 多发开场白：用户自己写的第一/二/三条，按顺序一条一条填 ----
             //
@@ -196,6 +202,21 @@ class ReplyEngine(
             }
             // 配了却一条都填不上（比如整库带 {昵称}、而昵称没读到）→ 交给模型写。
             // 这一路会多花一次 token，但比发一条带花括号的话强。
+        }
+
+        // 二次招呼：已经打过招呼/聊过，且最新一条是对方（或缘分小助手等系统代发）再次打招呼。
+        // 二次招呼话术库**填了就生效、留空就走模型**；独立游标轮换、每次发 1 条（区别于首次开场白，不走多发三条）。
+        val isRejoinGreeting = !reengage &&
+            iSaidAlready &&
+            turns.lastOrNull()?.fromOther == true &&
+            peerOpenedWithGreeting
+        if (isRejoinGreeting) {
+            val rejoinLines = config.rejoinGreetingLines
+            if (rejoinLines.isNotEmpty()) {
+                pickRejoinGreeting(rejoinLines, peer, echo)?.let {
+                    return Result.Draft(it, 1, 0, 0, 0, single = true, source = "二次招呼库")
+                }
+            }
         }
 
         // 长度跟着对方走：对方说了一大段，回一句 15 字会显得敷衍；
@@ -350,7 +371,7 @@ class ReplyEngine(
                         // 二次招呼不能再走"查表拿开场白"：样例里 q=你好 的答案是
                         // 「突然有点想认识你」，那是开场白，已经说过一遍了
                         alreadyTalking = iSaidAlready,
-                        peerJustGreeted = peerOpenedWithGreeting,
+                        peerJustGreeted = !reengage && peerOpenedWithGreeting,
                     )
                 }
                 LlmClient.Result.Ok(drillText)
@@ -622,13 +643,26 @@ class ReplyEngine(
      *
      * @return null = 整库一条都填不上（那就交给模型，不硬发）
      */
-    private fun pickGreeting(lines: List<String>, peer: String, echo: String): String? {
+    private fun pickGreeting(lines: List<String>, peer: String, echo: String): String? =
+        pickRotatingLine(lines, config.greetingCursor, peer, echo) { config.greetingCursor = it }
+
+    private fun pickRejoinGreeting(lines: List<String>, peer: String, echo: String): String? =
+        pickRotatingLine(lines, config.rejoinGreetingCursor, peer, echo) {
+            config.rejoinGreetingCursor = it
+        }
+
+    private fun pickRotatingLine(
+        lines: List<String>,
+        cursor: Int,
+        peer: String,
+        echo: String,
+        onAdvance: (Int) -> Unit,
+    ): String? {
         if (lines.isEmpty()) return null
-        val start = config.greetingCursor
         for (offset in lines.indices) {
-            val i = (start + offset) % lines.size
+            val i = Math.floorMod(cursor + offset, lines.size)
             val filled = GreetingHooks.fill(lines[i], peer, echo, timeWord()) ?: continue
-            config.greetingCursor = (i + 1) % lines.size
+            onAdvance((i + 1) % lines.size)
             return filled
         }
         return null
@@ -825,14 +859,19 @@ class ReplyEngine(
      * 8 条足够覆盖"刚才在聊什么"，再多是噪音。
      */
     /**
-     * 这句话是不是"纯招呼"。
+     * 这句话是不是"纯招呼"（或来自缘分小助手等平台代发招呼）。
      *
-     * 超过 12 字基本不可能是纯招呼（"你好，我想问问你平时喜欢干什么"是有效内容）。
+     * 含「来自缘分小助手 / 缘分小助手 / 缘分天使 / 爱聊猫 / 丘比特 / 小助手 / 自动打招呼」时
+     * 不限字数直接认定；普通文字超过 12 字基本不可能是纯招呼
+     * （"你好，我想问问你平时喜欢干什么"是有效内容）。
      */
     private fun isJustGreeting(text: String): Boolean {
         val t = text.trim()
-        if (t.isEmpty() || t.length > 12) return false
-        return GREETING_WORDS.any { t.contains(it) }
+        if (t.isEmpty()) return false
+        if (ASSISTANT_GREETING_WORDS.any { t.contains(it) }) return true
+        if (t.length > 12) return false
+        val lower = t.lowercase()
+        return GREETING_WORDS.any { lower.contains(it) } || ASCII_GREETING.containsMatchIn(lower)
     }
 
     /**
@@ -862,9 +901,13 @@ class ReplyEngine(
             if (text.isEmpty()) continue
             val last = out.lastOrNull()
             if (last != null && last.fromOther == t.fromOther) {
-                out[out.size - 1] = Turn(last.text + "\n" + text, t.fromOther)
+                out[out.size - 1] = Turn(
+                    last.text + "\n" + text,
+                    t.fromOther,
+                    last.fromAssistant || t.fromAssistant,
+                )
             } else {
-                out.add(Turn(text, t.fromOther))
+                out.add(Turn(text, t.fromOther, t.fromAssistant))
             }
         }
         return out
@@ -920,10 +963,15 @@ class ReplyEngine(
         // 这件事只能靠提示词告诉模型，因为它从样例里学不到这种分寸。
         val lastOther = turns.lastOrNull { it.fromOther }
         val iSaid = turns.any { !it.fromOther }
-        if (lastOther != null && iSaid && isJustGreeting(lastOther.text)) {
+        if (!reengage &&
+            lastOther != null &&
+            iSaid &&
+            turns.lastOrNull()?.fromOther == true &&
+            (lastOther.fromAssistant || isJustGreeting(lastOther.text))
+        ) {
             appendLine("# 注意")
             appendLine(
-                "你们已经在聊了，对方刚又发了一句招呼（「${lastOther.text.take(12)}」）。" +
+                "你们已经在聊了，对方（或平台小助手）刚又发了一句招呼（「${lastOther.text.take(12)}」）。" +
                     "不要重新打招呼、不要自我介绍，像接着说那样回 —— " +
                     "「刚看到」「在呢」这类，或者直接接着刚才的话题。"
             )
@@ -1161,10 +1209,18 @@ class ReplyEngine(
         return t.trim()
     }
 
-    private val GREETING_WORDS = listOf(
-        "你好", "在吗", "在不在", "嗨", "哈喽", "hello", "hi",
-        "缘分小助手", "缘分天使", "小助手",
+    /** 平台代发/小助手标记词：出现即视为系统打招呼，不受 12 字限制。 */
+    private val ASSISTANT_GREETING_WORDS = listOf(
+        "来自缘分小助手", "缘分小助手", "缘分天使", "爱聊猫", "丘比特", "小助手",
+        "自动打招呼", "系统打招呼",
     )
+
+    private val GREETING_WORDS = listOf(
+        "你好", "您好", "在吗", "在不在", "嗨", "哈喽", "哈罗",
+        "打个招呼", "认识一下", "交个朋友", "很高兴认识你",
+    )
+
+    private val ASCII_GREETING = Regex("""(?<![a-z])(hello|hi|hey)(?![a-z])""")
 
     private companion object {
         const val MAX_ATTEMPTS = 2

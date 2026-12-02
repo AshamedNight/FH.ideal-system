@@ -325,11 +325,11 @@ class ReplyRunner(
         val turns = if (named) {
             ConversationMemory.merge(
                 ConversationMemory.keyOf(pkg, peer),
-                messages.map { Turn(it.text, it.fromOther) },
+                messages.map { Turn(it.text, it.fromOther, it.fromAssistant) },
             )
         } else {
             service.logAuto("读不到昵称：这一轮不用会话记忆（避免串会话）")
-            messages.map { Turn(it.text, it.fromOther) }
+            messages.map { Turn(it.text, it.fromOther, it.fromAssistant) }
         }
         // 记忆判定"接不上、换人了"→ 上一个人还没发完的第 2、3 段要一起丢掉，
         // 否则用户一点发送，下一段就填进了新会话里。

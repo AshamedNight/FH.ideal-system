@@ -314,6 +314,31 @@ class AppConfig(context: Context) {
         }
 
     /**
+     * 二次招呼话术库（一行一句）：**填了就生效，留空则交给模型接着聊**。
+     *
+     * 场景：你们已经聊过或我方已经打过招呼，对方（或平台的缘分小助手等系统代发）
+     * 又发来一句招呼。区别于第一次开场白 —— 不再自我介绍、也不走多发三条，
+     * 按独立游标轮换直接发 1 条，零 token。
+     * 同样支持 {昵称} {原话} {时段} 三个槽位。
+     */
+    var rejoinGreetingLines: List<String>
+        get() = (sp.getString(KEY_REJOIN_GREETINGS, "") ?: "")
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        set(value) = sp.edit()
+            .putString(
+                KEY_REJOIN_GREETINGS,
+                value.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n"),
+            )
+            .apply()
+
+    /** 二次招呼话术库的独立轮换游标，与首次开场白的 [greetingCursor] 互不干扰。 */
+    var rejoinGreetingCursor: Int
+        get() = sp.getInt(KEY_REJOIN_GREETING_CURSOR, 0)
+        set(value) = sp.edit().putInt(KEY_REJOIN_GREETING_CURSOR, value).apply()
+
+    /**
      * 偶尔分条发：这次生成有多大比例会拆成 2~3 条短消息（0~100）。
      *
      * 真人聊天不是每句一回合 —— 想到一句发一句、补一句解释都很常见。
@@ -600,6 +625,8 @@ class AppConfig(context: Context) {
         private const val KEY_GREETING_M1 = "greeting_multi_1"
         private const val KEY_GREETING_M2 = "greeting_multi_2"
         private const val KEY_GREETING_M3 = "greeting_multi_3"
+        private const val KEY_REJOIN_GREETINGS = "rejoin_greeting_lines"
+        private const val KEY_REJOIN_GREETING_CURSOR = "rejoin_greeting_cursor"
         private const val KEY_BURST_CHANCE = "burst_chance"
         private const val KEY_BURST_MAX = "burst_max"
 

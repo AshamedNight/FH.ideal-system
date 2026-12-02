@@ -880,6 +880,26 @@ class CaptureService : AccessibilityService() {
     }
 
     /**
+     * 输入法面板点「用开场白」写入多发第 1 条时，顺手把当前屏幕的发送基线钉住。
+     *
+     * 不钉基线的话，新会话发出第 1 条时 SentTracker 第一次运行会走初始化分支返回 false，
+     * 导致第 2 条只能干等 12 秒兜底定时器；钉住后用户一点发送立刻就能自动填第 2 条。
+     */
+    fun armGreetingBaseline(firstText: String) {
+        val root = targetRoot() ?: return
+        val pkg = root.packageName?.toString() ?: return
+        val profile = Profiles.forPackage(pkg) ?: return
+        if (profile.message.isEmpty()) return
+        val msgs = NodeQuery.readMessages(root, profile, scrollToBottom = false)
+        val peer = NodeQuery.peerName(root, profile)
+        val sessionKey = peer.ifEmpty { msgs.firstOrNull()?.text?.take(12).orEmpty() }
+        val tracker = SentTracker(this)
+        tracker.markPending(peer, firstText, System.currentTimeMillis())
+        tracker.markBaseline(sessionKey, msgs.count { !it.fromOther })
+        noteFill()
+    }
+
+    /**
      * 断句的下一段：填进去，不切会话。
      *
      * @return true 表示还有下一段要发，调用方应当停下（别急着切会话）
