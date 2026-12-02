@@ -29,7 +29,7 @@ import com.autoreply.app.core.llm.Turn
 object SessionStore {
 
     private const val DB_NAME = "session_memory.db"
-    private const val DB_VER = 4
+    private const val DB_VER = 5
 
     private class Helper(ctx: Context) :
         SQLiteOpenHelper(ctx.applicationContext, DB_NAME, null, DB_VER) {
@@ -102,6 +102,20 @@ object SessionStore {
                 )
                 """.trimIndent()
             )
+            // 细节池：她说过的"具体名词"（我妈的血压 / 我家那只猫）。
+            // 用途是**过几天回访** —— 比整句回扣更准，是"记得"而不是"引用"。
+            db.execSQL(
+                """
+                CREATE TABLE details(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  pkg TEXT NOT NULL,
+                  peer TEXT NOT NULL,
+                  text TEXT NOT NULL,
+                  created_at INTEGER NOT NULL,
+                  used_at INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -116,6 +130,21 @@ object SessionStore {
             if (oldVersion < 3) {
                 runCatching {
                     db.execSQL("ALTER TABLE facts ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0")
+                }
+            }
+            // v4 → v5：细节池（她说过的具体名词，用来做几天后的回访）
+            if (oldVersion < 5) {
+                runCatching {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS details(
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          pkg TEXT NOT NULL, peer TEXT NOT NULL,
+                          text TEXT NOT NULL, created_at INTEGER NOT NULL,
+                          used_at INTEGER NOT NULL DEFAULT 0
+                        )
+                        """.trimIndent()
+                    )
                 }
             }
             // v3 → v4：回复效果统计 + 正样例池
@@ -319,6 +348,29 @@ object SessionStore {
                         })
                     }
                 }
+                // ---- 细节池：她说过的具体名词 ----
+                FactExtractor.extractDetails(turns).forEach { d ->
+                    if (d.length < 3) return@forEach
+                    runCatching {
+                        db.insertWithOnConflict(
+                            "details", null,
+                            ContentValues().apply {
+                                put("pkg", pkg); put("peer", peer)
+                                put("text", d); put("created_at", now); put("used_at", 0L)
+                            },
+                            SQLiteDatabase.CONFLICT_IGNORE,
+                        )
+                    }
+                }
+                // 30 天没机会问的删掉（真人的"我妈的血压"也不会记一辈子）
+                runCatching {
+                    db.delete(
+                        "details",
+                        "pkg=? AND peer=? AND created_at < ?",
+                        arrayOf(pkg, peer, (now - 30L * 86_400_000L).toString()),
+                    )
+                }
+
                 // 清理：问过 3 天以上的、或建了 30 天还没机会问的，删掉。表不能无限长。
                 //
                 // 注意 selectionArgs 是 `Array<String>`：时间戳必须 toString()。
@@ -697,6 +749,41 @@ object SessionStore {
         }.getOrDefault(emptyList())
     }
 
+    /** 一条"记得的细节"（她说过的具体名词）。 */
+    data class Detail(val id: Long, val text: String)
+
+    /**
+     * 取一条可以拿去回访的细节。
+     *
+     * 挑的是**当天之前说的**（`created_at <= now - 6 小时`）：她五分钟前刚说的事，
+     * 现在再问"怎么样了"就是复读，不是记得。
+     */
+    fun takeDetail(
+        ctx: Context,
+        pkg: String,
+        peer: String,
+        now: Long = System.currentTimeMillis(),
+    ): Detail? {
+        if (pkg.isBlank() || peer.isBlank()) return null
+        val db = open(ctx) ?: return null
+        return runCatching {
+            db.query(
+                "details", arrayOf("id", "text"),
+                "pkg=? AND peer=? AND used_at=0 AND created_at<=?",
+                arrayOf(pkg, peer, (now - 6L * 3_600_000L).toString()),
+                null, null, "RANDOM()", "1",
+            ).use { c -> if (c.moveToFirst()) Detail(c.getLong(0), c.getString(1)) else null }
+        }.getOrNull()
+    }
+
+    /** 用过了 → 标记，同一条细节不再反复问。 */
+    fun markDetailUsed(ctx: Context, id: Long, now: Long = System.currentTimeMillis()) {
+        val db = open(ctx) ?: return
+        runCatching {
+            db.update("details", ContentValues().apply { put("used_at", now) }, "id=?", arrayOf(id.toString()))
+        }
+    }
+
     /** 忘掉某个人（用户手动删、或判定读串了）。 */
     fun forget(ctx: Context, pkg: String, peer: String) {
         val db = open(ctx) ?: return
@@ -705,6 +792,7 @@ object SessionStore {
             db.delete("followups", "pkg=? AND peer=?", arrayOf(pkg, peer))
             // 新增的两张表也要一起清，否则"忘掉这个人"之后统计和正样例还留着
             db.delete("reply_stats", "pkg=? AND peer=?", arrayOf(pkg, peer))
+            db.delete("details", "pkg=? AND peer=?", arrayOf(pkg, peer))
             db.delete("good_replies", "pkg=? AND peer=?", arrayOf(pkg, peer))
             db.delete("sessions", "pkg=? AND peer=?", arrayOf(pkg, peer))
         }
@@ -717,6 +805,7 @@ object SessionStore {
             db.delete("facts", null, null)
             db.delete("followups", null, null)
             db.delete("reply_stats", null, null)
+            db.delete("details", null, null)
             db.delete("good_replies", null, null)
             db.delete("sessions", null, null)
         }

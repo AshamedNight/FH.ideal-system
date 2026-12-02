@@ -116,6 +116,13 @@ class ReplyEngine(
          * 只顺着已知信息自然抛一句。
          */
         reengage: Boolean = false,
+        /**
+         * 她说过的**一个具体细节**（"我妈的血压"、"我家那只猫"）。
+         *
+         * 和 recall（整句回扣）不同：这个用来问"后来怎么样了"。
+         * 只在她隔了几小时以上说的才会被取到（见 SessionStore.takeDetail）。
+         */
+        detail: String = "",
     ): Result {
         if (turns.isEmpty()) {
             return Result.Blocked("没有对话消息")
@@ -338,7 +345,7 @@ class ReplyEngine(
         // 让模型以自己的身份延续，而不是读一份"转述的聊天记录"。
         val history = buildHistory(turns)
         val baseUser = buildUser(
-            turns, burst, facts, askMode, followup, goodReplies, reengage, recall, shortTurn,
+            turns, burst, facts, askMode, followup, goodReplies, reengage, recall, shortTurn, detail,
         )
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
@@ -997,6 +1004,7 @@ class ReplyEngine(
         reengage: Boolean = false,
         recall: String? = null,
         shortTurn: Boolean = false,
+        detail: String = "",
     ): String = buildString {
         // 现在几点。放这里而不是 system：system 变动会让整段缓存失效（见上面的注释）。
         // 模型自己没有时钟，不说的话它早上九点也在讲"刚下班"。
@@ -1099,6 +1107,16 @@ class ReplyEngine(
         if (shortTurn) {
             appendLine("# 这一条只回一句短的")
             appendLine("不要展开、不要提问，3 到 8 个字，像随口应了一声。")
+            appendLine()
+        }
+
+        // 具体细节的回访，优先级高于整句回扣：
+        // "你妈血压降下来没" 比 "你之前说你妈血压高" 有用得多。
+        if (detail.isNotBlank()) {
+            appendLine("# 问一句她提过的具体事")
+            appendLine("她之前提过：「$detail」")
+            appendLine("- 如果合适，就问一句这件事现在怎么样了（一句，别追问）")
+            appendLine("- 别用「你上次说」「你之前提过」开头，像刚想起来那样问")
             appendLine()
         }
 

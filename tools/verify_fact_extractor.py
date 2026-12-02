@@ -166,6 +166,41 @@ def extract_followups(turns, now):
     return list(out.items())
 
 
+DETAIL_PREFIX = ["我妈", "我爸", "我弟", "我妹", "我哥", "我姐", "我爷爷", "我奶奶",
+                 "我朋友", "我同事", "我老板", "我室友", "我闺蜜", "我对象", "我前任",
+                 "我家", "我们店", "我那只", "我养的那只"]
+DETAIL_BAD = {"我家里", "我家人", "我家这边", "我家那边",
+              "我朋友们", "我同事们", "我朋友说", "我同事说"}
+
+
+def extract_details(turns):
+    """对应 FactExtractor.extractDetails：前缀后最多带 4 字。"""
+    out = []
+    for t in turns:
+        if not t.from_other:
+            continue
+        s = t.text.replace("\n", " ").strip()
+        if len(s) < 4:
+            continue
+        for pref in DETAIL_PREFIX:
+            idx = s.find(pref)
+            while idx >= 0:
+                seg = s[idx:idx + len(pref) + 4].strip("，。！？、 ~…")
+                if (len(seg) >= len(pref) + 1 and len(seg) <= 12
+                        and not any(seg.startswith(b) for b in DETAIL_BAD)):
+                    if seg not in out:
+                        out.append(seg)
+                idx = s.find(pref, idx + 1)
+    return out
+
+
+DETAIL_CASES = [
+    ("我妈的血压最近又高了", "我妈的血压"),
+    ("我家那只猫昨天又拆家", "我家那只猫"),
+    ("我们店的房租涨了", "我们店的房租"),
+]
+
+
 FOLLOWUP_CASES = [
     ("明天要面试 → 明天问", "我明天要面试", True),
     ("后天搬家 → 后天问", "我后天要搬家", True),
@@ -201,6 +236,23 @@ def main():
     if not good:
         print("      实际:", mine)
     ok = ok and good
+
+    # ---- 细节池（过几天回访用的具体名词）----
+    for text, want in DETAIL_CASES:
+        got = extract_details([Turn(text, True)])
+        good = any(want in g for g in got) if got else False
+        print(("  ✓ " if good else "  ✗ ") + f"细节：{text} → {want}")
+        if not good:
+            print("      实际:", got)
+        ok = ok and good
+    # 反例：没有信息量的、或不属于这些前缀的，不该被抽
+    for text in ["我的意思是先这样", "我朋友们都说好", "我家里有点事"]:
+        got = extract_details([Turn(text, True)])
+        good = not got
+        print(("  ✓ " if good else "  ✗ ") + f"细节反例：{text} 不抽")
+        if not good:
+            print("      实际:", got)
+        ok = ok and good
 
     # ---- 跟进项（主动提问的素材）----
     NOW = 1_700_000_000_000

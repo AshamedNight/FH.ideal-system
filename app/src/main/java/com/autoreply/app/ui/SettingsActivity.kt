@@ -166,6 +166,19 @@ class SettingsActivity : Activity() {
         root.addView(
             check("只生成到剪贴板，不写输入框", config.clipboardOnly) { config.clipboardOnly = it }
         )
+        // 复制即触发：把"长按复制"本身变成触发器，省掉回来点面板那一步。
+        // 默认关 —— 剪贴板是全局的，不能默认劫持。
+        root.addView(
+            check("复制她的话就自动生成（读不到消息的平台用）", config.clipboardAuto) {
+                config.clipboardAuto = it
+            }
+        )
+        root.addView(note(
+            "开着时：在聊天页长按她的消息 → 复制，程序自动生成一条草稿并尝试填进输入框。\n" +
+                "只对读不到消息的平台（他趣、觅友）生效；只认含中文、60 字以内的内容，" +
+                "同一段 15 秒内只触发一次 —— 复制订单号、地址不会误触发。\n" +
+                "生成后发送仍然是你自己点。"
+        ))
         root.addView(note(
             "通用兜底：读上下文 → 生成 → 放进剪贴板，你回聊天页长按粘贴、再自己点发送。" +
                 "比自动填入多一步，但完全不依赖输入框对无障碍/输入法是否可见 —— " +

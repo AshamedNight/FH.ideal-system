@@ -496,6 +496,16 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putBoolean(KEY_CLIPBOARD_ONLY, value).apply()
 
     /**
+     * 复制即触发：长按复制她的话 → 自动生成一条草稿并尝试填入。
+     *
+     * **默认关**。剪贴板是全局的，复制快递单号、地址也会经过这里，
+     * 所以只对「含中文 + 当前前台是读降级平台 + 15 秒内没触发过」生效。
+     */
+    var clipboardAuto: Boolean
+        get() = sp.getBoolean(KEY_CLIPBOARD_AUTO, false)
+        set(value) = sp.edit().putBoolean(KEY_CLIPBOARD_AUTO, value).apply()
+
+    /**
      * 是否把聊天记录落到本机（`filesDir/chatlog/日期.txt`）。
      *
      * **默认关**：聊天内容是明文，落盘就等于在手机上留了一份可被翻到的记录。
@@ -646,6 +656,7 @@ class AppConfig(context: Context) {
         private const val KEY_LLM_PROXY = "llm_proxy"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_CLIPBOARD_ONLY = "clipboard_only"
+        private const val KEY_CLIPBOARD_AUTO = "clipboard_auto"
         private const val KEY_CHAT_LOG = "chat_log_enabled"
         private const val KEY_LAST_CLIP_DRAFT = "last_clip_draft"
         private const val KEY_LLM_CALLS = "llm_calls"

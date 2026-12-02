@@ -38,6 +38,9 @@ import java.util.Locale
 class CaptureService : AccessibilityService() {
 
     companion object {
+        /** 只认含中文的剪贴板内容：订单号、地址、链接都不该触发一次模型调用。 */
+        private val CHINESE = Regex("[\\u4e00-\\u9fa5]")
+
         @Volatile
         var instance: CaptureService? = null
 
@@ -173,6 +176,63 @@ class CaptureService : AccessibilityService() {
         onNotification(hit)
     }
 
+    /** 复制即触发的剪贴板监听（只在读降级平台上用）。 */
+    private val clipListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+        onClipboardCopied()
+    }
+    private var clipListenerOn = false
+    private var lastClipTriggerAt = 0L
+    private var lastClipTriggerText = ""
+
+    /**
+     * 你长按复制了她的一句话 → 自动生成草稿。
+     *
+     * 这条路的适用面很窄，故意做得保守：
+     * - 只对 **读降级平台**（树被摘光的他趣/觅友）生效，正常平台复制文字不该被劫持；
+     * - 只认**含中文**且 2~60 字的文本（复制订单号、地址、链接一律不动）；
+     * - 15 秒节流 + 同一段不重复触发（防止"复制→粘贴→再复制"来回打转）。
+     */
+    private fun onClipboardCopied() {
+        val cfg = config ?: return
+        if (!cfg.clipboardAuto) return
+        val now = System.currentTimeMillis()
+        if (now - lastClipTriggerAt < 15_000L) return
+
+        val text = com.autoreply.app.platform.ClipboardPeerText.read(this, cfg) ?: return
+        if (text == lastClipTriggerText) return
+        if (text.length > 60) return
+        if (!CHINESE.containsMatchIn(text)) return
+
+        val pkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        val profile = Profiles.forPackage(pkg) ?: return
+        if (!profile.readFallback) return
+
+        lastClipTriggerAt = now
+        lastClipTriggerText = text
+        logAuto("复制即触发：${text.take(14)}")
+        ReplyRunner(this, cfg).runOnce(manual = true, notifyText = text)
+    }
+
+    private fun registerClipListener() {
+        if (clipListenerOn) return
+        val cm = runCatching {
+            getSystemService(android.content.ClipboardManager::class.java)
+        }.getOrNull() ?: return
+        runCatching {
+            cm.addPrimaryClipChangedListener(clipListener)
+            clipListenerOn = true
+        }
+    }
+
+    private fun unregisterClipListener() {
+        if (!clipListenerOn) return
+        val cm = runCatching {
+            getSystemService(android.content.ClipboardManager::class.java)
+        }.getOrNull()
+        runCatching { cm?.removePrimaryClipChangedListener(clipListener) }
+        clipListenerOn = false
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         config = AppConfig(this)
@@ -186,9 +246,11 @@ class CaptureService : AccessibilityService() {
         // "看到了却没用上"的通知，也写进首页日志。
         // 没有这条，用户只能看到"没反应"，分不清是没收到、还是收到了被忽略。
         MessageNotificationListener.diag = { note -> logAuto(note) }
+        registerClipListener()
     }
 
     override fun onDestroy() {
+        unregisterClipListener()
         MessageNotificationListener.removeListener(hitListener)
         MessageNotificationListener.diag = null
         super.onDestroy()

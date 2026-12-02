@@ -223,6 +223,60 @@ object FactExtractor {
         return out.values.toList()
     }
 
+    // ------------------------------------------------------------ 细节池
+
+    /** 「谁的什么东西」这种具体名词短语的前缀。只收这两类，避免把"我的意思"抽进来。 */
+    private val DETAIL_PREFIX = listOf(
+        "我妈", "我爸", "我弟", "我妹", "我哥", "我姐", "我爷爷", "我奶奶",
+        "我朋友", "我同事", "我老板", "我室友", "我闺蜜", "我对象", "我前任",
+        "我家", "我们店", "我那只", "我养的那只",
+    )
+
+    /** 抽完没信息量的短语，直接丢。 */
+    private val DETAIL_BAD = setOf(
+        // 只放"后面接什么都是废话"的：我家里 / 我家这边 / 我同事们…
+        // **不要**放"我们店里""我们店的"——"我们店的房租"是有信息量的。
+        "我家里", "我家人", "我家这边", "我家那边",
+        "我朋友们", "我同事们", "我朋友说", "我同事说",
+    )
+
+    /**
+     * 从她的话里抽"具体细节"，用来做几天后的回访。
+     *
+     * 和 [extract] 的分工：[extract] 抽的是**稳定画像**（年龄/城市/职业），
+     * 这里抽的是**具体名词**——"我妈的血压"、"我家那只猫"、"我们店的房租"。
+     * 这类东西的价值在于"过几天问一句"：它比整句回扣更准（回扣是引用，这个是记得）。
+     *
+     * 规则很保守，宁可漏：
+     * - 只认上面那些前缀（"我的X"太宽，会把"我的意思"抽进来）；
+     * - 前缀后最多带 4 个字（再多就成半句话了）；
+     * - 丢弃 "我家里""我家这边" 这类没有信息量的。
+     */
+    fun extractDetails(turns: List<Turn>): List<String> {
+        val out = LinkedHashSet<String>()
+        for (t in turns) {
+            if (!t.fromOther) continue
+            val s = t.text.replace("\n", " ").trim()
+            if (s.length < 4) continue
+            for (p in DETAIL_PREFIX) {
+                var idx = s.indexOf(p)
+                while (idx >= 0) {
+                    val end = minOf(s.length, idx + p.length + 4)
+                    val seg = s.substring(idx, end).trimEnd('，', '。', '！', '？', '、', ' ', '~', '…')
+                    // 用 startsWith 而不是 ==：抽到的是"我朋友们都"，而黑名单里是"我朋友们"。
+                    // 这类短语（我家这边/我同事们/我朋友说）没有信息量，带尾巴也算它。
+                    if (seg.length >= p.length + 1 && seg.length <= 12 &&
+                        DETAIL_BAD.none { seg.startsWith(it) }
+                    ) {
+                        out.add(seg)
+                    }
+                    idx = s.indexOf(p, idx + 1)
+                }
+            }
+        }
+        return out.toList()
+    }
+
     /** 下一个周六上午 10 点。已经过了今天就往后推一周。 */
     private fun nextWeekend(now: Long): Long {
         val c = java.util.Calendar.getInstance().apply {

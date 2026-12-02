@@ -362,6 +362,8 @@ class MainActivity : Activity() {
                 .dueFollowup(this@MainActivity, pkg, peer)
             val goodReplies = com.autoreply.app.core.memory.SessionStore
                 .goodReplies(this@MainActivity, pkg)
+            val detail = com.autoreply.app.core.memory.SessionStore
+                .takeDetail(this@MainActivity, pkg, peer)
             val outcome = flow.decide(
                 turns,
                 selfSaidAgoSeconds = selfAgo,
@@ -378,11 +380,17 @@ class MainActivity : Activity() {
                 facts = facts,
                 followup = dueFollowup?.text.orEmpty(),
                 goodReplies = goodReplies,
+                detail = detail?.text.orEmpty(),
             )
             // 真生成了才标"问过"，否则一次闸门拦截就把这机会用光了
             if (outcome is ReplyFlow.Outcome.Fill && dueFollowup != null) {
                 com.autoreply.app.core.memory.SessionStore
                     .markFollowupAsked(this@MainActivity, dueFollowup.id)
+            }
+            // 细节只在真生成了才算用过，被闸门拦下不消耗
+            if (outcome is ReplyFlow.Outcome.Fill && detail != null) {
+                com.autoreply.app.core.memory.SessionStore
+                    .markDetailUsed(this@MainActivity, detail.id)
             }
             // trace 必须在这里取：下一次 decide 会清空它
             val trace = flow.lastTrace

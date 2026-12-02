@@ -379,6 +379,10 @@ class ReplyRunner(
                 // 该回访的事（她说"明天面试"这种）。有就强制问一句，不看概率。
                 val dueFollowup = SessionStore.dueFollowup(service, pkg, peer)
                 val goodReplies = SessionStore.goodReplies(service, pkg)
+                // 细节回访：30% 概率挑一条（她 6 小时前说的），挑了就一定用
+                val detail = if (java.util.Random().nextInt(100) < 30) {
+                    SessionStore.takeDetail(service, pkg, peer)
+                } else null
                 if (dueFollowup != null) {
                     service.logAuto("跟进：${dueFollowup.text.take(18)}")
                 }
@@ -404,11 +408,16 @@ class ReplyRunner(
                     followup = dueFollowup?.text.orEmpty(),
                     goodReplies = goodReplies,
                     reengage = reengage,
+                    detail = detail?.text.orEmpty(),
                 )
                 // 真的生成了才把它标成"问过"：生成失败（被闸门拦、网络错）时
                 // 不能白白消耗掉一次回访机会。
                 if (outcome is ReplyFlow.Outcome.Fill && dueFollowup != null) {
                     SessionStore.markFollowupAsked(service, dueFollowup.id)
+                }
+                // 细节回访只在真生成后标记，避免被闸门拦一次就永久消耗
+                if (outcome is ReplyFlow.Outcome.Fill && detail != null) {
+                    SessionStore.markDetailUsed(service, detail.id)
                 }
                 val trace = flow.lastTrace
                 // 提问判定也进日志：面板上查不到"为什么这句没带问句"时，来这里找原因。

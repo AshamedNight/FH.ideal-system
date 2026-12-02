@@ -153,6 +153,8 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
          * 自动触发永远传 false —— 绝不自动连发。
          */
         reengage: Boolean = false,
+        /** 她提过的一个具体细节（"我妈的血压"），用来问后续。 */
+        detail: String = "",
     ): Outcome {
         traceBuffer.clear()
 
@@ -263,7 +265,7 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         }
 
         // ---- 4. 生成（内部已过输入边界与禁忌词） ----
-        val result = engine.generate(turns, peer, facts, followup, goodReplies, reengage)
+        val result = engine.generate(turns, peer, facts, followup, goodReplies, reengage, detail)
         val draftRes = when (result) {
             is ReplyEngine.Result.Blocked -> {
                 step("④ 生成：拦下 — ${result.reason}")
