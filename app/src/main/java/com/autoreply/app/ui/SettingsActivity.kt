@@ -87,7 +87,8 @@ class SettingsActivity : Activity() {
         //
         // 这页有十几段，改完常常忘了"现在生效的到底是哪一套"。把最常查的四项摊在最上面：
         // 模型、几个平台、哪份人设、开场白几条。只读，不跳转 —— 它是"体检结果"，不是入口。
-        root.addView(summaryCard())
+        val summary = summaryCard()
+        root.addView(summary)
 
         // ---- 高级调参容器（默认收起，最后才挂到页面上）----
         //
@@ -567,10 +568,87 @@ class SettingsActivity : Activity() {
         // 编号按屏幕顺序重排一次（高级区是最后挂上去的，否则会跳号）
         renumberSections(root)
 
-        setContentView(ScrollView(this).apply {
+        // ---- 分区导航 ----
+        //
+        // 这页十几段，找「提问概率」要滑很久。给最常用的五段一个跳转。
+        // **不拆成多个页面**：那要动整段构建代码，而这一页改坏的代价是
+        // "保存之后所有配置都变了"，风险远大于收益。
+        root.addView(navRow(root), root.indexOfChild(summary) + 1)
+
+        val scroll = ScrollView(this).apply {
             setBackgroundColor(getColor(R.color.paper))
             addView(root)
-        })
+        }
+        pageScroll = scroll
+        setContentView(scroll)
+    }
+
+    /** 设置页的滚动容器，导航跳转要用。 */
+    private var pageScroll: ScrollView? = null
+
+    /** 顶部那排分区跳转。 */
+    private fun navRow(root: ViewGroup): View {
+        val targets = listOf(
+            "模型",
+            "目标应用",
+            "开场白（钩子库）",
+            "回完主动提一个问题",
+            "会话记忆（记住对方是谁）",
+        )
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(14), 0, dp(2))
+        }
+        targets.forEach { title ->
+            row.addView(TextView(this).apply {
+                text = title.substringBefore("（")
+                textSize = 11f
+                setTextColor(getColor(R.color.ink_soft))
+                setBackgroundResource(R.drawable.bg_input)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = dp(8) }
+                setOnClickListener { scrollToSection(root, title) }
+            })
+        }
+        return android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        }
+    }
+
+    /** 找到标题为 [title] 的那一段并滚过去。 */
+    private fun scrollToSection(root: ViewGroup, title: String) {
+        val sv = pageScroll ?: return
+        val target = findSection(root, title)
+        if (target == null) {
+            Toast.makeText(this, "这一页没有「$title」", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // top 是相对内容区的坐标，减去一点边距，让标题上方留一行空白
+        sv.smoothScrollTo(0, (target.top - dp(10)).coerceAtLeast(0))
+    }
+
+    /**
+     * 按标题找段落。
+     *
+     * 段落头是 `section()` 建的那行：tag = "sechead"，里面最后一个等宽 TextView 就是标题。
+     * 用 tag 找而不是按文字全树搜 —— 页面上很多说明文字里也提到「模型」两个字。
+     */
+    private fun findSection(parent: ViewGroup, title: String): View? {
+        for (i in 0 until parent.childCount) {
+            val child = parent.getChildAt(i)
+            if (child is ViewGroup) {
+                if (child.tag == "sechead") {
+                    val label = (child.getChildAt(child.childCount - 1) as? TextView)?.text?.toString()
+                    if (label == title) return child
+                }
+                findSection(child, title)?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun save() {
