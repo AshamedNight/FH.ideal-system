@@ -62,6 +62,25 @@ class MainActivity : Activity() {
 
         config = AppConfig(this)
 
+        // ---- 「更多」折叠：首屏少一屏 ----
+        //
+        // 05 调试 + 06 运行日志平时用不到，展开会白占一屏，
+        // 而首屏最该被看到的是「状态 / 授权 / 操作 / 打开」。
+        // 折叠状态记在本机（下次打开还是你上次的选择）。
+        val advanced = findViewById<android.view.View>(R.id.advanced)
+        val btnMore = findViewById<android.widget.TextView>(R.id.btn_more)
+        val uiSp = getSharedPreferences("main_ui", MODE_PRIVATE)
+        val applyMore = { open: Boolean ->
+            advanced.visibility = if (open) android.view.View.VISIBLE else android.view.View.GONE
+            btnMore.setText(if (open) R.string.btn_more_hide else R.string.btn_more_show)
+        }
+        applyMore(uiSp.getBoolean("advanced", false))
+        btnMore.setOnClickListener {
+            val open = advanced.visibility != android.view.View.VISIBLE
+            applyMore(open)
+            uiSp.edit().putBoolean("advanced", open).apply()
+        }
+
         // 内置人设（assets/personas）：只装一次、不激活。
         // 放在启动时做，这样输入法面板里的人设列表也能看到它，
         // 不用先绕去「话术管理」才出现。

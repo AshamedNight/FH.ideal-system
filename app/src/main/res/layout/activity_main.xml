@@ -309,6 +309,26 @@
             android:layout_marginTop="8dp"
             android:text="@string/btn_ime" />
 
+        <!-- 「更多」默认收起：调试按钮和运行日志平时用不到，展开会白占一屏。
+             首屏只留「状态 / 授权 / 操作 / 打开」四段，第一眼能看懂。 -->
+        <TextView
+            android:id="@+id/btn_more"
+            style="@style/TextMono"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
+            android:letterSpacing="0.06"
+            android:text="@string/btn_more_show"
+            android:textColor="@color/ink_soft" />
+
+        <LinearLayout
+            android:id="@+id/advanced"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
         <!-- ================= 05 调试 ================= -->
 
         <LinearLayout
@@ -412,6 +432,8 @@
             android:textIsSelectable="true"
             android:textSize="11sp"
             android:textColor="@color/ink_soft" />
+
+        </LinearLayout>
 
     </LinearLayout>
 </ScrollView>
