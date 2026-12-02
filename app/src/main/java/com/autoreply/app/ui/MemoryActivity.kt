@@ -209,6 +209,16 @@ class MemoryActivity : Activity() {
                     textSize = 13f
                     setTextColor(getColor(R.color.ink))
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                // 用过几次：0 次的是"死条目"（抽到了但从没进过提示词），
+                // 一眼能看出该删哪条、哪些是真在起作用的。
+                if (f.usedCount > 0) {
+                    addView(TextView(this@MemoryActivity).apply {
+                        text = "用过 ${f.usedCount}"
+                        textSize = 10f
+                        setTextColor(getColor(R.color.ink_faint))
+                        setPadding(dp(6), 0, 0, 0)
+                    })
+                }
                 if (f.confidence < FactExtractor.MIN_CONFIDENCE) {
                     // 低置信不进提示词，但要让人看见"它记了这么一条、而且不太确定"
                     addView(TextView(this@MemoryActivity).apply {

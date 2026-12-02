@@ -29,7 +29,7 @@ import com.autoreply.app.core.llm.Turn
 object SessionStore {
 
     private const val DB_NAME = "session_memory.db"
-    private const val DB_VER = 5
+    private const val DB_VER = 6
 
     private class Helper(ctx: Context) :
         SQLiteOpenHelper(ctx.applicationContext, DB_NAME, null, DB_VER) {
@@ -56,6 +56,7 @@ object SessionStore {
                   updated_at INTEGER NOT NULL,
                   src TEXT NOT NULL DEFAULT '',
                   last_seen_at INTEGER NOT NULL DEFAULT 0,
+                  used_count INTEGER NOT NULL DEFAULT 0,
                   PRIMARY KEY(pkg, peer, k)
                 )
                 """.trimIndent()
@@ -130,6 +131,12 @@ object SessionStore {
             if (oldVersion < 3) {
                 runCatching {
                     db.execSQL("ALTER TABLE facts ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0")
+                }
+            }
+            // v5 → v6：事实被"带进提示词多少次"（记忆页用来看哪些记忆是活的）
+            if (oldVersion < 6) {
+                runCatching {
+                    db.execSQL("ALTER TABLE facts ADD COLUMN used_count INTEGER NOT NULL DEFAULT 0")
                 }
             }
             // v4 → v5：细节池（她说过的具体名词，用来做几天后的回访）
@@ -255,6 +262,18 @@ object SessionStore {
             .filter { it.second >= 0.30 }
             .sortedByDescending { it.second }
             .take(limit)
+            .also { picked ->
+                // 记一次"被用"：过几天在记忆页能看出哪些事实是真的在参与生成
+                runCatching {
+                    // 自增用 execSQL：SQLiteDatabase.update 不支持表达式
+                    picked.forEach { row ->
+                        db.execSQL(
+                            "UPDATE facts SET used_count = used_count + 1 WHERE pkg=? AND peer=? AND k=?",
+                            arrayOf(pkg, peer, row.third),
+                        )
+                    }
+                }
+            }
             .map { it.first }
     }
 
@@ -409,6 +428,8 @@ object SessionStore {
         val confidence: Float,
         /** 抽到这条事实的那句原文；人工改过的写"人工修改"。 */
         val src: String = "",
+        /** 被带进提示词多少次 —— 用来区分"活记忆"和"从没用过的死条目"。 */
+        val usedCount: Int = 0,
     )
 
     /** 全部会话，按最近活跃倒序。 */
@@ -438,7 +459,7 @@ object SessionStore {
         val db = open(ctx) ?: return emptyList()
         val rows = runCatching {
             db.query(
-                "facts", arrayOf("k", "v", "confidence", "src"),
+                "facts", arrayOf("k", "v", "confidence", "src", "used_count"),
                 "pkg=? AND peer=?", arrayOf(pkg, peer), null, null, null,
             ).use { c ->
                 buildList {
@@ -446,7 +467,7 @@ object SessionStore {
                         add(
                             FactRow(
                                 c.getString(0), c.getString(1), c.getFloat(2),
-                                c.getString(3).orEmpty(),
+                                c.getString(3).orEmpty(), c.getInt(4),
                             )
                         )
                     }
