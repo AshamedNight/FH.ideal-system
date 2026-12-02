@@ -41,7 +41,7 @@ object NodeDumper {
         if (stats[0] == 0) {
             sb.append("# 全树没有可编辑节点 —— 输入框对无障碍不可见，写只能走输入法通道（或粘贴）\n")
         }
-        appendFocus(root, sb)
+        appendFocus(root, sb, counter[0])
         return sb.toString()
     }
 
@@ -57,7 +57,7 @@ object NodeDumper {
      *   有焦点 + editable=false → 拿到的是外层容器，填字会静默失败
      *   无焦点                  → 输入框对无障碍完全不可见，只能靠剪贴板粘贴
      */
-    private fun appendFocus(root: AccessibilityNodeInfo, sb: StringBuilder) {
+    private fun appendFocus(root: AccessibilityNodeInfo, sb: StringBuilder, totalNodes: Int) {
         sb.append("\n# ---- 输入焦点 ----\n")
         val f = try {
             root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -80,6 +80,79 @@ object NodeDumper {
         if (id.isNotEmpty()) sb.append(" #").append(id)
         sb.append(" editable=").append(f.isEditable)
         sb.append(" text=\"").append(clip(f.text?.toString().orEmpty())).append("\"\n")
+
+        // 根节点被摘光（例如觅友/他趣全树只有 1 个空 View）但 findFocus 还能拿到真实输入框时，
+        // 沿着标准 API 的 parent 链向上排查一次，确认同级/上层聊天容器是否可达。
+        if (totalNodes <= 5) {
+            appendFocusAncestors(f, sb)
+        }
+    }
+
+    /** 仅用于摘树平台的标准 API 排查：向上最多爬 8 层父节点，并扫最高容器内的可见文本。 */
+    private fun appendFocusAncestors(focus: AccessibilityNodeInfo, sb: StringBuilder) {
+        val seen = HashSet<AccessibilityNodeInfo>()
+        seen.add(focus)
+        var cur: AccessibilityNodeInfo? = runCatching { focus.parent }.getOrNull()
+        if (cur == null) {
+            sb.append("#   ↑父链为空（系统已向上截断，标准无障碍接口不可达聊天区）\n")
+            return
+        }
+        var topInteresting: AccessibilityNodeInfo? = null
+        var level = 1
+        while (cur != null && level <= 8) {
+            val node = cur
+            if (!seen.add(node)) break
+            val pCls = node.className?.toString()?.substringAfterLast('.') ?: "View"
+            val pId = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            sb.append("#   ↑").append(level).append(' ').append(pCls)
+            if (pId.isNotEmpty()) sb.append(" #").append(pId)
+            sb.append(" [").append(rect.left).append(',').append(rect.top).append(',')
+                .append(rect.right).append(',').append(rect.bottom).append(']')
+            sb.append(" ch=").append(node.childCount)
+            if (!node.isImportantForAccessibility) sb.append(" noimp")
+            sb.append('\n')
+            if (node.childCount > 1) topInteresting = node
+            cur = runCatching { node.parent }.getOrNull()
+            level++
+        }
+        val probe = topInteresting ?: return
+        sb.append("# ---- 焦点反向可达节点（排查用）----\n")
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        val visited = HashSet<AccessibilityNodeInfo>()
+        queue.addLast(probe to 0)
+        visited.add(probe)
+        var checked = 0
+        var printed = 0
+        while (queue.isNotEmpty() && checked < 80 && printed < 25) {
+            val (node, depth) = queue.removeFirst()
+            checked++
+            val t = node.text?.toString().orEmpty().trim()
+            val d = node.contentDescription?.toString().orEmpty().trim()
+            val c = node.className?.toString()?.substringAfterLast('.') ?: "View"
+            val isList = c.contains("RecyclerView") || c.contains("ListView") || c.contains("WebView")
+            if (t.isNotEmpty() || d.isNotEmpty() || isList) {
+                val nid = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                sb.append("#   [d").append(depth).append("] ").append(c)
+                if (nid.isNotEmpty()) sb.append(" #").append(nid)
+                if (t.isNotEmpty()) sb.append(" \"").append(clip(t)).append('"')
+                if (d.isNotEmpty()) sb.append(" desc=\"").append(clip(d)).append('"')
+                sb.append(" [").append(r.left).append(',').append(r.top).append(',')
+                    .append(r.right).append(',').append(r.bottom).append("]\n")
+                printed++
+            }
+            if (depth >= 6) continue
+            for (i in 0 until node.childCount) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                if (visited.add(child)) queue.addLast(child to (depth + 1))
+            }
+        }
+        if (printed == 0) {
+            sb.append("#   （上层容器内未发现带文本/列表节点，共扫描 ").append(checked).append(" 个）\n")
+        }
     }
 
     private fun appendNode(

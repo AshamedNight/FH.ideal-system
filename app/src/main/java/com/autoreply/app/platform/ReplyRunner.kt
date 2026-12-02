@@ -68,6 +68,8 @@ class ReplyRunner(
         notifyPeer: String? = null,
         /** 破冰：用户显式要求"对方没回也主动说一句"。自动触发永远传 false。 */
         reengage: Boolean = false,
+        /** 复制即触发合并后的多条对方原话（按复制顺序）。 */
+        clipLines: List<String> = emptyList(),
         onDone: ((Result) -> Unit)? = null,
     ) {
         // var 且直接做成非空类型：后面会重赋 root（换同包名其他窗口、上滑重读），
@@ -178,16 +180,54 @@ class ReplyRunner(
         }
         // 第三层兜底：节点树和通知都没有时，用「用户事先复制到剪贴板的对方原话」。
         // 这是剪贴板模式真正的价值 —— 连页面完全抓不到的平台也能用：
-        // 长按对方消息复制 → 点生成 → 回复进剪贴板 → 长按粘贴 → 自己点发送。
+        // 长按对方消息复制 → 点生成 → 回复填进输入框或进剪贴板 → 自己点发送。
+        val pendingClips = if (readFallback) service.drainPendingClipBurst(pkg) else emptyList()
+        val explicitNewPeer = clipLines.isNotEmpty() || pendingClips.isNotEmpty() || !notifyText.isNullOrBlank()
         if (readFallback) {
-            ClipboardPeerText.read(service, config)?.let { clip ->
-                // 用户复制的一般是"对方刚说的那句"，放在最末当最新一条；
-                // 和树/通知里的重复就不重复加
-                if (messages.none { it.text == clip }) {
-                    messages = messages + ChatMessage(clip, fromOther = true, rect = Rect())
-                    fromClip = 1
-                    service.logAuto("上下文补了剪贴板：${clip.take(16)}")
+            val batchClips = (clipLines + pendingClips)
+                .map { NodeQuery.normalizeMessageText(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+            if (batchClips.isNotEmpty()) {
+                for (clip in batchClips) {
+                    if (messages.none { it.text == clip }) {
+                        messages = messages + ChatMessage(clip, fromOther = true, rect = Rect())
+                        fromClip++
+                    }
                 }
+                if (fromClip > 0) {
+                    service.logAuto("上下文补了剪贴板 ${fromClip} 条：${batchClips.last().take(16)}")
+                }
+            } else {
+                ClipboardPeerText.read(service, config)?.let { rawClip ->
+                    val clip = NodeQuery.normalizeMessageText(rawClip)
+                    // 用户复制的一般是"对方刚说的那句"，放在最末当最新一条；
+                    // 和树/通知里的重复就不重复加
+                    if (clip.isNotBlank() && messages.none { it.text == clip }) {
+                        messages = messages + ChatMessage(clip, fromOther = true, rect = Rect())
+                        fromClip = 1
+                        service.logAuto("上下文补了剪贴板：${clip.take(16)}")
+                    }
+                }
+            }
+        }
+        // 读降级平台（他趣/觅友）破冰兜底：如果剪贴板已被清空但内存里还记着刚聊过的双边记录，
+        // 允许直接拿记忆里的上下文破冰，不必再逼用户重新复制。
+        val useFallbackMemory = readFallback && fromTree == 0
+        val fallbackKey = if (useFallbackMemory) ConversationMemory.fallbackKeyOf(pkg, peer) else ""
+        if (messages.isEmpty() && useFallbackMemory && reengage) {
+            val cachedFallback = ConversationMemory.appendFallback(
+                fallbackKey,
+                emptyList(),
+                now = System.currentTimeMillis(),
+                reengage = true,
+                unnamed = peer.isBlank(),
+            )
+            if (cachedFallback.isNotEmpty()) {
+                messages = cachedFallback.map {
+                    ChatMessage(it.text, fromOther = it.fromOther, rect = Rect(), fromAssistant = it.fromAssistant)
+                }
+                service.logAuto("破冰复用读降级记忆 ${messages.size} 条")
             }
         }
         // 读不到树的平台上，"模型到底看到了几句话"是用户唯一能判断草稿靠不靠谱的依据。
@@ -319,21 +359,40 @@ class ReplyRunner(
         // 屏幕只能看到"当前可见"的那几条，滚上去的就没了 ——
         // 用会话记忆把之前真正读到过的接回来，否则会出现"刚聊过又重问一遍"。
         //
-        // 名字还是空的（界面读不到、通知也没有）→ 这一轮**不碰记忆**：
-        // 空 key 会把所有人的对话挤进一个桶，宁可这一次记不住，也不能串人。
+        // 读降级平台（他趣/觅友，树全空）走专用的 [ConversationMemory.appendFallback]：
+        // 把通知/复制的对方话和本 App 写入的我方草稿拼成连续双边对话，不再因为树空而每轮失忆。
+        // 正常读树平台保持原逻辑：名字为空时不碰记忆（避免串人）。
         val named = peer.isNotBlank()
-        val turns = if (named) {
-            ConversationMemory.merge(
-                ConversationMemory.keyOf(pkg, peer),
-                messages.map { Turn(it.text, it.fromOther, it.fromAssistant) },
-            )
-        } else {
-            service.logAuto("读不到昵称：这一轮不用会话记忆（避免串会话）")
-            messages.map { Turn(it.text, it.fromOther, it.fromAssistant) }
+        val turns = when {
+            useFallbackMemory -> {
+                val merged = ConversationMemory.appendFallback(
+                    fallbackKey,
+                    messages.map { Turn(it.text, it.fromOther, it.fromAssistant) },
+                    now = now,
+                    reengage = reengage,
+                    unnamed = !named,
+                    explicitNewPeer = explicitNewPeer,
+                )
+                val selfTurns = merged.count { !it.fromOther }
+                if (selfTurns > 0) {
+                    service.logAuto("读降级自记账：共 ${merged.size} 轮（含我方 $selfTurns 句）")
+                }
+                merged
+            }
+            named -> {
+                ConversationMemory.merge(
+                    ConversationMemory.keyOf(pkg, peer),
+                    messages.map { Turn(it.text, it.fromOther, it.fromAssistant) },
+                )
+            }
+            else -> {
+                service.logAuto("读不到昵称：这一轮不用会话记忆（避免串会话）")
+                messages.map { Turn(it.text, it.fromOther, it.fromAssistant) }
+            }
         }
         // 记忆判定"接不上、换人了"→ 上一个人还没发完的第 2、3 段要一起丢掉，
         // 否则用户一点发送，下一段就填进了新会话里。
-        if (named && ConversationMemory.lastReset) {
+        if (!useFallbackMemory && named && ConversationMemory.lastReset) {
             DraftQueue.clear()
             service.logAuto("会话已经换了：清掉上一个人剩下的分段")
         }
@@ -432,6 +491,7 @@ class ReplyRunner(
                         },
                         expectedLastText = expectedLastText,
                         expectedLastFromOther = expectedLastFromOther,
+                        fallbackKey = fallbackKey,
                         onDone = onDone,
                         // 这一条本来在去重窗口里，是用户手动要求再来一次
                         replay = repeated,
@@ -463,6 +523,7 @@ class ReplyRunner(
         sessionKey: String,
         expectedLastText: String,
         expectedLastFromOther: Boolean,
+        fallbackKey: String = "",
         onDone: ((Result) -> Unit)?,
         /** 这条本来在去重窗口里，是用户手动要求重来。状态行前面标一下，别让人以为是新消息。 */
         replay: Boolean = false,
@@ -484,6 +545,9 @@ class ReplyRunner(
             DraftQueue.clear()
             val copied = sink.copyToClipboard(outcome.text)
             config.lastClipboardDraft = if (copied) outcome.text else ""
+            if (copied && fallbackKey.isNotEmpty()) {
+                ConversationMemory.recordFallbackSelf(fallbackKey, outcome.text, now)
+            }
             // 去重/防抖照旧：写剪贴板不改界面，但窗口事件仍会来。
             // 不 mark 的话界面每变一次就重生成一遍，剪贴板被覆盖成最后一句，
             // 用户粘到的就不是刚看过的那条（这个坑在自动填入路径上踩过）。
@@ -577,6 +641,13 @@ class ReplyRunner(
                     false
                 } else {
                     sink.copyToClipboard(parts.first())
+                }
+                // 写剪贴板兜底时必须更新 lastClipboardDraft，否则「复制即触发」会把自家草稿当成对方新消息重触发。
+                if (copied) config.lastClipboardDraft = parts.first()
+                // 读降级平台（他趣/觅友）我方自记账：只要草稿已交付（写入输入框/挂起待写/已复制），
+                // 就记入本会话记忆桶，下一轮模型就能看到自己刚发过什么。
+                if (fallbackKey.isNotEmpty() && (write.written || write.pending || copied)) {
+                    ConversationMemory.recordFallbackSelf(fallbackKey, outcome.text, now)
                 }
                 // 只有真进了输入框才算"处理过"：排队和复制都还要用户再动一下手
                 //

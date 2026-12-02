@@ -231,7 +231,7 @@ class MainActivity : Activity() {
         // 写侧降级只影响交付方式，不影响"上下文从哪来" —— 他趣读不到，但能填。
         val writeToClipboard = config.clipboardOnly || profile.clipboardPreferred
         // 昵称提前取：通知攒的上下文按「平台+昵称」存，兜底要用它
-        val peer = NodeQuery.peerName(root, profile)
+        var peer = NodeQuery.peerName(root, profile)
         var messages = NodeQuery.readMessages(root, profile)
         // 读空先重读一次：面板刚弹出时目标 App 的列表节点会短暂缺失（心遇真机），
         // 等一拍、换一份新根再读，比直接报"没读到"有用得多。
@@ -240,26 +240,47 @@ class MainActivity : Activity() {
             val fresh = service.targetRoot() ?: root
             messages = NodeQuery.readMessages(fresh, profile)
         }
-        if (messages.isEmpty()) {
-            // 通知攒的兜底（他趣：树被摘，只有通知栏还能看到"对方说了什么"）。
-            // peer 读不到时用「最近来通知的那个人」—— 只在他趣这类平台才有意义。
+        val fromTree = messages.size
+        // 通知兜底仅限读降级或树为空的平台（他趣/觅友），避免能读树平台误串别的会话通知
+        if (messages.isEmpty() && (readFallback || profile.message.isEmpty())) {
+            val ctxPeer = peer.ifEmpty { NotifyContext.lastPeer(pkg, System.currentTimeMillis()) }
+            if (peer.isBlank() && ctxPeer.isNotBlank()) peer = ctxPeer
             val lines = NotifyContext.recent(
                 pkg,
-                peer.ifEmpty { NotifyContext.lastPeer(pkg, System.currentTimeMillis()) },
+                ctxPeer,
                 System.currentTimeMillis(),
-            )
+            ).map { NodeQuery.normalizeMessageText(it) }
+                .filter { line ->
+                    NodeQuery.isRealMessage(line) && profile.exclude.none { line.contains(it) }
+                }
             if (lines.isNotEmpty()) {
                 messages = lines.map { ChatMessage(it, fromOther = true, rect = Rect()) }
             }
         }
+        val pendingClips = if (readFallback) service.drainPendingClipBurst(pkg) else emptyList()
         if (readFallback) {
-            ClipboardPeerText.read(this, config)?.let { clip ->
-                // 复制的那句放最末当最新一条；和通知/树里的重复就不重复加
-                if (messages.none { it.text == clip }) {
-                    messages = messages + ChatMessage(clip, fromOther = true, rect = Rect())
+            val batchClips = pendingClips
+                .map { NodeQuery.normalizeMessageText(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+            if (batchClips.isNotEmpty()) {
+                for (clip in batchClips) {
+                    if (messages.none { it.text == clip }) {
+                        messages = messages + ChatMessage(clip, fromOther = true, rect = Rect())
+                    }
+                }
+            } else {
+                ClipboardPeerText.read(this, config)?.let { rawClip ->
+                    val clip = NodeQuery.normalizeMessageText(rawClip)
+                    // 复制的那句放最末当最新一条；和通知/树里的重复就不重复加
+                    if (clip.isNotBlank() && messages.none { it.text == clip }) {
+                        messages = messages + ChatMessage(clip, fromOther = true, rect = Rect())
+                    }
                 }
             }
         }
+        val useFallbackMemory = readFallback && fromTree == 0
+        val fallbackKey = if (useFallbackMemory) ConversationMemory.fallbackKeyOf(pkg, peer) else ""
         if (messages.isEmpty()) {
             // 先分清"还没渲染"和"选择器失效"：前者让人去改配置就是纯浪费
             val loading = NodeQuery.loadingHint(root)
@@ -285,16 +306,29 @@ class MainActivity : Activity() {
         // （必须放在 peer 之后 —— 记忆是按「平台+昵称」分桶的。）
         // 名字为空时不碰记忆：空 key 会把所有人的对话挤进一个桶。
         val named = peer.isNotBlank()
-        val turns = if (named) {
-            ConversationMemory.merge(
-                ConversationMemory.keyOf(pkg, peer),
-                messages.map { Turn(it.text, it.fromOther, it.fromAssistant) },
-            )
-        } else {
-            messages.map { Turn(it.text, it.fromOther, it.fromAssistant) }
+        val turns = when {
+            useFallbackMemory -> {
+                ConversationMemory.appendFallback(
+                    fallbackKey,
+                    messages.map { Turn(it.text, it.fromOther, it.fromAssistant) },
+                    now = now,
+                    reengage = false,
+                    unnamed = !named,
+                    explicitNewPeer = pendingClips.isNotEmpty(),
+                )
+            }
+            named -> {
+                ConversationMemory.merge(
+                    ConversationMemory.keyOf(pkg, peer),
+                    messages.map { Turn(it.text, it.fromOther, it.fromAssistant) },
+                )
+            }
+            else -> {
+                messages.map { Turn(it.text, it.fromOther, it.fromAssistant) }
+            }
         }
         // 记忆判定"换人了"→ 输入法那边挂着的后续分段不能留给下一个人
-        if (named && ConversationMemory.lastReset) {
+        if (!useFallbackMemory && named && ConversationMemory.lastReset) {
             com.autoreply.app.core.guard.DraftQueue.clear()
         }
 
@@ -373,16 +407,19 @@ class MainActivity : Activity() {
                 com.autoreply.app.core.persona.PersonaLoader
                     .resolve(this@MainActivity, config).persona.identity
             }.getOrDefault("")
-            val facts = com.autoreply.app.core.memory.SessionStore
-                .digest(this@MainActivity, pkg, peer)
+            // 先 observe 再 digest，与 ReplyRunner 对齐：本轮刚抽到的事实立刻进提示词
             com.autoreply.app.core.memory.SessionStore
                 .observe(this@MainActivity, pkg, peer, turns, selfIdentity = identity)
+            val facts = com.autoreply.app.core.memory.SessionStore
+                .digest(this@MainActivity, pkg, peer)
             val dueFollowup = com.autoreply.app.core.memory.SessionStore
                 .dueFollowup(this@MainActivity, pkg, peer)
             val goodReplies = com.autoreply.app.core.memory.SessionStore
                 .goodReplies(this@MainActivity, pkg)
-            val detail = com.autoreply.app.core.memory.SessionStore
-                .takeDetail(this@MainActivity, pkg, peer)
+            // 与 ReplyRunner 对齐：30% 概率触发细节回访，避免首页手动试填 100% 消耗
+            val detail = if (java.util.Random().nextInt(100) < 30) {
+                com.autoreply.app.core.memory.SessionStore.takeDetail(this@MainActivity, pkg, peer)
+            } else null
             val outcome = flow.decide(
                 turns,
                 selfSaidAgoSeconds = selfAgo,
@@ -456,6 +493,9 @@ class MainActivity : Activity() {
                             val sink = AccessibilityReplySink(service, profile)
                             val copied = sink.copyToClipboard(outcome.text)
                             config.lastClipboardDraft = if (copied) outcome.text else ""
+                            if (copied && fallbackKey.isNotEmpty()) {
+                                ConversationMemory.recordFallbackSelf(fallbackKey, outcome.text, now)
+                            }
                             // 去重/防抖照旧：不 mark 的话界面每变一次就重生成一遍
                             dedup.mark(peer, lastOther.text, now, selfText = lastSelfText)
                             service.noteFill()
@@ -519,6 +559,10 @@ class MainActivity : Activity() {
                             // 只放第一段：整段塞进剪贴板，用户粘一次就发完了，
                             // 分段就没意义了
                             sink.copyToClipboard(parts.first())
+                        }
+                        if (copied) config.lastClipboardDraft = parts.first()
+                        if (fallbackKey.isNotEmpty() && (write.written || write.pending || copied)) {
+                            ConversationMemory.recordFallbackSelf(fallbackKey, outcome.text, now)
                         }
                         // 只有真进了输入框才记"已处理"
                         if (write.written) {

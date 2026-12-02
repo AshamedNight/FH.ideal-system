@@ -178,40 +178,141 @@ class CaptureService : AccessibilityService() {
 
     /** 复制即触发的剪贴板监听（只在读降级平台上用）。 */
     private val clipListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
-        onClipboardCopied()
+        handleClipboardChange(null)
     }
     private var clipListenerOn = false
+    private var lastSeenClipRaw = ""
+    private var lastSeenClipAt = 0L
     private var lastClipTriggerAt = 0L
     private var lastClipTriggerText = ""
+    private val clipBurst = ArrayList<String>()
+    private var clipBurstPkg = ""
+    private var clipBurstRunnable: Runnable? = null
 
     /**
-     * 你长按复制了她的一句话 → 自动生成草稿。
-     *
-     * 这条路的适用面很窄，故意做得保守：
-     * - 只对 **读降级平台**（树被摘光的他趣/觅友）生效，正常平台复制文字不该被劫持；
-     * - 只认**含中文**且 2~60 字的文本（复制订单号、地址、链接一律不动）；
-     * - 15 秒节流 + 同一段不重复触发（防止"复制→粘贴→再复制"来回打转）。
+     * 摘树平台（他趣/觅友）最近无障碍事件文本采样，供抓取排查「事件本身有没有吐出消息」。
+     * 只在 message.isEmpty() || readFallback 平台记录，正常平台零开销。
      */
-    private fun onClipboardCopied() {
+    private val recentEventLines = ArrayDeque<String>()
+
+    /**
+     * 剪贴板变动统一入口：可由无障碍服务自身或简输入（AutoReplyImeService）回调触发。
+     *
+     * 为什么两条路汇到这里：
+     * - Android 10+（尤其小米 MIUI/HyperOS）常拦住后台无障碍服务的剪贴板读取，
+     *   而当前激活的简输入拥有合法的前台级读取权，先读出原文再交到这里；
+     * - 两条回调可能在同一毫秒同时触发，这里统一去重、2.2 秒防抖合并连发复制（最多 5 条）。
+     * - 仍只对 **读降级平台**（他趣/觅友）生效，在其他 App（微信/浏览器等）里复制绝不介入。
+     */
+    fun handleClipboardChange(prefetchedRaw: String? = null) {
         val cfg = config ?: return
         if (!cfg.clipboardAuto) return
         val now = System.currentTimeMillis()
-        if (now - lastClipTriggerAt < 15_000L) return
+        val raw = prefetchedRaw?.trim().orEmpty().ifEmpty {
+            com.autoreply.app.platform.ClipboardPeerText.readRaw(this)
+        }.ifEmpty {
+            com.autoreply.app.ime.AutoReplyImeService.instance?.let {
+                com.autoreply.app.platform.ClipboardPeerText.readRaw(it)
+            }.orEmpty()
+        }
+        if (raw.isEmpty()) return
+        if (raw == lastSeenClipRaw && now - lastSeenClipAt < 1_500L) return
+        lastSeenClipRaw = raw
+        lastSeenClipAt = now
 
-        val text = com.autoreply.app.platform.ClipboardPeerText.read(this, cfg) ?: return
-        if (text == lastClipTriggerText) return
-        if (text.length > 60) return
-        if (!CHINESE.containsMatchIn(text)) return
+        val text = com.autoreply.app.platform.ClipboardPeerText.sanitize(raw, cfg) ?: return
+        if (text.length > 120) return
 
-        val pkg = rootInActiveWindow?.packageName?.toString().orEmpty()
-        val profile = Profiles.forPackage(pkg) ?: return
-        if (!profile.readFallback) return
+        // 优先看当前活动窗口；若是本 App 面板/空窗口，再兜底看 targetRoot 或简输入绑定包名。
+        // 若用户在微信/浏览器等无关 App 前台，activePkg 非空且非本 App → 直接退出，绝不误触发。
+        val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        val pkg = when {
+            Profiles.forPackage(activePkg)?.readFallback == true -> activePkg
+            activePkg.isNotEmpty() && activePkg != packageName -> ""
+            else -> targetRoot()?.packageName?.toString()
+                ?.takeIf { Profiles.forPackage(it)?.readFallback == true }
+                ?: com.autoreply.app.ime.AutoReplyImeService.instance?.boundPackage()
+                    ?.takeIf { Profiles.forPackage(it)?.readFallback == true }
+                    .orEmpty()
+        }
+        if (pkg.isEmpty()) return
 
-        lastClipTriggerAt = now
-        lastClipTriggerText = text
-        logAuto("复制即触发：${text.take(14)}")
-        ReplyRunner(this, cfg).runOnce(manual = true, notifyText = text)
+        // 同一句 15 秒内不重复触发（防止"复制→粘贴→再复制"来回打转）
+        if (clipBurst.isEmpty() && text == lastClipTriggerText && now - lastClipTriggerAt < 15_000L) {
+            return
+        }
+
+        if (clipBurstPkg != pkg) {
+            clipBurst.clear()
+            clipBurstPkg = pkg
+        }
+        if (text in clipBurst) return
+        if (clipBurst.size < 5) clipBurst.add(text)
+
+        clipBurstRunnable?.let { mainHandler.removeCallbacks(it) }
+        val count = clipBurst.size
+        if (count == 1) {
+            logAuto("复制即触发（2 秒内可再复制拼多条）：${text.take(14)}")
+        } else {
+            logAuto("合并第 $count 条复制：${text.take(14)}")
+        }
+        val task = Runnable {
+            val batch = drainPendingClipBurst(pkg)
+            if (batch.isEmpty()) return@Runnable
+            lastClipTriggerAt = System.currentTimeMillis()
+            lastClipTriggerText = batch.last()
+            ReplyRunner(this, cfg).runOnce(manual = true, clipLines = batch)
+        }
+        clipBurstRunnable = task
+        mainHandler.postDelayed(task, 2_200L)
     }
+
+    /** 取出并清空等待防抖合并的复制消息，避免手动点「生成下一条」与定时任务重复跑两遍。 */
+    fun drainPendingClipBurst(pkg: String): List<String> {
+        if (clipBurst.isEmpty()) return emptyList()
+        if (pkg.isNotEmpty() && clipBurstPkg.isNotEmpty() && clipBurstPkg != pkg) {
+            return emptyList()
+        }
+        clipBurstRunnable?.let { mainHandler.removeCallbacks(it) }
+        clipBurstRunnable = null
+        val out = clipBurst.toList()
+        clipBurst.clear()
+        clipBurstPkg = ""
+        return out
+    }
+
+    @Synchronized
+    private fun recordDiagnosticEvent(pkg: String, event: AccessibilityEvent) {
+        val profile = Profiles.forPackage(pkg)
+        val needDiag = profile == null || profile.message.isEmpty() || profile.readFallback
+        if (!needDiag) return
+        val evText = event.text
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?.joinToString(" | ")
+            .orEmpty()
+        val evDesc = event.contentDescription?.toString()?.trim().orEmpty()
+        val srcText = runCatching { event.source?.text?.toString()?.trim().orEmpty() }.getOrDefault("")
+        val srcDesc = runCatching { event.source?.contentDescription?.toString()?.trim().orEmpty() }.getOrDefault("")
+        if (evText.isEmpty() && evDesc.isEmpty() && srcText.isEmpty() && srcDesc.isEmpty()) return
+
+        val hhmm = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val line = buildString {
+            append("# [").append(hhmm).append("] ").append(pkg)
+            append(" t=").append(event.eventType)
+            if (evText.isNotEmpty()) append(" ev=\"").append(evText.replace('\n', ' ').take(40)).append('"')
+            if (evDesc.isNotEmpty()) append(" desc=\"").append(evDesc.replace('\n', ' ').take(40)).append('"')
+            if (srcText.isNotEmpty()) append(" src=\"").append(srcText.replace('\n', ' ').take(40)).append('"')
+            if (srcDesc.isNotEmpty()) append(" srcDesc=\"").append(srcDesc.replace('\n', ' ').take(40)).append('"')
+        }
+        if (recentEventLines.lastOrNull() == line) return
+        recentEventLines.addLast(line)
+        while (recentEventLines.size > 10) recentEventLines.removeFirst()
+    }
+
+    @Synchronized
+    private fun recentEventsFor(pkg: String): List<String> =
+        if (pkg.isEmpty()) recentEventLines.toList()
+        else recentEventLines.filter { it.contains(" $pkg ") }
 
     private fun registerClipListener() {
         if (clipListenerOn) return
@@ -250,6 +351,9 @@ class CaptureService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        clipBurstRunnable?.let { mainHandler.removeCallbacks(it) }
+        clipBurstRunnable = null
+        clipBurst.clear()
         unregisterClipListener()
         MessageNotificationListener.removeListener(hitListener)
         MessageNotificationListener.diag = null
@@ -1146,6 +1250,9 @@ class CaptureService : AccessibilityService() {
 
         if (!isTarget(pkg)) return
 
+        // 摘树平台顺手采最近无障碍事件里的文本，方便排查事件层有没有吐出消息
+        recordDiagnosticEvent(pkg, event)
+
         // 有挂起的通知时，目标 App 的每一次界面变化都试一次。
         // 用户点开会话的那一刻就是这个时机，抓不到就只能等他再点。
         if (pendingHit != null) tryAutoReply()
@@ -1527,7 +1634,22 @@ class CaptureService : AccessibilityService() {
                 return null
             }
         }
-        val text = body + "\n\n# ---- 当前窗口（排查用）----\n" + describeWindows()
+        val dumpedPkg = root?.packageName?.toString().orEmpty().ifEmpty { cachedPkg }
+        val isSparseTree = body.contains("# 节点 1，") || body.contains("# 节点 0，")
+        val evDiag = if (isSparseTree) {
+            val lines = recentEventsFor(dumpedPkg)
+            buildString {
+                append("\n\n# ---- 最近无障碍事件文本（排查用）----\n")
+                if (lines.isEmpty()) {
+                    append("# （无：目标 App 在无障碍事件中未输出聊天文本）\n")
+                } else {
+                    lines.forEach { append(it).append('\n') }
+                }
+            }
+        } else {
+            ""
+        }
+        val text = body + evDiag + "\n\n# ---- 当前窗口（排查用）----\n" + describeWindows()
         return Snapshot(text, source)
     }
 

@@ -72,12 +72,41 @@ class AutoReplyImeService : InputMethodService() {
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
+    /**
+     * 简输入侧剪贴板监听（Android 10+ / 小米 MIUI 兜底）：
+     * 后台无障碍服务读取剪贴板常被系统静默返回空，而当前激活的输入法拥有合法的前台级读取权。
+     * 这里读出原始剪贴板文本后直接交给 CaptureService 统一去重、合并与触发。
+     */
+    private val imeClipListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+        val raw = com.autoreply.app.platform.ClipboardPeerText.readRaw(this)
+        if (raw.isNotEmpty()) {
+            com.autoreply.app.capture.CaptureService.instance?.handleClipboardChange(raw)
+        }
+    }
+    private var imeClipListenerOn = false
+
     override fun onCreate() {
         super.onCreate()
         instance = this
+        val cm = runCatching {
+            getSystemService(android.content.ClipboardManager::class.java)
+        }.getOrNull()
+        if (cm != null) {
+            runCatching {
+                cm.addPrimaryClipChangedListener(imeClipListener)
+                imeClipListenerOn = true
+            }
+        }
     }
 
     override fun onDestroy() {
+        if (imeClipListenerOn) {
+            val cm = runCatching {
+                getSystemService(android.content.ClipboardManager::class.java)
+            }.getOrNull()
+            runCatching { cm?.removePrimaryClipChangedListener(imeClipListener) }
+            imeClipListenerOn = false
+        }
         runCatching { recognizer?.destroy() }
         recognizer = null
         instance = null
@@ -1344,8 +1373,10 @@ class AutoReplyImeService : InputMethodService() {
         clearOwnDraft(ic)
         ic.commitText(pending, 1)
         lastCommitted = pending
+        val wrotePkg = boundPkg.ifEmpty { pendingPkg }
         pendingText = null
         pendingPkg = ""
+        noteFallbackSelfWrite(pending, wrotePkg)
         statusView?.text = "已写入：${pending.take(16)}"
         verifyWritten(pending)
     }
@@ -1409,7 +1440,9 @@ class AutoReplyImeService : InputMethodService() {
                 ?.getItemAt(0)
                 ?.text
                 ?.toString()
-            back == text
+            val ok = back == text
+            if (ok) AppConfig(this).lastClipboardDraft = text
+            ok
         } catch (_: Exception) {
             false
         }
@@ -1451,8 +1484,10 @@ class AutoReplyImeService : InputMethodService() {
         if (replaceFirst) ic.deleteSurroundingText(120, 120) else clearOwnDraft(ic)
         ic.commitText(text, 1)
         lastCommitted = text
+        val wrotePkg = boundPkg.ifEmpty { expectedPkg.orEmpty() }
         pendingText = null
         pendingPkg = ""
+        noteFallbackSelfWrite(text, wrotePkg)
         verifyWritten(text)
         return true
     }
@@ -1501,8 +1536,24 @@ class AutoReplyImeService : InputMethodService() {
         lastCommitted = text
         pendingText = null
         pendingPkg = ""
+        noteFallbackSelfWrite(text, boundPkg)
         verifyWritten(text)
         return true
+    }
+
+    /**
+     * 读降级平台（他趣/觅友）我方写入自记账：
+     * 面板点「用开场白」、点常用短语或语音上屏时，顺手记进读降级会话桶，
+     * 避免下一轮模型不知道自己刚才通过简输入发了什么。
+     */
+    private fun noteFallbackSelfWrite(text: String, targetPkg: String) {
+        val pkg = targetPkg.ifEmpty { boundPkg }
+        if (pkg.isEmpty()) return
+        val profile = com.autoreply.app.platform.Profiles.forPackage(pkg) ?: return
+        if (!profile.readFallback && profile.message.isNotEmpty()) return
+        val now = System.currentTimeMillis()
+        val key = com.autoreply.app.core.llm.ConversationMemory.lastFallbackKey(pkg, now)
+        com.autoreply.app.core.llm.ConversationMemory.recordFallbackSelf(key, text, now)
     }
 
     /**

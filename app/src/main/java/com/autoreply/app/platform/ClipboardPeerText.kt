@@ -2,29 +2,46 @@ package com.autoreply.app.platform
 
 import android.content.ClipboardManager
 import com.autoreply.app.core.AppConfig
+import com.autoreply.app.ime.AutoReplyImeService
 
 /**
  * 从剪贴板读「用户复制的对方原话」，当生成上下文。
  *
- * 抽成独立工具是因为它有两个调用方：ReplyRunner（自动/输入法面板路径）
- * 和 MainActivity 的「生成并填入」按钮（首页手动路径）。
- * 过滤规则各写一份必然漂移 —— 那种"首页能用、面板不能用"的差异最难查。
+ * 抽成独立工具是因为它有三个调用方：ReplyRunner（自动/输入法面板路径）、
+ * MainActivity 的「生成并填入」按钮（首页手动路径），以及「复制即触发」监听。
+ * 过滤规则共用一份，避免出现"首页能用、面板不能用"的漂移。
  *
- * 三种内容必须排除，否则会自己回自己或把一大坨调试信息喂给模型：
- *   1. 我们刚写进去的草稿（[AppConfig.lastClipboardDraft]）—— 用户没来得及粘时
- *      再点一次生成，剪贴板里还是上一句回复
+ * Android 10+（尤其小米 MIUI/HyperOS）会限制后台无障碍服务读取剪贴板，
+ * 但**当前激活的输入法**拥有合法的前台级剪贴板读取权，因此优先用传入 context 读，
+ * 读空时自动回退到 [AutoReplyImeService.instance] 读取。
+ *
+ * 四类内容必须排除，否则会自己回自己或把无关文本喂给模型：
+ *   1. 我们刚写进去的草稿（[AppConfig.lastClipboardDraft]）
  *   2. 抓取工具的 dump 文本（以 `# pkg=` 开头、带节点树）
- *   3. 太短（一个「嗯」）或太长（整段聊天记录）—— 不像一句对方原话
+ *   3. 网址、8 位以上纯数字（订单号/手机号/微信号数字串）或单字符无意义字母/数字
+ *   4. 超过 300 字或超过 4 行的整段长文
  */
 object ClipboardPeerText {
 
+    private val PURE_LONG_DIGITS = Regex("^\\d{8,}$")
+    private val SINGLE_ASCII_ALNUM = Regex("^[A-Za-z0-9]$")
+
     fun read(context: android.content.Context, config: AppConfig): String? {
+        val raw = readRaw(context).ifEmpty {
+            val ime = AutoReplyImeService.instance
+            if (ime != null && ime !== context) readRaw(ime) else ""
+        }
+        return sanitize(raw, config)
+    }
+
+    /** 直接读系统剪贴板原始文本，供本类及简输入监听共用。 */
+    fun readRaw(context: android.content.Context): String {
         val cm = try {
             context.getSystemService(ClipboardManager::class.java)
         } catch (_: Exception) {
             null
-        } ?: return null
-        val text = try {
+        } ?: return ""
+        return try {
             cm.primaryClip
                 ?.takeIf { it.itemCount > 0 }
                 ?.getItemAt(0)
@@ -33,13 +50,23 @@ object ClipboardPeerText {
                 ?.trim()
                 .orEmpty()
         } catch (_: Exception) {
-            return null
+            ""
         }
-        if (text.isEmpty() || text.length < 2 || text.length > 300) return null
-        if (text == config.lastClipboardDraft) return null
+    }
+
+    /** 过滤掉自家草稿、dump、网址、订单号等非聊天原话。 */
+    fun sanitize(raw: String?, config: AppConfig): String? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty() || text.length > 300) return null
+        if (SINGLE_ASCII_ALNUM.matches(text)) return null
+        if (text == config.lastClipboardDraft.trim()) return null
         if (text.startsWith("# pkg=") || text.contains("当前窗口（排查用）")) return null
-        // 节点树 dump 里的典型行，例如 "TextView #tv_content [..]" —— 一整份 dump 不该进模型
-        if (text.lines().size > 3) return null
+        if (text.startsWith("http://", ignoreCase = true) ||
+            text.startsWith("https://", ignoreCase = true)
+        ) return null
+        if (PURE_LONG_DIGITS.matches(text)) return null
+        // 节点树 dump 或长段复制（超过 4 行）不该进模型
+        if (text.lines().size > 4) return null
         return text
     }
 }

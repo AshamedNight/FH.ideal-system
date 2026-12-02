@@ -86,6 +86,12 @@
    - **面板「用开场白」多发修复**：`AutoReplyImeService.kt` 支持直接填充 `{时段}` 槽位，并在写入多发第 1 条后调用 `CaptureService.armGreetingBaseline()` 钉住 `SentTracker` 发送基线，发完第 1 条即可立刻自动填第 2 条。
    - 已同步 `tools/verify_greeting_hooks.py`（含首次多发优先于单条库、缘分小助手识别、二次招呼轮换、留空走模型、破冰防误触发用例），全部静态检查与逻辑预检全绿。
 
+9. **觅友/他趣读降级增强：焦点父链排查 + 简输入剪贴板兜底/2 秒连发合并 + 我方发言自记账（2026-12-02）**
+   - **标准 API 焦点父链与事件诊断**：`NodeDumper.kt` 在整树 ≤5 节点但 `findFocus(FOCUS_INPUT)` 命中 `#editContent` 时，沿标准 `parent` 链向上探测最多 8 层并扫描上层容器可见文本；`CaptureService.kt` 对摘树平台采样最近无障碍事件文本附在 `snapshot()` 末尾，用于一次真机 dump 验证。
+   - **简输入剪贴板兜底 + 复制即触发连发合并**：`AutoReplyImeService.kt` 注册剪贴板监听并由 `ClipboardPeerText.kt` 兜底读取（适配 Android 10+ / 小米 MIUI 后台无障碍读剪贴板受限）；`CaptureService.handleClipboardChange()` 将 15 秒硬节流改为 **2.2 秒防抖合并多条复制**（最多 5 条）、放开纯表情/英文/短词（仅滤网址/长数字/自家草稿/dump）、修复浮窗覆盖时 `rootInActiveWindow` 认成自己导致丢包名，并补齐 `ReplyRunner` / `MainActivity` / `AutoReplyImeService` 写剪贴板时的 `lastClipboardDraft` 防回环。
+   - **读降级我方发言自记账**：`ConversationMemory.kt` 新增 `appendFallback()` / `recordFallbackSelf()` / `lastFallbackKey()`（有昵称 30 分钟 / 无昵称 15 分钟 TTL、去重旧通知重放、重生成自动弹掉未确认旧草稿、支持破冰复用），在 `ReplyRunner.kt`、`MainActivity.kt`、`AutoReplyImeService.kt` 三处对齐落地；同时补齐 `MainActivity.kt` 的 `observe` 先于 `digest`、细节回访 30% 概率与 `NotifyContext` 读降级保护。
+   - 已同步 `tools/verify_memory_merge.py` 新增 5 组读降级自记账用例，全部静态检查与逻辑预检全绿。
+
 ---
 
 ## 三、新会话优先待办

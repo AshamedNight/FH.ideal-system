@@ -32,6 +32,16 @@ object ConversationMemory {
     /** 只留最近 32 个会话，聊过的人多了不至于一直涨。 */
     private const val MAX_SESSIONS = 32
 
+    /** 读降级平台（他趣/觅友）记忆有效期：有昵称 30 分钟，无昵称 15 分钟防串人。 */
+    private const val FALLBACK_NAMED_TTL_MS = 30 * 60_000L
+    private const val FALLBACK_UNNAMED_TTL_MS = 15 * 60_000L
+    private const val FALLBACK_UNNAMED_PEER = "__active__"
+
+    private data class FallbackBucket(
+        val turns: MutableList<Turn> = ArrayList(),
+        var updatedAt: Long = 0L,
+    )
+
     /**
      * 尾部对齐最多比几条。
      *
@@ -42,6 +52,9 @@ object ConversationMemory {
 
     /** 按访问顺序淘汰的 LRU。key = 包名 + 会话昵称。 */
     private val sessions = LinkedHashMap<String, MutableList<Turn>>(16, 0.75f, true)
+
+    /** 读降级平台（节点树为空、只能靠通知/剪贴板 + 我方自记账）专用会话桶。 */
+    private val fallbackSessions = LinkedHashMap<String, FallbackBucket>(16, 0.75f, true)
 
     /**
      * 上一次 [merge] 是不是"接不上、整段重置"了。
@@ -167,20 +180,146 @@ object ConversationMemory {
     @Synchronized
     fun forget(key: String) {
         sessions.remove(key)
+        fallbackSessions.remove(key)
     }
 
     @Synchronized
     fun clear() {
         sessions.clear()
+        fallbackSessions.clear()
     }
 
     /** 会话键：同一个昵称在不同平台是两个人。 */
     fun keyOf(pkg: String, peer: String): String = "$pkg\u241F${peer.trim()}"
 
+    /** 读降级平台会话键：拿不到昵称时落到本平台的短时活跃桶（15 分钟自动过期）。 */
+    fun fallbackKeyOf(pkg: String, peer: String): String =
+        keyOf(pkg, peer.trim().ifEmpty { FALLBACK_UNNAMED_PEER })
+
+    /**
+     * 读降级平台（他趣/觅友等树被摘光的 App）专用记忆追加。
+     *
+     * 与 [merge] 的区别：正常平台每屏都能同时读到双方气泡；读降级平台每次只能拿到
+     * 通知或剪贴板里的对方单边消息，若直接走 [merge] 会因找不到尾部重叠而把已记下的我方发言清空。
+     *
+     * 规则：
+     *   1. 超过 TTL（有昵称 30 分钟 / 无昵称 15 分钟）自动清空，避免串会话；
+     *   2. 用最近 12 条内的对方原话去重（滤掉 30 分钟内反复重放的旧通知）；
+     *   3. 本轮有新对方消息（或 [explicitNewPeer] 为真）→ 保留末尾我方上一句，再追加新对方消息；
+     *   4. 本轮无新对方消息且非破冰（用户点「换一句」重生成）→ 弹掉末尾未确认的旧草稿，
+     *      让对方最后一句留在末尾，不触发"最后一句是你发的"误拦。
+     */
+    @Synchronized
+    fun appendFallback(
+        key: String,
+        incoming: List<Turn>,
+        now: Long,
+        reengage: Boolean = false,
+        unnamed: Boolean = false,
+        explicitNewPeer: Boolean = false,
+    ): List<Turn> {
+        val ttl = if (unnamed) FALLBACK_UNNAMED_TTL_MS else FALLBACK_NAMED_TTL_MS
+        val bucket = fallbackSessions.getOrPut(key) { FallbackBucket() }
+        if (bucket.updatedAt > 0L && now - bucket.updatedAt > ttl) {
+            bucket.turns.clear()
+        }
+        val fresh = incoming.filter { it.text.isNotBlank() }
+        if (fresh.isEmpty()) return bucket.turns.toList()
+
+        val knownOtherTexts = bucket.turns.takeLast(12)
+            .filter { it.fromOther }
+            .map { it.text.trim() }
+            .toSet()
+
+        val newIncoming = fresh.filter { t ->
+            !t.fromOther || t.text.trim() !in knownOtherTexts
+        }
+
+        if (newIncoming.isNotEmpty()) {
+            for (t in newIncoming) {
+                if (bucket.turns.lastOrNull()?.let { sameAs(it, t) } != true) {
+                    bucket.turns.add(t)
+                }
+            }
+            cap(bucket.turns)
+            bucket.updatedAt = now
+            trimFallback()
+            return bucket.turns.toList()
+        }
+
+        if (explicitNewPeer) {
+            val tail = fresh.last()
+            if (bucket.turns.lastOrNull()?.let { sameAs(it, tail) } != true) {
+                bucket.turns.add(tail)
+                cap(bucket.turns)
+            }
+            bucket.updatedAt = now
+            trimFallback()
+            return bucket.turns.toList()
+        }
+
+        if (!reengage && bucket.turns.lastOrNull()?.fromOther == false) {
+            bucket.turns.removeAt(bucket.turns.lastIndex)
+        }
+        if (bucket.turns.isEmpty()) {
+            bucket.turns.addAll(fresh.takeLast(MAX_TURNS))
+        }
+        bucket.updatedAt = now
+        trimFallback()
+        return bucket.turns.toList()
+    }
+
+    /**
+     * 读降级平台「我方发言自记账」：
+     * 草稿写入输入框（或进剪贴板/输入法上屏）时记一笔，让下一轮模型知道自己刚才说过什么。
+     * 若末尾已经是我方草稿（用户还没收到新回复就重生成），覆盖末尾一条而不是堆叠两句。
+     */
+    @Synchronized
+    fun recordFallbackSelf(key: String, text: String, now: Long) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val bucket = fallbackSessions.getOrPut(key) { FallbackBucket() }
+        if (bucket.updatedAt > 0L && now - bucket.updatedAt > FALLBACK_NAMED_TTL_MS) {
+            bucket.turns.clear()
+        }
+        val selfTurn = Turn(clean, fromOther = false)
+        if (bucket.turns.lastOrNull()?.fromOther == false) {
+            bucket.turns[bucket.turns.lastIndex] = selfTurn
+        } else {
+            bucket.turns.add(selfTurn)
+        }
+        cap(bucket.turns)
+        bucket.updatedAt = now
+        trimFallback()
+    }
+
+    /** 返回这个读降级平台最近一次活跃的 fallbackKey，方便简输入在不知昵称时对齐同一会话。 */
+    @Synchronized
+    fun lastFallbackKey(pkg: String, now: Long): String {
+        val prefix = "$pkg\u241F"
+        var bestKey = fallbackKeyOf(pkg, "")
+        var bestAt = 0L
+        for ((k, b) in fallbackSessions) {
+            if (!k.startsWith(prefix)) continue
+            if (b.updatedAt > bestAt && now - b.updatedAt <= FALLBACK_NAMED_TTL_MS) {
+                bestAt = b.updatedAt
+                bestKey = k
+            }
+        }
+        return bestKey
+    }
+
     private fun trim() {
         while (sessions.size > MAX_SESSIONS) {
             val oldest = sessions.keys.firstOrNull() ?: return
             sessions.remove(oldest)
+        }
+    }
+
+    private fun trimFallback() {
+        while (fallbackSessions.size > MAX_SESSIONS) {
+            val oldest = fallbackSessions.keys.firstOrNull() ?: return
+            fallbackSessions.remove(oldest)
         }
     }
 }
