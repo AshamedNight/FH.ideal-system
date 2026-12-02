@@ -319,24 +319,48 @@
     "label": "爱聊",
     "clipboardPreferred": false,
     "messageList": [
-      { "by": "viewId", "value": "list" }
+      {
+        "by": "viewId",
+        "value": "list"
+      }
     ],
     "message": [
-      { "by": "viewIdIn", "value": "left_iv_text,right_iv_text,right_tv,left_tv" }
+      {
+        "by": "viewIdIn",
+        "value": "left_iv_text,right_iv_text,right_tv,left_tv"
+      }
     ],
     "input": [
-      { "by": "viewId", "value": "editText" }
+      {
+        "by": "viewId",
+        "value": "editText"
+      }
     ],
     "pageHint": [
-      { "by": "viewId", "value": "editText" },
-      { "by": "viewId", "value": "recyclerView_quick_msg" }
+      {
+        "by": "viewId",
+        "value": "editText"
+      },
+      {
+        "by": "viewId",
+        "value": "recyclerView_quick_msg"
+      }
     ],
     "peerName": [
-      { "by": "viewId", "value": "textTitle" }
+      {
+        "by": "viewId",
+        "value": "textTitle"
+      }
     ],
     "nextUnread": [
-      { "by": "viewId", "value": "unread_msg_view" },
-      { "by": "textContains", "value": "下一个未读" }
+      {
+        "by": "viewId",
+        "value": "unread_msg_view"
+      },
+      {
+        "by": "textContains",
+        "value": "下一个未读"
+      }
     ],
     "exclude": [
       "爱聊提醒",
@@ -360,6 +384,66 @@
       "视频通话",
       "请选择",
       "请输入消息"
+    ]
+  },
+  "me.yidui": {
+    "_note": "伊对（2026-12-02 首次接入，依据 伊对dump.txt）。RN + Compose 混排，但关键节点都有语义化 id：消息容器 #container_message_list（自带上下边界，358~1817，顶栏与输入区都不在里面）、正文 #tv_content、系统提示 #msg_item_hint、输入框 #input_edit_text、左右头像 #include_head。**踩点**：#tv_content 也用于平台自己的牵线/活动消息（「发现我们很有缘…牵线成功」），id 与真人消息完全一样，只能靠 exclude 文本挡；打招呼模板行（#tv_name）在输入区上方，被消息容器的边界天然排除。无「按住 说话」→ 不支持代发语音条。",
+    "label": "伊对",
+    "messageList": [
+      {
+        "by": "viewId",
+        "value": "container_message_list"
+      }
+    ],
+    "message": [
+      {
+        "by": "viewId",
+        "value": "tv_content"
+      }
+    ],
+    "input": [
+      {
+        "by": "viewId",
+        "value": "input_edit_text"
+      },
+      {
+        "by": "className",
+        "value": "android.widget.EditText"
+      }
+    ],
+    "pageHint": [
+      {
+        "by": "viewId",
+        "value": "container_message_list"
+      },
+      {
+        "by": "viewId",
+        "value": "input_edit_text"
+      }
+    ],
+    "peerName": [
+      {
+        "by": "viewId",
+        "value": "tv_name"
+      }
+    ],
+    "areaBottom": [
+      {
+        "by": "viewId",
+        "value": "layout_edit"
+      }
+    ],
+    "exclude": [
+      "牵线成功",
+      "发现我们很有缘",
+      "互动享收益",
+      "完善个人相册",
+      "真人认证",
+      "别错过TA",
+      "赠送花环",
+      "绑关系",
+      "邀你",
+      "say hi"
     ]
   }
 }

@@ -20,6 +20,7 @@
 #  14. SQLite selectionArgs 里混进 Long（编译期才报）
 #  15. 多轮 messages 的组装规则（合并/首条 user/交替）
 #  16. 提问模式（顺势追问 / 换题）与破功检测
+#  17. 新平台 dump 的托管能力（按配置复现读取）
 #
 # 用法：bash tools/precheck.sh
 # 退出码非 0 就别 push。
@@ -178,6 +179,20 @@ say "== 15. 多轮 messages 的组装规则 =="
 # 或者模型开始"续写自己上一句"。纯逻辑，用 Python 复刻同一份规则。
 if command -v python >/dev/null 2>&1; then
     python tools/verify_message_merge.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
+say "== 17. 新平台 dump 能不能托管（按 profiles.json 的配置跑一遍） =="
+# 新平台接入最容易自我欺骗：配了选择器、日志不报错，实际一条消息都没读出来。
+# 这里用**同一套选择器语义**在 dump 上复现：能读出几条、方向对不对、输入框在不在。
+if command -v python >/dev/null 2>&1; then
+    for f in *dump.txt; do
+        [ -f "$f" ] || continue
+        case "$f" in 心遇*) continue ;; esac
+        case "$f" in 语音*) continue ;; esac
+        python tools/verify_dump_profile.py "$f" || fail=1
+    done
 else
     say "  （没有 python，跳过）"
 fi
