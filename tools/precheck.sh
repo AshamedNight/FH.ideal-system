@@ -21,6 +21,7 @@
 #  15. 多轮 messages 的组装规则（合并/首条 user/交替）
 #  16. 提问模式（顺势追问 / 换题）与破功检测
 #  17. 新平台 dump 的托管能力（按配置复现读取）
+#  18. 人设丰富度（态度/生活碎片/幽默）
 #
 # 用法：bash tools/precheck.sh
 # 退出码非 0 就别 push。
@@ -179,6 +180,14 @@ say "== 15. 多轮 messages 的组装规则 =="
 # 或者模型开始"续写自己上一句"。纯逻辑，用 Python 复刻同一份规则。
 if command -v python >/dev/null 2>&1; then
     python tools/verify_message_merge.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
+say "== 18. 人设有没有「生活」（态度 / 生活碎片 / 幽默） =="
+# 这三段缺了不会报错，模型只会悄悄变回"接话+提问"的平机器人。
+if command -v python >/dev/null 2>&1; then
+    python tools/check_persona_richness.py || fail=1
 else
     say "  （没有 python，跳过）"
 fi

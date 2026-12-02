@@ -81,6 +81,31 @@ data class Persona(
      * （talk-normal 的实测结论：反例会当模板用）。
      */
     val neverSay: List<String> = emptyList(),
+
+    /**
+     * 他明确的好恶：爱吃什么、受不了什么、对哪件事有意见。
+     *
+     * 为什么需要：只有"接话 + 提问"的人是没有棱角的。真人聊天里让人眼前一亮的
+     * 往往不是问得多好，而是**他敢说"我不这么觉得"**。人设里写死几条立场，
+     * 模型才有可表态的东西，不然它只能顺着说。
+     */
+    val opinions: List<String> = emptyList(),
+
+    /**
+     * 可复用的"生活碎片"：具体、短、不夸张的小事。
+     *
+     * 这是"这个人有生活"的来源。模型不会自己编出可信的日常（编出来往往浮夸），
+     * 但给它 4 条真的，它就能在合适的时候抛一条 —— 比任何"要生动"的提示都管用。
+     */
+    val stories: List<String> = emptyList(),
+
+    /**
+     * 幽默示范：**写法**，不是笑话。
+     *
+     * 让它学会三种安全的手法（轻微曲解、具体到荒谬、自嘲），
+     * 而不是"讲个段子"。后者在陌生对话里几乎没有不尴尬的。
+     */
+    val humor: List<String> = emptyList(),
     /**
      * 真实多轮聊天切片（可选）。
      *
@@ -161,6 +186,9 @@ data class Persona(
                 fewShot = o.optJSONArray("few_shot").toFewShot(),
                 rules = o.optJSONArray("rules").toStringList(),
                 neverSay = o.optJSONArray("never_say").toStringList(),
+                opinions = o.optJSONArray("opinions").toStringList(),
+                stories = o.optJSONArray("stories").toStringList(),
+                humor = o.optJSONArray("humor").toStringList(),
                 dialogues = o.optJSONArray("dialogues").toDialogues(),
             )
         } catch (e: Exception) {

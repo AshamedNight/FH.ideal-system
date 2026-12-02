@@ -307,6 +307,27 @@ class ReplyEngine(
             AskMode.NONE -> Unit
         }
 
+        // ---- 回扣（callback）：长对话里最"亮"的一下 ----
+        //
+        // 从**更早**的她的话里捞一条具体细节（"我妈明天体检"这种），
+        // 让她听到"你居然还记得"。
+        //
+        // 三条限制，都是为了不变成复述：
+        // 1. 只要 2 条之前的（最近的用 tail 里已经有了）；
+        // 2. 只要 6~40 字、且带「我」的（那是她自己的事，不是我俩的寒暄）；
+        // 3. 概率 35% —— 每条都回扣会显得刻意，甚至像在背她的话。
+        val recall = if (turns.size >= 6 && Random.nextInt(100) < 35) {
+            turns.dropLast(2).lastOrNull {
+                it.fromOther && it.text.trim().length in 6..40 && it.text.contains("我")
+            }?.text?.trim()
+        } else null
+
+        // ---- 极短回复：打破"每条都二十来字"的机器节拍 ----
+        //
+        // 真人聊天是有长短起伏的：一连串正经回答之后突然一个「行啊」，
+        // 反而更像活的。只在"不问、不破冰"时触发，避免和钩子叠加。
+        val shortTurn = !reengage && askMode == AskMode.NONE && Random.nextInt(100) < 20
+
         // system 里只放**稳定**的字数上限（config 的基准值）。
         // 自适应出来的那个数是随对方消息长度变的，放进 system 等于每次都换一份前缀 ——
         // 上游按字面命中缓存，一个字变了就整段重算，费用照样翻倍。
@@ -316,7 +337,9 @@ class ReplyEngine(
         // 只放原文，不放任何规则（规则在 tail 的那条 user 里）——
         // 让模型以自己的身份延续，而不是读一份"转述的聊天记录"。
         val history = buildHistory(turns)
-        val baseUser = buildUser(turns, burst, facts, askMode, followup, goodReplies, reengage)
+        val baseUser = buildUser(
+            turns, burst, facts, askMode, followup, goodReplies, reengage, recall, shortTurn,
+        )
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
         val recentOtherTurns = turns.filter { it.fromOther }.takeLast(4)
@@ -794,6 +817,29 @@ class ReplyEngine(
             persona.neverSay.forEach { appendLine("- $it") }
         }
 
+        // 「他是个有态度的人」——
+        //
+        // 放在样例之前：先立住立场，样例才不会被读成"什么都说好"的腔调。
+        if (persona.opinions.isNotEmpty()) {
+            appendLine()
+            appendLine("# 你的真实态度（别每条都表态，但被问到时要有自己的看法）")
+            persona.opinions.forEach { appendLine("- $it") }
+        }
+
+        // 生活碎片。**一次只挑一条**（在 user 段随机命中，见 buildUser），
+        // 这里只给库存，不要求它每条都说 —— 每条都说就是"背简历"。
+        if (persona.stories.isNotEmpty()) {
+            appendLine()
+            appendLine("# 你身上发生过的小事（需要的时候挑一件讲，别一口气全倒出来）")
+            persona.stories.forEach { appendLine("- $it") }
+        }
+
+        if (persona.humor.isNotEmpty()) {
+            appendLine()
+            appendLine("# 你开玩笑的方式（学手法，别原样背句子）")
+            persona.humor.forEach { appendLine("- $it") }
+        }
+
         if (persona.fewShot.isNotEmpty()) {
             appendLine()
             appendLine("# 你平时说话的样例（模仿语感，不要照抄内容）")
@@ -949,6 +995,8 @@ class ReplyEngine(
         followup: String = "",
         goodReplies: List<String> = emptyList(),
         reengage: Boolean = false,
+        recall: String? = null,
+        shortTurn: Boolean = false,
     ): String = buildString {
         // 现在几点。放这里而不是 system：system 变动会让整段缓存失效（见上面的注释）。
         // 模型自己没有时钟，不说的话它早上九点也在讲"刚下班"。
@@ -1045,6 +1093,20 @@ class ReplyEngine(
             appendLine("- 每条都是能独立成立的短句，不超过 20 字，别用「1.」「-」这类列表符号")
             appendLine("- 顺序按你想说的先后，第一行最要紧")
             appendLine("- 一句话就能说完的，就只回一行 —— 不要为了凑条数硬拆")
+            appendLine()
+        }
+
+        if (shortTurn) {
+            appendLine("# 这一条只回一句短的")
+            appendLine("不要展开、不要提问，3 到 8 个字，像随口应了一声。")
+            appendLine()
+        }
+
+        if (recall != null) {
+            appendLine("# 可以回扣她之前说过的一件事")
+            appendLine("她说过：「$recall」")
+            appendLine("- 如果自然，就顺嘴带一句这件事的后续；别用「你之前说过」开头")
+            appendLine("- 不确定有没有后续就直接问一句，别硬编结果")
             appendLine()
         }
 
