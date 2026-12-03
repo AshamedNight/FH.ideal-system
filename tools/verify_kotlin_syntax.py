@@ -15,7 +15,7 @@ Kotlin 的 lambda 参数**不支持 vararg**（也不允许只写类型不写名
 本机没有 JDK，跑不了 kotlinc，precheck 的 22 步也全是"语义/一致性"检查，
 **没有一步看语法**。于是这类错误只能等 CI 跑完三轮才发现。
 
-## 为什么是这四条
+## 为什么是这五条
 
 只收「零误报、且中文环境下真实高发」的：
 
@@ -26,9 +26,15 @@ Kotlin 的 lambda 参数**不支持 vararg**（也不允许只写类型不写名
                              因为这里要求 `if (` 后面紧邻标识符和等号）。
 4. 代码区出现全角标点     —— 中文输入法下把 `(` 打成 `（`。这条只在
                              **去掉字符串和注释之后**检查，所以中文文案不会误报。
+5. `$label还没发过消息`   —— 第二轮的 CI 错误。汉字是 Unicode 字母，会被当成
+                             标识符的一部分，于是去找 `label还没发过消息` 这个变量。
+                             `$label：` 是安全的（全角冒号不是标识符字符），
+                             只有紧跟汉字才中招 —— 而它长得完全不像错误。
+                             这条必须看**字符串内容**，否则注释里写一个示例都会报。
 
 刻意不收的：smart cast 失败、类型不匹配、未解析引用 —— 那些要类型信息，
-正则假装能查就是自欺，真查要靠 CI。
+正则假装能查就是自欺，真查要靠 CI。本轮另外两个错（`addView` 不在 ViewGroup
+作用域里、`lineSpacingExtra` 是 val）都属于这一类，脚本查不出来，只能看日志。
 
 ## 判定
 
@@ -46,6 +52,11 @@ KT_SRC = os.path.join(ROOT, "app", "src", "main", "java")
 RE_VARARG_LAMBDA = re.compile(r"\{\s*vararg\b")
 RE_FOR_COLON = re.compile(r"\bfor\s*\([^)]*:[^)]*\)")
 RE_IF_ASSIGN = re.compile(r"\bif\s*\(\s*[A-Za-z_]\w*\s*=\s*[^=]")
+# `$label还没发过消息`：Kotlin 会把**汉字**当成标识符的一部分（Unicode 字母），
+# 于是去找一个叫 `label还没发过消息` 的变量 —— Unresolved reference。
+# `$label：` 反而是安全的（全角冒号不是标识符字符），所以只有"紧跟汉字"才中招。
+# 中文项目里这个坑几乎必踩，而它长得完全不像错误。
+RE_INTERP_CJK = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*[\u4e00-\u9fff]")
 FULLWIDTH = "（）；，：？【】｛｝“”！"
 
 
@@ -54,7 +65,7 @@ def read(path):
         return f.read()
 
 
-def strip_line(raw, stack):
+def strip_line(raw, stack, sink=None):
     """把一行里「字符串」和「注释」抹掉，只留会参与编译的字符。
 
     stack 是跨行的状态栈，由调用方持有。四种状态：
@@ -62,6 +73,10 @@ def strip_line(raw, stack):
         char  Char 字面量           cmt    块注释
         expr  `${…}` 模板表达式 —— 它里面可以**再嵌字符串**：
               `"…${peer.ifEmpty { "（读不到昵称）" }}"` 是合法的 Kotlin。
+
+    sink 收到的是**字符串字面量的纯文本部分**（不含 `${}` 里的代码）。
+    `$label还没发过消息` 这条检查必须看字符串内容，但又不能看注释 ——
+    注释里写一个错误示例不该被判成错误。
 
     前两版都在这上面栽过：
       ① 只剥 `//` 行注释 → Kdoc 里的中文标点全被当成代码里的全角符号，一个文件上百条；
@@ -108,6 +123,8 @@ def strip_line(raw, stack):
                 stack.append("expr")
                 i += 2
                 continue
+            if sink is not None:
+                sink.append(raw[i])
             i += 1
             continue
 
@@ -152,8 +169,9 @@ def check_file(path):
     hits = []
     stack = []
     for lineno, raw in enumerate(read(path).splitlines(), 1):
-        code, stack = strip_line(raw, stack)
-        if not code.strip():
+        sink = []
+        code, stack = strip_line(raw, stack, sink)
+        if not code.strip() and not sink:
             continue
         rel = os.path.relpath(path, ROOT)
         if RE_VARARG_LAMBDA.search(code):
@@ -165,6 +183,11 @@ def check_file(path):
         bad = [c for c in code if c in FULLWIDTH]
         if bad:
             hits.append((rel, lineno, "代码里出现全角 %s（中文输入法手滑）" % "".join(sorted(set(bad)))))
+        lit = "".join(sink)
+        m = RE_INTERP_CJK.search(lit)
+        if m:
+            hits.append((rel, lineno, "字符串模板 %s 后面紧跟汉字 —— 汉字会被当成变量名的一部分，"
+                                      "要写成 ${…}" % m.group(0)))
     return hits
 
 
@@ -184,7 +207,7 @@ def main():
         hits.extend(check_file(p))
 
     if not hits:
-        print("  Kotlin 语法陷阱：%d 个文件，0 处（vararg/for 冒号/if 赋值/全角标点）" % len(files))
+        print("  Kotlin 语法陷阱：%d 个文件，0 处（vararg / for 冒号 / if 赋值 / 全角标点 / 插值汉字）" % len(files))
         return 0
 
     seen = set()

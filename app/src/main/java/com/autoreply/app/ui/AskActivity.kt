@@ -106,7 +106,10 @@ class AskActivity : Activity() {
         result = TextView(this).apply {
             text = "还没有提问。"
             textSize = 13f
-            lineSpacingExtra = dp(4).toFloat()
+            // 用 setLineSpacing 而不是 `lineSpacingExtra = …`：后者在 CI 上
+            // 报 "Val cannot be reassigned"。项目里其余五处（Memory/Persona/Plugins/
+            // Settings）也都是这个方法，保持一致。
+            setLineSpacing(dp(4).toFloat(), 1f)
             setTextColor(getColor(R.color.ink))
             setBackgroundResource(R.drawable.bg_panel)
             setPadding(dp(14), dp(12), dp(14), dp(12))

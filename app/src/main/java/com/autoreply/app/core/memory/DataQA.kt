@@ -117,9 +117,13 @@ object DataQA {
 
     private fun rangeText(ctx: Context, from: Long, to: Long, label: String): String {
         val (sent, replied) = SessionStore.sentRange(ctx, from, to)
-        if (sent == 0) return "$label还没发过消息。"
+        // `${label}` 的花括号不能省：`$label还没发过消息` 里，Kotlin 会把**汉字**
+        // 当成标识符的一部分（Unicode 字母），于是去找一个叫 `label还没发过消息` 的变量，
+        // 报 Unresolved reference。中文项目里这个坑 100% 会踩，跟标点不一样 ——
+        // `$label：` 是安全的（全角冒号不是标识符字符），紧跟汉字就必须加花括号。
+        if (sent == 0) return "${label}还没发过消息。"
         val pct = replied * 100 / sent
-        return "$label发了 $sent 条，被回 $replied 条（$pct%）。"
+        return "${label}发了 $sent 条，被回 $replied 条（$pct%）。"
     }
 
     private fun todayStartMs(): Long {

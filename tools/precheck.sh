@@ -275,7 +275,10 @@ say "== 23. Kotlin 语法陷阱 =="
 # 2026-12-03 CI 就红在 `val has = { vararg kw: String -> … }`：Kotlin 的 lambda
 # 参数不支持 vararg，但编译器报的是后面几行的 "Too many arguments for invoke"，
 # 指着调用点，看着像别处坏了 —— 找错方向要花好几轮。
-# 只收零误报的四条：vararg / for 冒号 / if 赋值 / 全角标点（字符串和注释会先剥掉）。
+# 只收零误报的五条：vararg / for 冒号 / if 赋值 / 全角标点 / 字符串里 $var 紧跟汉字。
+# 后两条是第二、三轮 CI 各抓到一个（`$label还没发过消息` 里的汉字会被当成变量名的一部分；
+# `$label：` 反而安全，所以只有紧跟汉字才中招）。全角那条踩了两次假阳性才写对 ——
+# 误报比漏报危险，一条检查一吵起来，第一个动作就是把它关掉。
 if command -v python >/dev/null 2>&1; then
     python tools/verify_kotlin_syntax.py || fail=1
 else

@@ -470,24 +470,6 @@ class AutoReplyImeService : InputMethodService() {
         // 卡住的往往不是"不会回"，而是"没话可说"（对方回个「嗯」）。
         // 这一页给的是**能直接发出去的提问**，按类分好；点一下就走 replaceAll，
         // 和常用短语同一套语义（整框替换 + 覆盖前备份）。
-        // ── 早安入口 ──
-        //
-        // 场景：昨天聊过、今天一句话没说。这时候最自然的开场就是早上这一句。
-        // **只填草稿**：我们从不代发，所以这里只挑一句填进输入框。
-        // 名单 = 昨天活跃 + 今天还没有我方记录（见 SessionStore.morningPeers）。
-        if (cfg.feature(com.autoreply.app.core.Feature.MORNING)) {
-            addView(
-                TextView(this).apply {
-                    text = "早安 · 昨天聊过还没说话的人"
-                    textSize = 12f
-                    setTextColor(getColor(R.color.ink))
-                    setBackgroundResource(R.drawable.bg_input)
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    setOnClickListener { fillMorning() }
-                }
-            )
-        }
-
         var topicCat = TopicBank.CATS.first()
         val topicList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun fillTopics() {
@@ -559,6 +541,32 @@ class AutoReplyImeService : InputMethodService() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ),
         )
+
+        // ── 早安入口 ──
+        //
+        // 场景：昨天聊过、今天一句话没说。这时候最自然的开场就是早上这一句。
+        // **只填草稿**：我们从不代发，所以这里只挑一句填进输入框。
+        // 名单 = 昨天活跃 + 今天还没有我方记录（见 SessionStore.morningPeers）。
+        //
+        // 位置在 pager **外面**（原来被写在 pageStyle 的 apply 块外，孩子找不到爹 ——
+        // CI 报 Unresolved reference: addView）。放这里是刻意的：早上第一句话不该
+        // 要求人先翻到某一页去找。
+        if (cfg.feature(com.autoreply.app.core.Feature.MORNING)) {
+            root.addView(
+                TextView(this).apply {
+                    text = "早安 · 昨天聊过还没说话的人"
+                    textSize = 12f
+                    setTextColor(getColor(R.color.ink))
+                    setBackgroundResource(R.drawable.bg_input)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    setOnClickListener { fillMorning() }
+                },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(6) },
+            )
+        }
 
         // ── 底部：一句提醒。文案跟着页走，不额外占一行按钮位 ──
         val hint = TextView(this).apply {
