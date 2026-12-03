@@ -126,7 +126,9 @@ def load_rules():
     if len(emoji_bands) < 2:
         raise SystemExit("Persona.kt 里找不到 tone.emoji 的分档（源码结构变了？）")
 
-    m = re.search(r"tone\.emotion <= (\d+)", per)
+    # 感叹号阈值：2026-12-03 从 styleRules 里抽出来做成了 Persona.allowsExclaim()，
+    # 因为「声音体检」也要判同一件事 —— 判据只留一个地方，这里跟着改。
+    m = re.search(r"tone\.emotion > (\d+)", per)
     if not m:
         raise SystemExit("Persona.kt 里找不到 tone.emotion 的阈值（源码结构变了？）")
     emotion_cut = int(m.group(1))

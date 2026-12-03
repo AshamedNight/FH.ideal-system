@@ -300,9 +300,25 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 25. 声音体检的三份实现有没有漂 =="
+# 同一个判断现在写了三份：voice_profile.py（PC）、persona_studio.html（JS）、
+# core/persona/VoiceCheck.kt（App）。三份必然漂，而漂了不报错 —— 只会出现
+# "手机说绿、命令行说红"。这一条把会被复制的东西机器比一遍：
+# 语气词表、三个问句正则、表情码位区间。
+#
+# 同时校验 App 用的那份基线（assets/voice_golden.json）有没有过期 ——
+# 它一旦落后于内置人设，手机上的「声音体检」就会对用户报"与命令行不一致"，
+# 而真正的原因是基线没更新。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_voice_sync.py || fail=1
+    python tools/export_voice_golden.py --check || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」，其余类型错误仍只能靠 CI。"

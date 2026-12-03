@@ -143,6 +143,22 @@ data class Persona(
     val dialogues: List<Dialogue> = emptyList(),
 ) {
 
+    /**
+     * 表情档位那句话 —— 提示词与「声音体检」的**唯一来源**。
+     *
+     * 原来这句 `when` 内联在 [styleRules] 里，体检要判「声明了偶尔带表情、示范里
+     * 一个都没有」就得再抄一份 10/40 的阈值。抄一份就多一个静默漂移点：
+     * 改了提示词那边的档位，体检这边还在按旧档位判，而两边都不报错。
+     */
+    fun emojiBand(): String = when {
+        tone.emoji <= 10 -> "不用表情符号"
+        tone.emoji <= 40 -> "偶尔可以带一两个基础表情（别堆砌）"
+        else -> "可以自然带点基础表情"
+    }
+
+    /** 这个情绪档位给不给感叹号。同样是提示词与体检共用的一条判据。 */
+    fun allowsExclaim(): Boolean = tone.emotion > 35
+
     /** 把语气参数换算成给模型的具体要求。 */
     fun styleRules(maxChars: Int): String = buildString {
         appendLine("说话要求：")
@@ -157,16 +173,12 @@ data class Persona(
             else -> appendLine("- 用词克制、完整，不要网络用语")
         }
         // 形式类的约束合并成一条；表情按 tone.emoji 决定，但波浪号、分点、复述始终禁止。
-        val emojiRule = when {
-            tone.emoji <= 10 -> "不用表情符号"
-            tone.emoji <= 40 -> "偶尔可以带一两个基础表情（别堆砌）"
-            else -> "可以自然带点基础表情"
-        }
+        val emojiRule = emojiBand()
         //
         // 感叹号原来是**无条件禁止**的，这是"说话太正经"最直接的来源：
         // 一条一条全是陈述句，连"真的？！"都写不出来。现在交给 tone.emotion 决定 ——
         // emotion <= 35（克制型人设）照旧不给，其余放一个，但不许连串。
-        val exclaimRule = if (tone.emotion <= 35) "不用感叹号" else "感叹号一条里最多一个，不许连串"
+        val exclaimRule = if (allowsExclaim()) "感叹号一条里最多一个，不许连串" else "不用感叹号"
         appendLine("- $exclaimRule，不用波浪号，$emojiRule，不分点罗列，不复述对方刚说过的话")
         if (tone.catchphrases.isNotEmpty()) {
             appendLine("- 偶尔可以用这些口头禅：" + tone.catchphrases.joinToString("、"))

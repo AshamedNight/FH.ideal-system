@@ -582,8 +582,12 @@ class ReplyEngine(
      * 而且**可以用正则检测**，所以能做成"检测到就重写一次"，而不是只写在提示词里求它别用。
      *
      * 只收真人聊天里几乎不会出现的句式，宁可漏判：误判会白花一次调用。
+     *
+     * 可见性由 private 放宽到 internal：`core/persona/VoiceCheck` 要拿它跑
+     * 「示范句会不会被自己拦下」。让体检**调用真函数**而不是另抄一份判据 ——
+     * PC 侧的 voice_profile.py 只能从源码正则抽，抽错了就假绿。
      */
-    private fun oocOf(
+    internal fun oocOf(
         text: String,
         lastOtherText: String,
         burst: Boolean,

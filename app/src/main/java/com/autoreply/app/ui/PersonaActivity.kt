@@ -21,6 +21,7 @@ import com.autoreply.app.core.persona.KnowledgeItem
 import com.autoreply.app.core.persona.PersonaLoader
 import com.autoreply.app.core.persona.PersonaPresets
 import com.autoreply.app.core.persona.PersonaStore
+import com.autoreply.app.core.persona.VoiceCheck
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -185,6 +186,9 @@ class PersonaActivity : Activity() {
         shotList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(shotList)
         content.addView(ghostButton("＋ 加一条问答") { addShotRow("", "") })
+        // 体检放在这一栏下面，是因为它量的就是上面这些答案：改完一条就能立刻看数。
+        // 以前只有电脑上的 tools/voice_profile.py 能看 —— 而要跨设备的检查最后都没人跑。
+        content.addView(ghostButton("声音体检 · 数一数像不像人") { showVoiceCheck() })
 
         // ---- 行为准则 ----
         content.addView(section("行为准则"))
@@ -312,6 +316,39 @@ class PersonaActivity : Activity() {
             finish()
         }
         return true
+    }
+
+    /**
+     * 声音体检：量一遍现在这份人设的示范句。
+     *
+     * 先落盘再量 —— 否则改完一条还没保存，看到的是上一版的数据，
+     * 而人只会记住"我明明改了，数字没动"。
+     *
+     * 它只回答一件事：**声明和示范是否一致**。模型学的是这里几十条示范，
+     * 不是 `emoji:18` 这种整数；两者打架时示范永远赢。
+     */
+    private fun showVoiceCheck() {
+        if (!persist(exitAfter = false)) return
+
+        val persona = PersonaLoader.resolve(this, AppConfig(this)).persona
+        val report = VoiceCheck.of(this, persona)
+        if (report == null) {
+            AlertDialog.Builder(this)
+                .setTitle("声音体检")
+                .setMessage(
+                    "这份人设还没有「我回」的样例，没有东西可量。\n\n" +
+                        "在上面填几组「对方说 / 我回」，或者换一份带样例的预设。",
+                )
+                .setPositiveButton("知道了", null)
+                .show()
+            return
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("声音体检")
+            .setMessage(report.text())
+            .setPositiveButton("知道了", null)
+            .show()
     }
 
     /**

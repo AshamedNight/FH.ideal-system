@@ -1,0 +1,56 @@
+{
+  "_note": "声音指标基线，由 tools/export_voice_golden.py 生成，别手改。App 的「声音体检」会拿它和自己算的数对账；不一致时先怀疑这份基线（它是从 .kt 源码正则抽词表复刻的，App 那份调的是真函数）。",
+  "max_chars": 35,
+  "personas": {
+    "小张（淄博）": {
+      "samples": 49,
+      "len_mean": 15.8,
+      "len_median": 13,
+      "len_p90": 26,
+      "len_max": 37,
+      "q_pct": 20.41,
+      "mood_per100": 4.65,
+      "emoji_pct": 4.08,
+      "exclaim_pct": 2.04,
+      "wave_pct": 0.0,
+      "ellipsis_pct": 0.0,
+      "period_pct": 0.0,
+      "burst_single_pct": 50.0,
+      "burst_max_run": 2,
+      "moods": {
+        "TIRED": 2,
+        "ANNOYED": 1,
+        "SAD": 2,
+        "HAPPY": 1,
+        "COLD": 1,
+        "NEUTRAL": 27
+      },
+      "ooc_dirty": 0
+    },
+    "小陈大夫": {
+      "samples": 57,
+      "len_mean": 12.68,
+      "len_median": 12,
+      "len_p90": 23,
+      "len_max": 36,
+      "q_pct": 31.58,
+      "mood_per100": 3.6,
+      "emoji_pct": 3.51,
+      "exclaim_pct": 1.75,
+      "wave_pct": 0.0,
+      "ellipsis_pct": 0.0,
+      "period_pct": 0.0,
+      "burst_single_pct": 21.43,
+      "burst_max_run": 2,
+      "moods": {
+        "TIRED": 4,
+        "ANNOYED": 1,
+        "SAD": 1,
+        "HAPPY": 1,
+        "COLD": 1,
+        "NEUTRAL": 24
+      },
+      "ooc_dirty": 0
+    }
+  }
+}
