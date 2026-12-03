@@ -395,6 +395,12 @@ def load_cases():
 
 
 def print_report(res, title="打分"):
+    # 0 条时别打分：算出来是 15.0（整批惩罚那 15% 还在），
+    # 看着像"这版人设很糟"，其实是一条都没生成出来 —— 完全是两回事。
+    if res["n"] == 0:
+        print(f"\n=== {title}：没有一条生成成功，不打分 ===\n")
+        print("  这不是人设的问题。查三件事：中转额度（429 quota）、接口地址、模型名。")
+        return
     print(f"\n=== {title}：{res['total']} 分（{res['n']} 条，单条均分 {res['avg_case']}）===\n")
     bad = sorted(res["items"], key=lambda x: x["score"])
     for it in bad[:12]:
@@ -500,7 +506,7 @@ def build_system(p, max_chars=35):
     return "\n".join(b)
 
 
-def chat(base, key, model, system, user, temperature, timeout=40, tries=4):
+def chat(base, key, model, system, user, temperature, timeout=20, tries=3):
     """调一次模型。
 
     带重试是因为**限流不是故障**：中转（尤其 cpolar 这类隧道）常常一分钟只放几个
@@ -561,13 +567,23 @@ def gen_for(persona_path, cases, args, tag):
     system = build_system(p)
     temp = float(p.get("tone", {}).get("temperature", 0.75))
     rows, raw = [], []
+    streak = 0
     for c in cases[: args.limit]:
         user = f"对方刚说：「{c['peer']}」\n现在写一条回复，只写你要发的字，不要任何解释。"
         try:
             reply = chat(args.base_url, args.key, args.model, system, user, temp)
         except SystemExit as e:
             print(f"  [{c['id']}] 失败：{e}")
+            streak += 1
+            # 连续失败就中止，别把剩下的用例一条条等完。
+            # 实测：中转额度用尽后会持续返回 429，30 条能卡 15 分钟以上，
+            # 而且拿不到任何新数据 —— 那不是"再等等就好"，是"今天没有了"。
+            if streak >= 3:
+                print(f"\n连续 {streak} 条失败，中止本轮。"
+                      "中转大概限额用完或挂了：隔一阵再跑，或用 --limit 减到 5 条先探路。")
+                break
             continue
+        streak = 0
         rows.append((c, reply))
         raw.append({"id": c["id"], "peer": c["peer"], "reply": reply})
         print(f"  [{tag}] {c['id']:<12} {reply[:30]}")

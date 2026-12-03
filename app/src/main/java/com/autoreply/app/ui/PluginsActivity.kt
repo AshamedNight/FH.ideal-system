@@ -225,7 +225,13 @@ class PluginsActivity : Activity() {
                 on -> getColor(R.color.chip_on_text)
                 else -> getColor(R.color.ink_soft)
             },
-        ) { /* 整行已经处理点击，这里只是视觉 */ })
+        ) { /* 整行已经处理点击，这里只是视觉 */ }.apply {
+            // 必须把点击监听置空：TextView 默认 clickable，会**吃掉**点击事件，
+            // 整行的监听就收不到了 —— 用户点「已开」两个字没反应，
+            // 还以为开关坏了。它只是状态显示，不参与交互。
+            setOnClickListener(null)
+            isClickable = false
+        })
         card.addView(head)
 
         card.addView(TextView(this).apply {

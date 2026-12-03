@@ -133,6 +133,10 @@ class MainActivity : Activity() {
 
         // 插件：功能的开关页。放在首页只给一个小方块 ——
         // 它是"装完之后调一次、之后几个月不碰"的地方，和「问一句」同一类。
+        //
+        // 这个入口**没有闸门**，故意的：它是唯一能把关掉的功能开回来的地方。
+        // 如果它自己也能被关，用户点完「基础」再想开个功能就找不到门了。
+        // 所以 Features 里也没有对应项 —— 不是漏了，是不能有。
         findViewById<Button>(R.id.btn_plugins).setOnClickListener {
             startActivity(Intent(this, PluginsActivity::class.java))
         }
