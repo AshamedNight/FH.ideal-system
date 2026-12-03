@@ -51,6 +51,7 @@ PERSONA_DIR = os.path.join(ROOT, "app", "src", "main", "assets", "personas")
 KT_SRC = os.path.join(ROOT, "app", "src", "main", "java")
 APP_CONFIG = os.path.join(KT_SRC, "com", "autoreply", "app", "core", "AppConfig.kt")
 PERSONA_KT = os.path.join(KT_SRC, "com", "autoreply", "app", "core", "persona", "Persona.kt")
+EMOTION_KT = os.path.join(KT_SRC, "com", "autoreply", "app", "core", "persona", "Emotion.kt")
 
 # 表情：基础表情 + 颜文字常用符号 + 变体选择符
 RE_EMOJI = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u2190-\u21FF\uFE0F\u2764]")
@@ -131,6 +132,7 @@ def load_rules():
         "emoji_bands": emoji_bands,
         "emotion_cut": emotion_cut,
         "length_uses": length_uses,
+        "moods": load_moods(),
     }
 
 
@@ -143,6 +145,75 @@ def emoji_band_text(bands, value):
     if len(bands) > 1 and value <= bands[1]:
         return "偶尔可以带一两个基础表情（别堆砌）"
     return "可以自然带点基础表情"
+
+
+# ---------------------------------------------------------------- 情绪词表
+
+RE_KT_STR = re.compile(r'"([^"]*)"')
+
+
+def load_moods():
+    """从 Emotion.kt 抽出情绪词表，**复刻 moodOf 的判定顺序**。
+
+    为什么值得复刻：补示范句的时候，人本能补的是「爱好 / 工作 / 边界」这些信息点，
+    情绪句一条不加。但 Emotion 段要求「她喊累时必须先接住」，而 few_shot 里
+    没有任何一条喊累的示范 —— 模型只能照 Emotion 段给的通用句走，
+    于是五个人设的回复听起来是同一个人。
+
+    判序必须和 Kotlin 一模一样（SAD > ANNOYED > TIRED > HAPPY > COLD），
+    否则这里报「已覆盖」、真机走的是另一个分支，检查就白做了。
+    """
+    src = strip_comments(read(EMOTION_KT))
+
+    def words(name):
+        m = re.search(r"\b" + name + r"\s*=\s*(?:listOf|setOf)\(([\s\S]*?)\)", src)
+        if not m:
+            raise SystemExit("Emotion.kt 里找不到 %s（源码结构变了？）" % name)
+        return RE_KT_STR.findall(m.group(1))
+
+    table = {n: words(n) for n in ("SAD_WORDS", "ANNOYED_WORDS", "TIRED_WORDS", "HAPPY_WORDS")}
+    cold = set(words("COLD_WHOLE"))
+
+    m = re.search(r"bare\.length <= (\d+)", src)
+    if not m:
+        raise SystemExit("Emotion.kt 里找不到冷淡判据的长度阈值（源码结构变了？）")
+    cold_max = int(m.group(1))
+
+    # 哪几种情绪「不能给建议、不能提问」。从 needsComfort 函数体里抽，
+    # 不硬编码 —— 以后加一种情绪，这里自动跟着变。
+    # 函数体是换行写的（`=\n        mood == ...`），所以取到下一个空行，不能只取一行。
+    m = re.search(r"fun needsComfort\(mood: Mood\): Boolean\s*=([\s\S]*?)\n\n", src)
+    if not m:
+        raise SystemExit("Emotion.kt 里找不到 needsComfort（源码结构变了？）")
+    needs_comfort = re.findall(r"Mood\.(\w+)", m.group(1))
+    if not needs_comfort:
+        raise SystemExit("needsComfort 里没解析出任何 Mood 分支（源码结构变了？）")
+
+    return {
+        "table": table,
+        "cold": cold,
+        "cold_max": cold_max,
+        "needs_comfort": needs_comfort,
+    }
+
+
+def mood_of(text, moods):
+    """复刻 Emotion.moodOf。判序与 Kotlin 一致，改一处必须改两处。"""
+    t = (text or "").strip()
+    if not t:
+        return "NEUTRAL"
+    for name, label in (
+        ("SAD_WORDS", "SAD"),
+        ("ANNOYED_WORDS", "ANNOYED"),
+        ("TIRED_WORDS", "TIRED"),
+        ("HAPPY_WORDS", "HAPPY"),
+    ):
+        if any(w in t for w in moods["table"][name]):
+            return label
+    bare = t.strip("，。！？、～~… \t\n")
+    if len(bare) <= moods["cold_max"] and bare in moods["cold"]:
+        return "COLD"
+    return "NEUTRAL"
 
 
 # ---------------------------------------------------------------- 取样
@@ -324,7 +395,55 @@ def check_one(name, persona, rules):
     else:
         print("  ok    句末句号 %.0f%%（像人打的字）" % d["period_end_pct"])
 
-    print("[3] 代码接线")
+    # [3] 情绪覆盖：对方这句话带什么情绪，有没有一条示范教怎么接。
+    #
+    # 这一节的存在理由，是补完示范之后发现的：原来的 few_shot 全是「信息类」
+    # （你是哪里人 / 喜欢吃什么 / 加个微信吧），对方哪天真喊累了，模型手上
+    # 没有一条"喊累时这个人是怎么接的"示范，只能照 Emotion 段那五句通用反应走。
+    # 于是同一套 Prompt 下，五个人设在"接情绪"这件事上听起来是同一个人。
+    print("[3] 情绪覆盖（对方这句话的情绪，有没有一条示范教怎么接）")
+    fs = persona.get("few_shot") or []
+    if len(fs) < 8:
+        print("  info  只有 %d 条 few_shot，样本太少，覆盖检查跳过" % len(fs))
+    else:
+        buckets = {}
+        for e in fs:
+            buckets.setdefault(mood_of(e.get("q", ""), rules["moods"]), []).append(e)
+        missing = 0
+        for key, human in (("TIRED", "累/忙"), ("ANNOYED", "烦/气"),
+                           ("SAD", "难受/委屈"), ("HAPPY", "高兴"), ("COLD", "回得很淡")):
+            got = buckets.get(key, [])
+            # 「必须有一条」的档位跟 needsComfort 走，另加 HAPPY：
+            # 光会接坏情绪、不会跟着高兴，是另一种不像人。
+            must = (key in rules["moods"]["needs_comfort"]) or key == "HAPPY"
+            if got:
+                eg = "、".join("「%s」" % x["q"] for x in got[:2])
+                print("  ok    %-9s %-9s %d 条  例：%s" % (key, human, len(got), eg))
+            elif must:
+                print("  warn  %-9s %-9s 0 条 —— Emotion 要求这种时候先接住，但没有一条示范"
+                      % (key, human))
+                missing += 1
+            else:
+                print("  info  %-9s %-9s 0 条（可选）" % (key, human))
+        print("        %-9s %-9s %d 条（信息类，正常，不用补）"
+              % ("NEUTRAL", "陈述/提问", len(buckets.get("NEUTRAL", []))))
+        warns += missing
+
+        # 该接住的时候，示范却在盘问。
+        #
+        # 这一条是补完情绪示范才看清的：小陈原来两条 TIRED 示范是
+        # 「刚加完班，累死了还没吃饭」→「准备回家做饭还是什么呀？不吃了吗？」
+        # 对方在最需要被接一下的时候，收到的是一张问卷 —— 而 needsComfort 的语义
+        # 恰恰是「不能给建议、不能提问」。示范和机制直接相反，模型学示范。
+        for key in rules["moods"]["needs_comfort"]:
+            for e in buckets.get(key, []):
+                a = e.get("a", "")
+                if a.count("？") + a.count("?") >= 2:
+                    print("  warn  %-9s 示范「%s」→「%s」：这种时候连问 %d 个问题"
+                          % (key, e.get("q", ""), a, a.count("？") + a.count("?")))
+                    warns += 1
+
+    print("[4] 代码接线")
     uses = rules["length_uses"]
     if uses:
         where, line_no, code = uses[0]
