@@ -414,8 +414,27 @@ def parse_pairs(text):
     return cases
 
 
-def load_cases():
-    return json.loads(CASES_FILE.read_text(encoding="utf-8"))["cases"]
+def load_cases(split="dev"):
+    """读考题。`split` 取值 dev / holdout / all。
+
+    ## 为什么要分两半（达尔文 3.0 的「留出集验收」）
+
+    你对着同一批题改了五版人设，第五版肯定会比第一版"更适合这批题" ——
+    哪怕它其实没变好，只是你不知不觉把题背下来了。
+    这种改进一换人就消失，而你看不出来，因为成绩单一直很好看。
+
+    所以：**dev 用来迭代，holdout 只用来验收**。
+
+    规矩只有一条，但它是这套东西的全部：**为了 holdout 变好去改 holdout 的题，
+    它就不再是 holdout。** 技术拦不住这件事，所以只能写在这里、写在报告里。
+
+    没标 `split` 的默认算 dev —— 新加的题先进开发集，
+    用过一段时间（确认它考的是真问题、不是一次偶然）再挪进留出集。
+    """
+    raw = json.loads(CASES_FILE.read_text(encoding="utf-8"))["cases"]
+    if split == "all":
+        return raw
+    return [c for c in raw if c.get("split", "dev") == split]
 
 
 # ---------------------------------------------------------------------------
@@ -624,7 +643,7 @@ def gen_for(persona_path, cases, args, tag):
 
 
 def cmd_gen(args):
-    cases = load_cases()
+    cases = load_cases(getattr(args, "split", "dev") or "dev")
     raw, res = gen_for(args.persona, cases, args, Path(args.persona).stem)
     Path(args.out).write_text(
         "\n".join(json.dumps(x, ensure_ascii=False) for x in raw), encoding="utf-8")
@@ -658,9 +677,14 @@ def persona_size(path):
 
 
 def cmd_run(args):
-    cases = load_cases()
+    split = getattr(args, "split", "dev") or "dev"
+    cases = load_cases(split)
     margin = args.margin
-    print(f"考题 {len(cases[:args.limit])} 条 × 2 版\n")
+    print(f"考题 {len(cases[:args.limit])} 条 × 2 版〔{split} 集〕\n")
+    if split == "holdout":
+        print("  这是**留出集**：只用来看「改完到底有没有真的变好」。")
+        print("  为让它变好去改这里任何一条的 forbid，它就不再是留出集了 ——")
+        print("  那之后的分数只说明你背会了这几道题。\n")
 
     print("① 老版本")
     _, base = gen_for(args.active, cases, args, "old")
@@ -731,6 +755,9 @@ def main():
             p.add_argument("--apply", action="store_true", help="判定 KEEP 时真的覆盖过去")
         p.add_argument("--limit", type=int, default=30)
         p.add_argument("--margin", type=float, default=3.0)
+        # 迭代用 dev、验收用 holdout。默认 dev —— 日常改人设不该动留出集。
+        p.add_argument("--split", choices=("dev", "holdout", "all"), default="dev",
+                       help="用哪一半考题：dev（迭代，默认）/ holdout（验收）/ all")
         p.add_argument("--sleep", type=float, default=1.2,
                        help="每条之间等几秒。中转限流严时调到 3~4")
         p.add_argument("--base-url", default=os.environ.get("RATCHET_BASE_URL", ""))

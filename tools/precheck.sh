@@ -355,9 +355,19 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 30. 引用的文件还在不在 =="
+# 搬自达尔文 3.0 的 `darwin.py check`（四条里我们唯一缺的那条）：
+# precheck → 脚本、Kotlin → assets、脚本 → 脚本。
+# 这类错没有任何症状 —— 脚本改名后这一步会安静地跳过，你以为检查过了。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_refs.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」「开场白续发」「素材落位」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」「开场白续发」「素材落位」「引用完整性」，其余类型错误仍只能靠 CI。"
