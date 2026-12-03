@@ -25,6 +25,12 @@
 
 - 改函数名要全局搜：`label()` → `mono()` 漏了顶栏，CI 报 Unresolved reference。
 - 不要把标点当"拼接符"（`joinToString("。")`）。
+- **WebView 里 alert / file input / a.download 全是静默失效**：不报错、不留日志、
+  只是"点了没反应"。装本地网页必须接管 onJsAlert + onJsConfirm +
+  onShowFileChooser，导出改走 @JavascriptInterface。接缝靠
+  `tools/verify_studio_app.py`（precheck 26）比对名字，编译检查不到。
+- 网页进 APK 只留一份真源（`tools/`），构建时复制进 assets；仓库不留副本，
+  否则改了网页忘了同步就是两套判据。
 
 ## 情绪与"像不像人"
 
