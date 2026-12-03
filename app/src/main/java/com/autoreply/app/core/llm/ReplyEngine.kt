@@ -1,6 +1,7 @@
 package com.autoreply.app.core.llm
 
 import com.autoreply.app.core.AppConfig
+import com.autoreply.app.core.persona.Emotion
 import com.autoreply.app.core.persona.Persona
 import kotlin.random.Random
 
@@ -123,6 +124,13 @@ class ReplyEngine(
          * 只在她隔了几小时以上说的才会被取到（见 SessionStore.takeDetail）。
          */
         detail: String = "",
+        /**
+         * 你们不是第一次聊（"第一次是 12 天前，上次是 3 天前"）。
+         *
+         * 空串表示第一次聊、或者认不出是同一个人 —— 那时宁可不说，
+         * 也不能对着陌生人讲"好久不见"。
+         */
+        recap: String = "",
     ): Result {
         if (turns.isEmpty()) {
             return Result.Blocked("没有对话消息")
@@ -297,9 +305,19 @@ class ReplyEngine(
         //
         // 现在的规矩：对方刚说了有信息量的话 → 只许顺着追问（不给题库）；
         // 只有对方回"嗯/好的"这种没法追的短句，才允许换题，且只给 3 条。
+        // 对方在喊累 / 生气 / 难受时不提问。
+        //
+        // 原来这件事只靠 buildUser 里一句"例外：不要提问"兜着，但 system 末尾和
+        // user 最后一行都在催"必须真的写出来" —— 三处指令互相打架，
+        // 模型只会挑最响的那句执行，于是"我累死了"换来一句"你平时几点下班"。
+        // 这里直接从源头把提问模式关掉，三处就不再矛盾。
+        //
+        // 跟进项（她说过"明天面试"）例外：那件事有时效，问进展不算跑题。
+        val mood = if (!reengage && last != null) Emotion.moodOf(last.text) else Emotion.Mood.NEUTRAL
         val askMode = when {
             !ask -> AskMode.NONE
             followup.isNotBlank() -> AskMode.FOLLOWUP
+            Emotion.needsComfort(mood) -> AskMode.NONE
             else -> {
                 val bare = turns.lastOrNull { it.fromOther }?.text.orEmpty()
                     .replace(Regex("""[\s\p{Punct}，。！？、～~…]"""), "")
@@ -311,7 +329,8 @@ class ReplyEngine(
             AskMode.FOLLOWUP -> lastAskNote = "会问（跟进：${followup.take(12)}）"
             AskMode.ON_TOPIC -> lastAskNote = "会问（紧扣当前话题）"
             AskMode.CHANGE_TOPIC -> lastAskNote = "会问（对方话少，换题钩子）"
-            AskMode.NONE -> Unit
+            AskMode.NONE ->
+                if (Emotion.needsComfort(mood)) lastAskNote = "不追问（对方在喊累/难受，先接情绪）"
         }
 
         // ---- 回扣（callback）：长对话里最"亮"的一下 ----
@@ -346,6 +365,7 @@ class ReplyEngine(
         val history = buildHistory(turns)
         val baseUser = buildUser(
             turns, burst, facts, askMode, followup, goodReplies, reengage, recall, shortTurn, detail,
+            recap,
         )
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
@@ -571,15 +591,20 @@ class ReplyEngine(
         tags.firstOrNull { text.contains(it) }?.let { return "像客服套话「$it」" }
         if (LIST_MARKER.containsMatchIn(text)) return "分点罗列（真人发微信不列 1. 2. 3.）"
 
-        // ② 违背人设标点：波浪号、连感叹号、刷「哈」始终拦截；
-        // 表情符号仅在 tone.emoji <= 10 且对方近期消息没带表情时拦截 ——
+        // ② 违背人设标点：波浪号始终拦；表情符号仅在 tone.emoji <= 10 且对方近期消息没带表情时拦 ——
         // 对方发了表情（单发或夹在句子里，如 🌙绿泡泡）时，允许直接用真实表情呼应，
         // 避免逼着模型在重写时把表情翻译成英文单词（如 moon）。
         if (text.contains('~') || text.contains('～')) return "用了波浪号"
         if (persona.tone.emoji <= 10 && !peerUsedEmoji && EMOJI.containsMatchIn(text)) {
             return "用了表情符号"
         }
-        if (text.contains("!!") || text.contains("！！")) return "连用感叹号"
+        // 感叹号与「哈哈」从"出现即拦"改成"刷屏才拦"（2026-12-03）。
+        //
+        // 这两样是中文聊天里最便宜的情绪出口：「真的？！」「哈哈哈哈」本身就是真人写法。
+        // 原先 `!!` 一出现就判破功，模型为了不被重写，干脆一条感叹号都不写 ——
+        // 于是每条都是陈述句，用户的原话是"说话太正经、没有情绪"。
+        // 现在只拦"堆"：三个以上感叹号、六个以上哈。
+        if (BIG_EXCLAIM.containsMatchIn(text)) return "堆感叹号"
         if (BIG_LAUGH.containsMatchIn(text)) return "刷「哈哈哈哈」"
 
         // ③ 鹦鹉学舌：直接照搬对方 8 个字以上
@@ -758,6 +783,14 @@ class ReplyEngine(
         // 语气调整的注意力远强于埋在 system 顶部。
         appendLine()
         appendLine(persona.styleRules(maxChars))
+
+        // 情绪层。只用 tone.emotion 决定，不含任何随时间/对话变化的内容 ——
+        // 同一个人设下这段永远一样，前缀缓存照样命中。
+        //
+        // 放在 styleRules **之后**：styleRules 管"多长、多正式"，这段管"有没有反应"，
+        // 后者是更细的动作，紧跟着读才不会被前面的字数要求盖过去。
+        appendLine()
+        appendLine(Emotion.systemBlock(persona.tone.emotion))
 
         // 不重复提问。这条规则是固定的，不随对话变 —— 前缀缓存照样能命中。
         //
@@ -1005,6 +1038,16 @@ class ReplyEngine(
         recall: String? = null,
         shortTurn: Boolean = false,
         detail: String = "",
+        /**
+         * 你们不是第一次聊：第一次是哪天、上次隔了多久。
+         *
+         * 只给**时间关系**，不给"聊了什么" —— 聊过的内容已经在 [facts] 里，
+         * 这里再说一遍就是啰嗦。空白表示"第一次聊"或者数据不够，不注入这一段。
+         *
+         * 这一项是用户问的"能不能像真人那样记得你"的落地：真人会记得"咱俩前两天才聊过"，
+         * 但**只在真的聊过时才说**。见 SessionStore.recapLine。
+         */
+        recap: String = "",
     ): String = buildString {
         // 现在几点。放这里而不是 system：system 变动会让整段缓存失效（见上面的注释）。
         // 模型自己没有时钟，不说的话它早上九点也在讲"刚下班"。
@@ -1046,6 +1089,25 @@ class ReplyEngine(
             appendLine(
                 "和当前话题相关时才自然带一句，别逐条复述、别像查户口。" +
                     "如果最近的对话和上面不一致，以最近的对话为准。"
+            )
+            appendLine()
+        }
+
+        // 你们不是第一次聊。**只给时间关系**，不给"聊了什么"（那在 facts 里）。
+        //
+        // 真机场景：对方隔了十几天又冒一句"在吗"。真人这时会说"好久没见你上线了"，
+        // 模型却像第一次见 —— 因为提示词里没有任何"我们认识多久"的信息。
+        //
+        // 但这段必须压住编造：模型特别喜欢顺着"聊过"往"见过面""加过微信"上编，
+        // 而那几句话是**真的会出事**的（对方一追问就露，还涉及平台风控）。
+        // 所以这里只认两个时间数字，别的都不许它自己补。
+        if (recap.isNotBlank()) {
+            appendLine("# 你们之前聊过（这不是第一次）")
+            appendLine(recap)
+            appendLine(
+                "想提就顺嘴带一句（比如隔了几天、最近没怎么上线），不想提就正常聊，" +
+                    "别一开口就复盘。只能用上面这个时间；" +
+                    "别编造见过面、私下联系、送过东西这类没发生过的事。"
             )
             appendLine()
         }
@@ -1202,6 +1264,19 @@ class ReplyEngine(
             appendLine()
         }
 
+        // 对方这条是什么情绪。放 user 末尾（紧贴最终指令之前）：
+        // 情绪判断是"这一条怎么接"，埋在人设和样例中间会被短句语感盖过去。
+        //
+        // 为什么值得单独判一次：同一个"累"，接成「那你要早点休息」和「别啊，今天别硬撑了」
+        // 是两种人。前者是模型最省力的写法，也是用户说的"太正经"。
+        if (!reengage && lastOther != null) {
+            val hint = Emotion.userHint(Emotion.moodOf(lastOther.text))
+            if (hint.isNotEmpty()) {
+                appendLine(hint)
+                appendLine()
+            }
+        }
+
         // 说话风格（TalkStyle）：放 user 末尾（紧贴最终指令之前），既保护 system 前缀缓存，
         // 又避免被 3000 字人设样例淹没，切「温柔 / 俏皮 / 高冷 / 直接」体感立刻明显。
         val styleHint = TalkStyle.hintOf(config.talkStyle)
@@ -1319,7 +1394,10 @@ class ReplyEngine(
         private val EMOJI = Regex("[\uD83C-\uDBFF\uDC00-\uDFFF\u2600-\u27BF\u2B50]")
         private val EMOJI_STRIP = Regex("[\uD83C-\uDBFF\uDC00-\uDFFF\u2600-\u27BF\u2B50\uFE0E\uFE0F\u200D\\s]+")
         private val BRACKET_EMOJI_ONLY = Regex("""^(\[[^\[\]]{1,8}\]\s*)+$""")
-        private val BIG_LAUGH = Regex("哈{4,}")
+        /** 三个以上感叹号才算刷屏。一个两个是情绪，不是毛病。 */
+        private val BIG_EXCLAIM = Regex("[!！]{3,}")
+        /** 六个以上「哈」才算刷屏。四个五个（"哈哈哈哈"）是正常笑。 */
+        private val BIG_LAUGH = Regex("哈{6,}")
         private val BOT_SELF_EXPOSE = Regex("""(我是|是个|当成|像个|AI|人工智能|自动回复)\s*机器人""")
 
         /**

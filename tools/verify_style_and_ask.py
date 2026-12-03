@@ -29,7 +29,8 @@ LIST_MARKER = re.compile(r"(?m)^\s*[1-3][.、]")
 EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50]")
 EMOJI_STRIP = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50\uFE0E\uFE0F\u200D\\s]+")
 BRACKET_EMOJI_ONLY = re.compile(r"^(\[[^\[\]]{1,8}\]\s*)+$")
-BIG_LAUGH = re.compile(r"哈{4,}")
+BIG_LAUGH = re.compile(r"哈{6,}")
+BIG_EXCLAIM = re.compile(r"[!！]{3,}")
 BOT_SELF_EXPOSE = re.compile(r"(我是|是个|当成|像个|AI|人工智能|自动回复)\s*机器人")
 CJK_CHAR = re.compile(r"[\u4E00-\u9FFF]")
 DELIMITED_SHORTCODE = re.compile(r"(?::([a-zA-Z0-9_+]{2,20}):|\[([a-zA-Z0-9_+]{2,20})\]|/:([a-zA-Z0-9_+]{2,20})(?![a-zA-Z0-9_]))")
@@ -137,8 +138,8 @@ def ooc_of(text: str, last_other: str, burst: bool = False, emoji: int = 0, reen
         return "用了波浪号"
     if emoji <= 10 and not peer_used_emoji and EMOJI.search(text):
         return "用了表情符号"
-    if "!!" in text or "！！" in text:
-        return "连用感叹号"
+    if BIG_EXCLAIM.search(text):
+        return "堆感叹号"
     if BIG_LAUGH.search(text):
         return "刷「哈哈哈哈」"
     mine = PUNCT.sub("", text)
@@ -198,7 +199,7 @@ def main():
         ("否定式对比", "这不是钱的问题，而是信任问题", "", True),
         ("客服套话", "我理解你的感受，确实不容易", "", True),
         ("波浪号", "早点睡吧~", "", True),
-        ("刷哈", "哈哈哈哈你也太逗了", "", True),
+        ("刷哈（六个）", "哈哈哈哈哈哈你也太逗了", "", True),
         ("分点罗列", "1. 早点睡\n2. 多喝水", "", True),
         # 照搬对方原句里连续 8 个字（"妈明天去做体"）—— 这是最典型的机械复述
         ("复述对方 8 字", "你妈明天去做体检我陪你去吧", "我妈明天去做体检，我有点担心", True),
@@ -208,6 +209,13 @@ def main():
         ("带口头禅", "说实话我也懒得动", "在干嘛呢", False),
         ("报自己情况", "06的，在淄博读书", "你多大啊", False),
         ("两个感叹号以内不误伤", "行啊，那就这么定", "周末去爬山吗", False),
+        # ---- 情绪出口：感叹号和「哈哈」从"出现即拦"改成"刷屏才拦"（2026-12-03） ----
+        # 这两条是用户反馈"说话太正经"的直接来源：全禁的结果是每条都成了陈述句。
+        ("一个感叹号是情绪", "真的假的！", "我中奖了", False),
+        ("两个感叹号也是情绪", "真的假的！！", "我中奖了", False),
+        ("三个感叹号算刷屏", "真的假的！！！", "我中奖了", True),
+        ("四个哈是正常笑", "哈哈哈哈你也太逗了", "", False),
+        ("五个哈也放行", "哈哈哈哈哈真的", "", False),
     ]:
         got = ooc_of(text, last_other)
         hit = got is not None

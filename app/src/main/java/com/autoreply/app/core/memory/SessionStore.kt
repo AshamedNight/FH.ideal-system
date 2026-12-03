@@ -29,7 +29,7 @@ import com.autoreply.app.core.llm.Turn
 object SessionStore {
 
     private const val DB_NAME = "session_memory.db"
-    private const val DB_VER = 6
+    private const val DB_VER = 7
 
     private class Helper(ctx: Context) :
         SQLiteOpenHelper(ctx.applicationContext, DB_NAME, null, DB_VER) {
@@ -41,6 +41,7 @@ object SessionStore {
                   peer TEXT NOT NULL,
                   last_active INTEGER NOT NULL,
                   msg_count INTEGER NOT NULL,
+                  first_seen INTEGER NOT NULL DEFAULT 0,
                   PRIMARY KEY(pkg, peer)
                 )
                 """.trimIndent()
@@ -131,6 +132,15 @@ object SessionStore {
             if (oldVersion < 3) {
                 runCatching {
                     db.execSQL("ALTER TABLE facts ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0")
+                }
+            }
+            // v6 → v7：会话加"第一次见到这个人"的时刻。
+            // 只用于一句话："你们不是第一次聊，上次是三天前"。
+            // 老库升级出来的行 first_seen=0，下一次 observe 会补成当时的时间 ——
+            // 也就是说升级前的老关系，第一次记录从升级那天算起。宁可少说，不能说错。
+            if (oldVersion < 7) {
+                runCatching {
+                    db.execSQL("ALTER TABLE sessions ADD COLUMN first_seen INTEGER NOT NULL DEFAULT 0")
                 }
             }
             // v5 → v6：事实被"带进提示词多少次"（记忆页用来看哪些记忆是活的）
@@ -301,6 +311,14 @@ object SessionStore {
         runCatching {
             db.beginTransaction()
             try {
+                // first_seen 必须**先读再写**：CONFLICT_REPLACE 是"删了重插"，
+                // 不带上这一列就会把首次时间重置成 0，于是"你们聊了多久"永远是"今天"。
+                val firstSeen = runCatching {
+                    db.query(
+                        "sessions", arrayOf("first_seen"), "pkg=? AND peer=?",
+                        arrayOf(pkg, peer), null, null, null,
+                    ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+                }.getOrDefault(0L).let { if (it > 0L) it else now }
                 db.insertWithOnConflict(
                     "sessions", null,
                     ContentValues().apply {
@@ -308,6 +326,7 @@ object SessionStore {
                         put("peer", peer)
                         put("last_active", now)
                         put("msg_count", turns.size)
+                        put("first_seen", firstSeen)
                     },
                     SQLiteDatabase.CONFLICT_REPLACE,
                 )
@@ -448,6 +467,56 @@ object SessionStore {
             }
         }.getOrNull().orEmpty()
     }
+
+    /**
+     * "你们不是第一次聊"那一句。数据不够就返回空串 —— 空串表示不提。
+     *
+     * ## 只给时间，不给内容
+     *
+     * 内容（她说过什么）已经在 facts / followups 里，这里再说一遍就是啰嗦。
+     * 真人回忆关系时最先冒出来的也恰恰是时间感："咱俩上次聊是好几号吧"。
+     *
+     * ## 什么时候不给
+     *
+     * - 第一次聊、或者上次就是今天：说"好久不见"是纯瞎编；
+     * - 认不出昵称（peer 空）：可能串到别人身上，宁可什么都不说；
+     * - 跨平台：pkg + peer 才是主键，同一个昵称在别的平台是另一个人。
+     *
+     * 老库升级上来的行 first_seen 是 0，这时按"今天第一次记录"处理 ——
+     * 少说一句没关系，说错一句对方立刻能感觉到不对。
+     */
+    fun recapLine(
+        ctx: Context,
+        pkg: String,
+        peer: String,
+        now: Long = System.currentTimeMillis(),
+    ): String {
+        if (pkg.isBlank() || peer.isBlank()) return ""
+        val db = open(ctx) ?: return ""
+        val row = runCatching {
+            db.query(
+                "sessions", arrayOf("first_seen", "last_active"), "pkg=? AND peer=?",
+                arrayOf(pkg, peer), null, null, null,
+            ).use { c -> if (c.moveToFirst()) c.getLong(0) to c.getLong(1) else null }
+        }.getOrNull() ?: return ""
+        val first = if (row.first > 0L) row.first else row.second
+        if (first <= 0L || row.second <= 0L) return ""
+        val daysFirst = ((now - first).coerceAtLeast(0L) / DAY_MS).toInt()
+        val daysLast = ((now - row.second).coerceAtLeast(0L) / DAY_MS).toInt()
+        // 今天刚认识、或者今天刚聊过 —— 没有可说的"关系"
+        if (daysFirst < 2 || daysLast < 2) return ""
+        return "第一次聊是${agoText(daysFirst)}，上次聊是${agoText(daysLast)}。"
+    }
+
+    /** 天数换成人话。精确到天没有意义，模型要的是"多久"这个量级。 */
+    private fun agoText(days: Int): String = when {
+        days >= 60 -> "${days / 30} 个月前"
+        days >= 21 -> "半个多月前"
+        days >= 14 -> "两周前"
+        else -> "$days 天前"
+    }
+
+    private const val DAY_MS = 86_400_000L
 
     /**
      * 某个人的**全部**事实（不过滤置信度）。

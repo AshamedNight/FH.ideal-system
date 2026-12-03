@@ -155,6 +155,11 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         reengage: Boolean = false,
         /** 她提过的一个具体细节（"我妈的血压"），用来问后续。 */
         detail: String = "",
+        /**
+         * 你们之前聊过多久（"第一次是 12 天前，上次是 3 天前"）。
+         * 空串 = 第一次聊或认不出是谁 —— 那就不提，绝不能对陌生人说"好久不见"。
+         */
+        recap: String = "",
     ): Outcome {
         traceBuffer.clear()
 
@@ -265,7 +270,7 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         }
 
         // ---- 4. 生成（内部已过输入边界与禁忌词） ----
-        val result = engine.generate(turns, peer, facts, followup, goodReplies, reengage, detail)
+        val result = engine.generate(turns, peer, facts, followup, goodReplies, reengage, detail, recap)
         val draftRes = when (result) {
             is ReplyEngine.Result.Blocked -> {
                 step("④ 生成：拦下 — ${result.reason}")

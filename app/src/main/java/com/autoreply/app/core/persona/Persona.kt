@@ -24,6 +24,19 @@ data class Tone(
      * 0 表示不传该字段（兼容不认这个参数的中转）。
      */
     val frequencyPenalty: Double = 0.25,
+
+    /**
+     * 情绪外露度（0~100）。**不是"活泼程度"** —— 是"听完先冒一句反应"的强度。
+     *
+     * 0 是"只在必要的时候接情绪"，35 以下连感叹号都不给；
+     * 70 以上允许夸张一点（"我笑死"），但一条最多两处标记。
+     *
+     * 为什么要有这个值：原来的问题不是缺一句"活泼点"，是提示词里
+     * 四条硬约束（不用感叹号 / 不用波浪号 / 连用感叹号判破功 / 20 字上限）
+     * 一起把回复压成了陈述句。加一个可校准的旋钮，比再写十句"要有情绪"有用。
+     * 见 [Emotion.systemBlock]。
+     */
+    val emotion: Int = 65,
 )
 
 data class KnowledgeItem(
@@ -128,13 +141,18 @@ data class Persona(
             tone.formal <= 50 -> appendLine("- 口语为主，别用书面语和成语")
             else -> appendLine("- 用词克制、完整，不要网络用语")
         }
-        // 形式类的约束合并成一条；表情按 tone.emoji 决定，但波浪号、连感叹号、分点、复述始终禁止。
+        // 形式类的约束合并成一条；表情按 tone.emoji 决定，但波浪号、分点、复述始终禁止。
         val emojiRule = when {
             tone.emoji <= 10 -> "不用表情符号"
             tone.emoji <= 40 -> "偶尔可以带一两个基础表情（别堆砌）"
             else -> "可以自然带点基础表情"
         }
-        appendLine("- 不用感叹号堆情绪，不用波浪号，$emojiRule，不分点罗列，不复述对方刚说过的话")
+        //
+        // 感叹号原来是**无条件禁止**的，这是"说话太正经"最直接的来源：
+        // 一条一条全是陈述句，连"真的？！"都写不出来。现在交给 tone.emotion 决定 ——
+        // emotion <= 35（克制型人设）照旧不给，其余放一个，但不许连串。
+        val exclaimRule = if (tone.emotion <= 35) "不用感叹号" else "感叹号一条里最多一个，不许连串"
+        appendLine("- $exclaimRule，不用波浪号，$emojiRule，不分点罗列，不复述对方刚说过的话")
         if (tone.catchphrases.isNotEmpty()) {
             appendLine("- 偶尔可以用这些口头禅：" + tone.catchphrases.joinToString("、"))
         }
@@ -179,6 +197,9 @@ data class Persona(
                         ?.takeIf { !it.isNaN() }?.coerceIn(0.1, 1.2) ?: 0.75,
                     frequencyPenalty = t?.optDouble("frequency_penalty", 0.25)
                         ?.takeIf { !it.isNaN() }?.coerceIn(0.0, 1.0) ?: 0.25,
+                    // 老预设没有这个字段 → 用 65（正常外露）。0 是合法值（刻意克制），
+                    // 所以不能用 `?: 65` 判空，只能靠 optInt 的默认值。
+                    emotion = t?.optInt("emotion", 65)?.coerceIn(0, 100) ?: 65,
                 ),
                 knowledge = o.optJSONArray("knowledge").toKnowledge(),
                 boundaries = o.optJSONArray("boundaries").toStringList(),

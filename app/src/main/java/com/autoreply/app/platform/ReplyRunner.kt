@@ -438,6 +438,9 @@ class ReplyRunner(
                 // 该回访的事（她说"明天面试"这种）。有就强制问一句，不看概率。
                 val dueFollowup = SessionStore.dueFollowup(service, pkg, peer)
                 val goodReplies = SessionStore.goodReplies(service, pkg)
+                // 「你们不是第一次聊」。空串 = 今天刚认识，不提。
+                // 放在 digest 之后：同一轮 observe 刚写进去的会话要能马上读到。
+                val recap = SessionStore.recapLine(service, pkg, peer)
                 // 细节回访：30% 概率挑一条（她 6 小时前说的），挑了就一定用
                 val detail = if (java.util.Random().nextInt(100) < 30) {
                     SessionStore.takeDetail(service, pkg, peer)
@@ -468,6 +471,7 @@ class ReplyRunner(
                     goodReplies = goodReplies,
                     reengage = reengage,
                     detail = detail?.text.orEmpty(),
+                    recap = recap,
                 )
                 // 真的生成了才把它标成"问过"：生成失败（被闸门拦、网络错）时
                 // 不能白白消耗掉一次回访机会。

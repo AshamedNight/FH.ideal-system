@@ -22,6 +22,7 @@
 #  16. 提问模式（顺势追问 / 换题）与破功检测
 #  17. 新平台 dump 的托管能力（按配置复现读取）
 #  18. 人设丰富度（态度/生活碎片/幽默）
+#  19. 情绪层（对方情绪判定 / 关系时间线闸门 / 提示词接缝）
 #
 # 用法：bash tools/precheck.sh
 # 退出码非 0 就别 push。
@@ -225,6 +226,16 @@ else
     say "  （没有 python，跳过）"
 fi
 
+
+say "== 19. 情绪层 =="
+# 情绪判定是"判错不报错"的典型：把「好家伙」判成敷衍、把「积累」判成累，
+# 回复就会对着平静的一句话加油添醋，界面上完全看不出来。
+# 同时验两处接缝：system 有没有挂上情绪段、喊累时提问模式有没有真被关掉。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_emotion.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
 
 echo
 if [ $fail -ne 0 ]; then
