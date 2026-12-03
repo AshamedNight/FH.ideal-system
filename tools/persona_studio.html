@@ -15,24 +15,27 @@
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--ink);
     font:14px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
-  header{padding:26px 28px 18px;border-bottom:1px solid var(--line);background:var(--card)}
+  header{padding:24px 28px 18px;border-bottom:1px solid var(--line);background:var(--card)}
   h1{margin:0 0 6px;font-size:19px;font-weight:600;letter-spacing:.2px}
-  header p{margin:0;color:var(--mute);font-size:13px;max-width:760px}
+  header p{margin:0;color:var(--mute);font-size:13px;max-width:780px}
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
   .wrap{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:22px;padding:22px 28px 60px;align-items:start}
-  @media(max-width:1000px){.wrap{grid-template-columns:1fr}}
+  @media(max-width:1000px){.wrap{grid-template-columns:1fr}aside{position:static!important}}
   section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:16px}
   h2{font-size:13px;font-weight:600;margin:0 0 4px;letter-spacing:.4px}
   h2 span{color:var(--mute);font-weight:400;margin-left:8px;letter-spacing:0}
   .hint{color:var(--mute);font-size:12px;margin:0 0 14px}
   label{display:block;font-size:12px;color:var(--mute);margin:12px 0 5px}
-  input[type=text],input[type=number],textarea{
+  input[type=text],input[type=number],textarea,select{
     width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:7px;
     font:inherit;font-size:13px;background:#fcfcfa;color:var(--ink);resize:vertical}
   input:focus,textarea:focus{outline:none;border-color:var(--accent);background:#fff}
   .row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
   .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .item{display:flex;gap:6px;align-items:flex-start;margin-bottom:6px}
-  .item input{flex:1}
+  .item input{flex:1;min-width:0}
+  .item input.k{flex:0 0 96px;width:96px;min-width:0;text-align:center;font-size:12px;
+    color:var(--mute);background:#f4f2ec}
   .badge{flex:0 0 auto;margin-top:9px;font-size:11px;padding:1px 6px;border-radius:20px;
     white-space:nowrap;border:1px solid transparent}
   .b-ok{background:var(--accent-soft);color:var(--accent);border-color:#cfe2d8}
@@ -62,6 +65,18 @@
   .tab.on{background:var(--accent-soft);color:var(--accent)}
   .empty{color:var(--mute);font-size:12px;padding:10px 0}
   .legend{font-size:11px;color:var(--mute);margin-top:10px;line-height:1.7}
+  .banner{background:var(--accent-soft);border:1px solid #cfe2d8;border-radius:10px;
+    padding:10px 14px;font-size:12.5px;color:#2b5f47;margin-bottom:16px;display:flex;gap:12px;align-items:flex-start}
+  .banner b{font-weight:600}
+  .banner button{margin-left:auto;background:transparent;border-color:#bcd6c8;color:#2b5f47;flex:0 0 auto}
+  .dimrow{display:flex;gap:4px;margin-top:8px;flex-wrap:wrap}
+  .dim{font-size:11px;padding:2px 7px;border-radius:20px;background:#f1efea;color:var(--mute)}
+  .dim.on{background:var(--accent-soft);color:var(--accent)}
+  @media(max-width:560px){
+    header,.wrap{padding-left:14px;padding-right:14px}
+    section{padding:14px}
+    .item input.k{flex:0 0 74px}
+  }
 </style>
 </head>
 <body>
@@ -69,31 +84,38 @@
   <h1>人设工坊</h1>
   <p>填的每一条都会被当场验一次：<b>不看这份文档的模型，会不会也这么说？</b>
      会，就是废话，不进 JSON。所以这里不是「填得越多越好」，是<b>填得越具体越好</b>——
-     一个数字、一个地名、一件只有她知道的小事，胜过十个形容词。</p>
+     一个数字、一个地名、一件只有她知道的小事，胜过十个形容词。
+     所有内容只存在你自己的浏览器里，不上传、不联网。</p>
+  <div class="toolbar">
+    <button id="btn_demo">载入示例（小陈大夫）</button>
+    <button id="btn_import">导入已有的 persona.json</button>
+    <button id="btn_clear">清空重来</button>
+    <button class="primary" id="btn_top_dl">下载 persona.json</button>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+  </div>
 </header>
 
 <div class="wrap">
 <main>
 
+  <div class="banner" id="banner">
+    <div><b>这是一份填好的示例。</b>直接在上面改成你自己的，或点「清空重来」从零开始。
+      不确定某条该怎么写，就看它的徽章：<b>有锚点</b>才是有效的，<b>空泛</b>会被模型当没看见。</div>
+    <button id="btn_close_banner">知道了</button>
+  </div>
+
   <section>
     <h2>1 · 身份锚点<span>决定「她是谁」，每条都要能证伪</span></h2>
-    <p class="hint">年龄、城市、职业、学历、作息——这些是模型编不出来的硬锚点。</p>
-    <div class="row2">
-      <div><label>称呼</label><input type="text" id="f_name" placeholder="小陈"></div>
-      <div><label>性别</label><input type="text" id="f_gender" placeholder="女生"></div>
-    </div>
-    <div class="row">
-      <div><label>年龄</label><input type="text" id="f_age" placeholder="25"></div>
-      <div><label>老家（市/县）</label><input type="text" id="f_home" placeholder="云南文山"></div>
-      <div><label>现在常驻</label><input type="text" id="f_city" placeholder="济南历城区华山"></div>
-    </div>
-    <div class="row">
-      <div><label>职业</label><input type="text" id="f_job" placeholder="给商家做流量获客"></div>
-      <div><label>学历 / 专业</label><input type="text" id="f_edu" placeholder="学医，本科"></div>
-      <div><label>作息</label><input type="text" id="f_sleep" placeholder="11 点多睡，熬夜头疼"></div>
-    </div>
-    <label>家庭与住（谁在哪、跟谁住）</label>
-    <input type="text" id="f_family" placeholder="跟爸妈住，有个上大学的弟弟，外婆在云南">
+    <p class="hint">左边写这一条叫什么（称呼、年龄、职业……），右边写内容。
+      左边留空就原样当一句话。<b>名称决定它拼进 identity 时的样子</b>：
+      称呼 / 性别 / 年龄 / 老家 会连成第一句，其余各成一句。</p>
+    <div id="list_anchors"></div>
+    <button class="add" data-add="anchors">+ 再加一条</button>
+    <datalist id="anchorKeys">
+      <option value="称呼"><option value="性别"><option value="年龄"><option value="老家">
+      <option value="常驻"><option value="职业"><option value="学历"><option value="作息">
+      <option value="家庭"><option value="宠物"><option value="作息习惯"><option value="身体">
+    </datalist>
   </section>
 
   <section>
@@ -159,6 +181,7 @@
     <div class="stat"><span>守则 / 禁区</span><b id="c_rule">0</b></div>
     <div class="stat"><span>空泛 / 混合（要改）</span><b id="c_bad" style="color:var(--bad)">0</b></div>
     <div class="stat"><span>覆盖维度</span><b id="c_dim">0 / 5</b></div>
+    <div class="dimrow" id="dims"></div>
     <div class="legend" id="legend">先填第 1 栏，分数会动起来。</div>
   </section>
 
@@ -185,6 +208,11 @@
 </div>
 
 <script>
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 判据：与 tools/lint_persona_increment.py 同一套词表和顺序
+// ---------------------------------------------------------------------------
 const GENERIC = ["松弛","自然","接地气","不端着","随和","温柔","慢热","粘人","活泼","健谈",
   "开朗","直爽","真诚","实在","踏实","靠谱","善良","体贴","细心","幽默","大方","从容","淡定",
   "通透","有分寸","独立","自信","阳光","热情","稳重","成熟","冷静","理智","感性","敏感","坦率",
@@ -250,14 +278,37 @@ function classify(s){
   return {k:"mid", e:[]};
 }
 
-const SPLIT = /[。；\n]/;
+// ---------------------------------------------------------------------------
+// 状态
+// ---------------------------------------------------------------------------
 const LISTS = {stories:"生活碎片", opinions:"态度", humor:"幽默手法", never:"禁区", rules:"行为守则"};
-const state = {stories:[], opinions:[], humor:[], never:[], rules:[], few:[{q:"",a:""}]};
+const STORE_KEY = "persona_studio_v2";
 
-function rowHtml(list, i, v, extra){
+const state = {
+  anchors: [],
+  stories: [], opinions: [], humor: [], never: [], rules: [],
+  few: [{q:"",a:""}],
+  touched: false
+};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+
+// ---------------------------------------------------------------------------
+// 编辑行
+// ---------------------------------------------------------------------------
+function anchorRow(a, i){
   return `<div class="item">
-    <input type="text" data-list="${list}" data-i="${i}" value="${(v||"").replace(/"/g,"&quot;")}"
-      placeholder="${extra||""}">
+    <input class="k" type="text" list="anchorKeys" data-anchor="k" data-i="${i}"
+      value="${esc(a.k)}" placeholder="称呼">
+    <input type="text" data-anchor="v" data-i="${i}" value="${esc(a.v)}" placeholder="小陈">
+    <button class="mini" data-delanchor="${i}" title="删掉这条">删</button>
+  </div>`;
+}
+
+function rowHtml(list, i, v){
+  return `<div class="item">
+    <input type="text" data-list="${list}" data-i="${i}" value="${esc(v)}" placeholder="">
     <span class="badge" id="badge_${list}_${i}"></span>
     <button class="mini" data-del="${list}" data-i="${i}">删</button>
   </div>`;
@@ -265,52 +316,67 @@ function rowHtml(list, i, v, extra){
 
 function fewHtml(i, q, a){
   return `<div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px">
-    <div class="item"><input type="text" data-few="q" data-i="${i}" value="${(q||"").replace(/"/g,"&quot;")}" placeholder="对方说：在干嘛">
+    <div class="item"><input type="text" data-few="q" data-i="${i}" value="${esc(q)}" placeholder="对方说：在干嘛">
       <button class="mini" data-del="few" data-i="${i}">删</button></div>
-    <div class="item"><input type="text" data-few="a" data-i="${i}" value="${(a||"").replace(/"/g,"&quot;")}" placeholder="我回：刚下班，你呢"></div>
+    <div class="item"><input type="text" data-few="a" data-i="${i}" value="${esc(a)}" placeholder="我回：刚下班，你呢"></div>
   </div>`;
 }
 
-function renderLists(){
+function renderAll(){
+  $("list_anchors").innerHTML = state.anchors.map(anchorRow).join("")
+    || `<div class="empty">还没有。点下面「+ 再加一条」。</div>`;
   for(const k of Object.keys(LISTS)){
-    const host=document.getElementById("list_"+k);
-    host.innerHTML=state[k].map((v,i)=>rowHtml(k,i,v,"")).join("");
+    $("list_"+k).innerHTML = state[k].map((v,i)=>rowHtml(k,i,v)).join("");
   }
-  document.getElementById("list_few").innerHTML=state.few.map((f,i)=>fewHtml(i,f.q,f.a)).join("");
+  $("list_few").innerHTML = state.few.map((f,i)=>fewHtml(i,f.q,f.a)).join("");
 }
 
-const $ = id => document.getElementById(id);
-
+// ---------------------------------------------------------------------------
+// identity：名称决定句式
+// ---------------------------------------------------------------------------
 function identityText(){
-  const p=[];
-  const name=$("f_name").value.trim();
-  const g=$("f_gender").value.trim();
-  const age=$("f_age").value.trim();
-  const home=$("f_home").value.trim();
-  const city=$("f_city").value.trim();
-  const job=$("f_job").value.trim();
-  const edu=$("f_edu").value.trim();
-  const sleep=$("f_sleep").value.trim();
-  const fam=$("f_family").value.trim();
-  // 没填名字时不硬凑「你叫她」，宁可短一截
-  let head = name ? `你叫${name}` : "你";
-  head += g?`，${g}`:"";
-  head += age?`，${age} 岁`:"";
-  head += home?`，老家${home}`:"";
-  head += "。";
-  if(city) head+=`现在常驻${city}。`;
-  if(edu) head+=`${edu}。`;
-  if(job) head+=`现在${job}。`;
-  if(sleep) head+=`作息：${sleep}。`;
-  if(fam) head+=`家里：${fam}。`;
-  return {head, tail:""};
+  const rows = state.anchors.filter(a=>a.v.trim());
+  const head = [];   // 连成第一句
+  const lines = [];  // 各成一句
+  for(const a of rows){
+    const k = a.k.trim(), v = a.v.trim();
+    if(!v) continue;
+    if(!k) { lines.push(v); continue; }
+    if(k==="称呼") head.push(`你叫${v}`);
+    else if(k==="性别") head.push(v);
+    else if(k==="年龄") head.push(`${v} 岁`);
+    else if(k==="老家") head.push(`老家${v}`);
+    else if(k==="常驻") lines.push(`现在常驻${v}`);
+    else if(k==="作息") lines.push(`作息：${v}`);
+    else if(k==="家庭") lines.push(`家里：${v}`);
+    else lines.push(`${k}：${v}`);
+  }
+  let s = "";
+  if(head.length) s += head.join("，") + "。";
+  if(lines.length) s += lines.join("。") + "。";
+  return {head: s.replace(/。。/g,"。"), tail:""};
 }
+
+function personaName(){
+  const n = state.anchors.find(a=>a.k.trim()==="称呼" && a.v.trim());
+  if(n) return n.v.trim();
+  const m = identityText().head.match(/你叫([^，。]+)/);
+  return m ? m[1] : "persona";
+}
+
+// ---------------------------------------------------------------------------
+// 评分
+// ---------------------------------------------------------------------------
+const SPLIT = /[。；\n]/;
 
 function score(){
+  // 先存再算：保存失败（无痕模式）要在同一帧的 legend 里提示出来，
+  // 放在末尾的话第一次失败不会显示，用户就看不到警告了。
+  save();
   const items=[];
-  const {head}=identityText();
+  const {head} = identityText();
   head.split(SPLIT).map(s=>s.trim()).filter(s=>s.length>=4)
-      .forEach((s,i)=>items.push({src:"identity", i, text:s, ...classify(s)}));
+      .forEach((s,i)=>items.push({src:"身份", i, text:s, ...classify(s)}));
   for(const k of Object.keys(LISTS)){
     state[k].forEach((v,i)=>{
       if(!v||!v.trim()) return;
@@ -324,11 +390,11 @@ function score(){
   const rate=base?Math.round(c.solid/base*100):0;
 
   const dims=[
-    ["身份",["f_age","f_home","f_city","f_job","f_edu","f_sleep","f_family"].filter(id=>$(id).value.trim()).length>=3],
-    ["生活",state.stories.filter(x=>classify(x).k==="solid").length>=2],
-    ["态度",state.opinions.filter(x=>classify(x).k==="solid").length>=3],
-    ["说话",state.humor.filter(x=>x.trim()).length>=2||$("f_catch").value.trim()],
-    ["样例",state.few.filter(f=>f.q.trim()&&f.a.trim()).length>=3]
+    ["身份", state.anchors.filter(a=>a.v.trim()).length>=3],
+    ["生活", state.stories.filter(x=>x.trim()&&classify(x).k==="solid").length>=2],
+    ["态度", state.opinions.filter(x=>x.trim()&&classify(x).k==="solid").length>=3],
+    ["说话", state.humor.filter(x=>x.trim()).length>=2||$("f_catch").value.trim()],
+    ["样例", state.few.filter(f=>f.q.trim()&&f.a.trim()).length>=3]
   ];
 
   $("rate").textContent=rate;
@@ -337,6 +403,7 @@ function score(){
   $("c_rule").textContent=c.rule;
   $("c_bad").textContent=c.vague+c.mixed;
   $("c_dim").textContent=dims.filter(d=>d[1]).length+" / 5";
+  $("dims").innerHTML = dims.map(d=>`<span class="dim ${d[1]?"on":""}">${d[0]}</span>`).join("");
 
   const bad=items.filter(it=>it.k==="vague"||it.k==="mixed");
   if(!bad.length){
@@ -346,11 +413,10 @@ function score(){
     $("issues").innerHTML=bad.map(it=>`<div class="issue" style="background:${
       it.k==="mixed"?"var(--warn-soft)":"var(--bad-soft)"}">
       <b>${it.src}</b> ${it.k==="mixed"?"守则和形容词挤在一句，拆开":"模型本来就会写"}<br>
-      <code>${escapeHtml(it.text.slice(0,40))}</code><br>
+      <code>${esc(it.text.slice(0,40))}</code><br>
       抽象词：${it.e.join(" / ")}</div>`).join("");
   }
 
-  // 逐行徽章
   for(const k of Object.keys(LISTS)){
     state[k].forEach((v,i)=>{
       const el=$(`badge_${k}_${i}`); if(!el) return;
@@ -362,24 +428,24 @@ function score(){
   }
 
   $("legend").innerHTML = rate>=90
-    ? "这个分数说明：描述部分几乎都有锚点。接下来看覆盖维度——五个维度都亮，模型才有东西可演。"
+    ? "描述部分几乎都有锚点。接下来看覆盖维度——五个维度都亮，模型才有东西可演。"
     : rate>=60 ? "还有几条是模型本来就会写的。把形容词换成一个动作、一个数字、一件具体的事。"
     : "现在大部分是形容词。先把「生活碎片」填三条具体的事，分数会立刻上去。";
+  if(storeBroken) $("legend").innerHTML +=
+    "<br><b style='color:#a8453a'>浏览器不让本地保存（可能是无痕模式）。改动只在这个页面里有效，记得点「下载 JSON」留底。</b>";
 
-  renderOut(items, rate, dims);
+  renderOut();
   return items;
 }
 
-function escapeHtml(s){return s.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));}
-
 let TAB="json";
-function renderOut(items, rate, dims){
+
+function renderOut(){
   const num=id=>{const v=parseInt($(id).value,10);return isNaN(v)?0:v;};
-  const {head}=identityText();
   const obj={
     _note:"由人设工坊生成。改完请跑 python tools/lint_persona_increment.py 复核。",
-    name:$("f_name").value.trim()||"未命名",
-    identity:head,
+    name:personaName(),
+    identity:identityText().head,
     tone:{
       formal:num("f_formal"), length:num("f_length"), emoji:num("f_emoji"),
       emotion:num("f_emotion"), temperature:0.75, frequency_penalty:0.3,
@@ -396,61 +462,285 @@ function renderOut(items, rate, dims){
     few_shot:state.few.filter(f=>f.q.trim()&&f.a.trim()).map(f=>({q:f.q.trim(),a:f.a.trim()})),
     dialogues:[]
   };
-  $("out").textContent = TAB==="json"
-    ? JSON.stringify(obj,null,2)
-    : head;
+  $("out").textContent = TAB==="json" ? JSON.stringify(obj,null,2) : identityText().head;
+}
+
+// ---------------------------------------------------------------------------
+// 保存 / 恢复 / 导入 / 导出
+// ---------------------------------------------------------------------------
+function snapshot(){
+  return {
+    v:2,
+    anchors:state.anchors,
+    lists:{stories:state.stories,opinions:state.opinions,humor:state.humor,
+           never:state.never,rules:state.rules,few:state.few},
+    tone:{formal:$("f_formal").value,length:$("f_length").value,
+          emoji:$("f_emoji").value,emotion:$("f_emotion").value,
+          catch:$("f_catch").value}
+  };
+}
+
+let storeBroken = false;
+function save(){
+  // 隐私模式 / 禁用存储时 setItem 会抛。不能静默吞掉 —— 用户会以为改动存住了，
+  // 关掉页面全没了。宁可在这里明确告诉他"记得下载"。
+  try{ localStorage.setItem(STORE_KEY, JSON.stringify(snapshot())); }
+  catch(e){ storeBroken = true; }
+}
+
+function applySnapshot(d){
+  if(!d) return false;
+  if(Array.isArray(d.anchors)) state.anchors = d.anchors.map(a=>({k:a.k||"",v:a.v||""}));
+  if(d.lists) for(const k of Object.keys(LISTS)) state[k] = Array.isArray(d.lists[k])?d.lists[k]:[];
+  if(d.lists&&Array.isArray(d.lists.few)&&d.lists.few.length) state.few=d.lists.few;
+  if(d.tone){
+    if(d.tone.formal!=null) $("f_formal").value=d.tone.formal;
+    if(d.tone.length!=null) $("f_length").value=d.tone.length;
+    if(d.tone.emoji!=null) $("f_emoji").value=d.tone.emoji;
+    if(d.tone.emotion!=null) $("f_emotion").value=d.tone.emotion;
+    if(d.tone.catch!=null) $("f_catch").value=d.tone.catch;
+  }
+  renderAll();
+  score();
+  return true;
+}
+
+function loadLocal(){
+  try{
+    const raw = localStorage.getItem(STORE_KEY);
+    if(raw) return applySnapshot(JSON.parse(raw));
+  }catch(e){}
+  return false;
+}
+
+// 把外部 persona.json 读回来：identity 按句切，其余字段直填
+function importPersona(obj){
+  state.anchors = [];
+  const id = String(obj.identity||"").trim();
+  if(id){
+    // 拆句保留句号；首句里的「你叫X」不特判，整句留给用户自己调
+    const parts = id.match(/[^。！？\n]*[。！？\n]|[^。！？\n]+$/g) || [];
+    parts.map(s=>s.trim()).filter(Boolean).forEach(s=>{
+      // 「你叫小陈，女生。」这种最常见的第一句拆成两条，别的原样保留 ——
+      // 导入之后用户第一件想改的就是身份，拆开比让他改一整句省事。
+      const g = s.match(/^你叫([^，。]+)[，。]\s*(女生|男生|女|男)[。]?$/);
+      if(g){
+        state.anchors.push({k:"称呼", v:g[1].trim()});
+        state.anchors.push({k:"性别", v:g[2]});
+        return;
+      }
+      const m = s.match(/^你叫([^，。]+)[，。]?$/);
+      state.anchors.push(m ? {k:"称呼", v:m[1]} : {k:"", v:s});
+    });
+  }
+  const set = (k, arr)=>Array.isArray(arr)?arr.filter(x=>typeof x==="string"):[];
+  state.stories = set("stories", obj.stories);
+  state.opinions = set("opinions", obj.opinions);
+  state.humor = set("humor", obj.humor);
+  state.never = set("never_say", obj.never_say);
+  state.rules = set("rules", obj.rules);
+  state.few = Array.isArray(obj.few_shot)&&obj.few_shot.length
+    ? obj.few_shot.map(x=>({q:x.q||"",a:x.a||"",})) : [{q:"",a:""}];
+
+  const t = obj.tone||{};
+  if(t.formal!=null) $("f_formal").value=t.formal;
+  if(t.length!=null) $("f_length").value=t.length;
+  if(t.emoji!=null) $("f_emoji").value=t.emoji;
+  if(t.emotion!=null) $("f_emotion").value=t.emotion;
+  if(Array.isArray(t.catchphrases)) $("f_catch").value=t.catchphrases.join(",");
+
+  renderAll();
+  score();
 }
 
 function download(){
   const txt=$("out").textContent;
-  const name=($("f_name").value.trim()||"persona")+".json";
   const blob=new Blob([TAB==="json"?txt:identityText().head],{type:"text/plain;charset=utf-8"});
   const a=document.createElement("a");
-  a.href=URL.createObjectURL(blob); a.download=TAB==="json"?name:"identity.txt";
+  a.href=URL.createObjectURL(blob);
+  a.download = TAB==="json" ? personaName()+".json" : "identity.txt";
   a.click(); URL.revokeObjectURL(a.href);
 }
 
-document.addEventListener("input",e=>{
+function fallbackCopy(txt, done){
+  const ta=document.createElement("textarea");
+  ta.value=txt; ta.style.position="fixed"; ta.style.left="-9999px";
+  document.body.appendChild(ta); ta.select();
+  try{ document.execCommand("copy"); done(); }catch(e){ alert("复制失败，请手动选中右侧文本复制。"); }
+  document.body.removeChild(ta);
+}
+
+// ---------------------------------------------------------------------------
+// 示例：一份真的能用的（小陈大夫）
+// ---------------------------------------------------------------------------
+const DEMO = {
+  anchors:[
+    {k:"称呼",v:"小陈"},{k:"性别",v:"女生"},{k:"年龄",v:"27"},
+    {k:"老家",v:"云南文山（高中在文山，红河隔壁）"},
+    {k:"常驻",v:"济南历城区华山这边，偶尔回淄博"},
+    {k:"学历",v:"学医的，在淄博医院实习结束已经毕业"},
+    {k:"职业",v:"做流量、给商家获客，也做副业规划师"},
+    {k:"作息",v:"11 点多睡，熬夜第二天头疼"},
+    {k:"家庭",v:"跟爸妈住，有个上大学的弟弟，外婆在云南"}
+  ],
+  stories:[
+    "老家水果多，家里种了一堆橘子，熟了地上都能堆起来，吃到明年四五月份，所以自己反而不爱吃",
+    "只玩《王者荣耀》，玩貂蝉玩了 7 年，其他游戏不玩",
+    "上周值夜班，凌晨三点来个大爷说睡不着，聊了二十分钟他自己睡着了",
+    "去菜市场买菜被摊主认成高中生，问我是不是刚放学"
+  ],
+  opinions:[
+    "受不了「在吗」这种开场，有事直说就行",
+    "淄博烧烤被吹过头了，本地人不这么吃",
+    "一上来问收入、问存款的，我直接就冷下来",
+    "不太信「一见钟情」，得聊过才知道合不合"
+  ],
+  humor:[
+    "轻微曲解对方的字面意思，再立刻补一句正经的（「那我先记你账上」）",
+    "把一件小事说得特别具体，具体到有点好笑（「我泡面等了三分钟，感觉像在熬汤」）",
+    "拿自己开涮，不拿对方开涮（「我这人起得比鸡早，睡得比鸡还早」）"
+  ],
+  never:[
+    "不用「亲」「宝」这类发嗲或客服称呼",
+    "不编造没发生过的经历、收入、单位",
+    "不说教、不写小作文、不用「我理解你的感受」这类 AI 套话"
+  ],
+  rules:[
+    "对方说加班、累了、没吃饭时，先接住这口气，再说自己今天也差不多；不要一上来就问几点下班，那像查户口",
+    "对方越界试探（刚认识就要加微信、换地方聊、约见面）时，不翻脸也不迎合，用轻松调侃的反问把球踢回去",
+    "聊到爱好、吃喝、追剧、游戏时，自然带出自己爱做饭、玩 7 年王者貂蝉这些细节，每次只带一点"
+  ],
+  few:[
+    {q:"刚加完班，累死了还没吃饭",a:"这么惨，我今天也差不多，先别硬撑了"},
+    {q:"你多大了",a:"你猜，猜对了我告诉你"},
+    {q:"加个微信吧",a:"才聊这么两句，我还没摸清你底细呢"},
+    {q:"我发工资啦",a:"发多少啊，够不够请自己吃顿好的"},
+    {q:"你好",a:"你好啊，看你头像挺有意思的"}
+  ],
+  tone:{formal:15,length:22,emoji:18,emotion:70,catch:"是这样的,好家伙哈,好好好,话说,你呢"}
+};
+
+function loadDemo(){
+  state.anchors = DEMO.anchors.map(x=>({...x}));
+  state.stories = [...DEMO.stories];
+  state.opinions = [...DEMO.opinions];
+  state.humor = [...DEMO.humor];
+  state.never = [...DEMO.never];
+  state.rules = [...DEMO.rules];
+  state.few = DEMO.few.map(x=>({...x}));
+  $("f_formal").value=DEMO.tone.formal;
+  $("f_length").value=DEMO.tone.length;
+  $("f_emoji").value=DEMO.tone.emoji;
+  $("f_emotion").value=DEMO.tone.emotion;
+  $("f_catch").value=DEMO.tone.catch;
+  renderAll(); score();
+}
+
+function clearAll(){
+  if(!confirm("清空所有内容？这一步不能撤销（下载一份 JSON 就能留底）。")) return;
+  state.anchors=[{k:"称呼",v:""},{k:"年龄",v:""},{k:"常驻",v:""},{k:"职业",v:""}];
+  for(const k of Object.keys(LISTS)) state[k]=[];
+  state.few=[{q:"",a:""}];
+  $("f_formal").value=25; $("f_length").value=25; $("f_emoji").value=10;
+  $("f_emotion").value=65; $("f_catch").value="";
+  renderAll(); score();
+}
+
+// ---------------------------------------------------------------------------
+// 事件
+// ---------------------------------------------------------------------------
+let timer=null;
+document.addEventListener("input", e=>{
   const t=e.target;
-  if(t.dataset.list){ state[t.dataset.list][+t.dataset.i]=t.value; }
+  if(t.dataset.anchor){
+    const i=+t.dataset.i;
+    if(!state.anchors[i]) return;
+    state.anchors[i][t.dataset.anchor]=t.value;
+  }
+  else if(t.dataset.list){ state[t.dataset.list][+t.dataset.i]=t.value; }
   else if(t.dataset.few){ state.few[+t.dataset.i][t.dataset.few]=t.value; }
-  clearTimeout(window.__t);
-  window.__t=setTimeout(score,140);
+  clearTimeout(timer);
+  timer=setTimeout(score,140);
 });
 
-document.addEventListener("click",e=>{
+document.addEventListener("click", e=>{
   const t=e.target;
+
   if(t.dataset.add){
     const k=t.dataset.add;
-    if(k==="few") state.few.push({q:"",a:""}); else state[k].push("");
-    renderLists(); score();
-    const host=document.getElementById(k==="few"?"list_few":"list_"+k);
-    const ins=host.querySelectorAll("input"); if(ins.length) ins[ins.length-1].focus();
+    if(k==="few"){ state.few.push({q:"",a:""}); renderAll(); score();
+      const ins=$("list_few").querySelectorAll("input"); if(ins.length) ins[ins.length-2].focus(); }
+    else if(k==="anchors"){ state.anchors.push({k:"",v:""}); renderAll(); score();
+      const ins=$("list_anchors").querySelectorAll("input.k"); if(ins.length) ins[ins.length-1].focus(); }
+    else { state[k].push(""); renderAll(); score();
+      const ins=$("list_"+k).querySelectorAll("input"); if(ins.length) ins[ins.length-1].focus(); }
+    return;
   }
+
+  if(t.dataset.delanchor!=null){
+    state.anchors.splice(+t.dataset.delanchor,1);
+    renderAll(); score(); return;
+  }
+
   if(t.dataset.del){
     const k=t.dataset.del, i=+t.dataset.i;
-    if(k==="few"){state.few.splice(i,1); if(!state.few.length) state.few.push({q:"",a:""});}
-    else{state[k].splice(i,1);}
-    renderLists(); score();
+    if(k==="few"){ state.few.splice(i,1); if(!state.few.length) state.few.push({q:"",a:""}); }
+    else state[k].splice(i,1);
+    renderAll(); score(); return;
   }
+
   if(t.dataset.tab){
     TAB=t.dataset.tab;
     document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("on",x===t));
-    score();
+    renderOut(); return;
   }
-  if(t.id==="dl") download();
-  if(t.id==="copy") navigator.clipboard.writeText($("out").textContent);
+
+  if(t.id==="dl"||t.id==="btn_top_dl") download();
+  if(t.id==="copy"){
+    const txt=$("out").textContent;
+    const done=()=>{ t.textContent="已复制"; setTimeout(()=>t.textContent="复制",1200); };
+    // file:// 下 clipboard 可能被拒（不是安全上下文），要留一条老路
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(txt).then(done).catch(()=>fallbackCopy(txt, done));
+    } else fallbackCopy(txt, done);
+  }
+  if(t.id==="btn_demo"){
+    if(!state.anchors.length||confirm("会覆盖当前内容，继续？")) loadDemo();
+  }
+  if(t.id==="btn_clear") clearAll();
+  if(t.id==="btn_import") $("file").click();
+  if(t.id==="btn_close_banner"){
+    $("banner").style.display="none";
+    try{ localStorage.setItem("persona_studio_banner","off"); }catch(e){}
+  }
 });
 
-// 起手给三条样例，让人知道「具体」长什么样
-state.stories=["家里种橘子，熟了一地，吃到第二年四月，自己反而不爱吃",
-  "玩貂蝉玩了 7 年，别的游戏不玩","爱看《天道》《大明王朝》这种剧"];
-state.opinions=["觉得租房比买房舒服，不着急买"];
-state.humor=["把对方的话故意曲解成字面意思，再一本正经接下去"];
-state.never=["不用「亲」「宝」这类发嗲或客服称呼","不编造没发生过的经历、收入、单位"];
-state.rules=["对方要微信时，用「咱俩还没聊熟呢」挡掉，不翻脸"];
-renderLists();
-score();
+$("file").addEventListener("change", e=>{
+  const f=e.target.files&&e.target.files[0];
+  if(!f) return;
+  const r=new FileReader();
+  r.onload=()=>{
+    try{ importPersona(JSON.parse(r.result)); }
+    catch(err){ alert("这个文件读不出来："+err.message); }
+  };
+  r.readAsText(f,"utf-8");
+  e.target.value="";
+});
+
+// ---------------------------------------------------------------------------
+// 启动
+// ---------------------------------------------------------------------------
+(function boot(){
+  let restored=false;
+  try{
+    if(localStorage.getItem("persona_studio_banner")==="off") $("banner").style.display="none";
+  }catch(e){}
+  restored = loadLocal();
+  if(!restored){
+    loadDemo();
+    $("banner").style.display="flex";
+  }
+})();
 </script>
 </body>
 </html>

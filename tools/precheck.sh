@@ -237,9 +237,20 @@ else
     say "  （没有 python，跳过）"
 fi
 
+
+say "== 20. 棘轮打分器 =="
+# 这个自检防的不是崩溃，是"给出一个看起来合理的数字"。
+# 它会核对词表是否仍与 Emotion.kt / ReplyEngine.kt 一致（改了 Kotlin 忘了改脚本时
+# 打分器会静默变成另一套标准），并验证好坏两批回复的分差足够大。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_ratchet.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」，其余类型错误仍只能靠 CI。"
