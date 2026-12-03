@@ -632,6 +632,31 @@ def cmd_gen(args):
     return 0
 
 
+def persona_size(path):
+    """人设内容的字符总量（不含 _note 这类元数据）。
+
+    用途只有一个：分数打平时比长短。达尔文 3.0 的规则是「严格更好才保留，
+    打平时只有变短了才保留」—— 因为每次「差不多就留着」都在让人设变长，
+    而变长的人设不会更准，只会让模型被一堆同义禁令分散注意力。
+    `_note` 是给自己看的版本说明，不参与比较。
+    """
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+    def walk(x):
+        if isinstance(x, str):
+            return len(x)
+        if isinstance(x, list):
+            return sum(walk(i) for i in x)
+        if isinstance(x, dict):
+            return sum(walk(v) for k, v in x.items() if k != "_note")
+        return 0
+
+    return walk(d)
+
+
 def cmd_run(args):
     cases = load_cases()
     margin = args.margin
@@ -646,6 +671,17 @@ def cmd_run(args):
     d = cand["total"] - base["total"]
     print(f"   Δ{d:+.1f}（阈值 {margin}）")
     verdict = "KEEP" if d >= margin else ("REJECT" if d <= -margin else "HOLD")
+    # 平局归短（达尔文 3.0）。
+    #
+    # 只在 d >= 0 时生效：「略差但在噪声内」不算打平，那种情况靠删几个字留下来，
+    # 等于用小样本噪声给自己发通行证，比直接 HOLD 更危险。
+    if verdict == "HOLD" and d >= 0:
+        sb, sc = persona_size(args.active), persona_size(args.candidate)
+        if sb and sc and sc < sb:
+            verdict = "KEEP"
+            print(f"   平局归短：{sb} → {sc} 字（-{sb - sc}），规则是「打平只留更短的」")
+        elif sb and sc:
+            print(f"   平局但没变短（{sb} → {sc} 字）—— 按规则不留")
     print(f"   判定：{verdict}")
 
     stamp = time.strftime("%Y%m%d-%H%M%S")

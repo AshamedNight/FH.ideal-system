@@ -326,9 +326,19 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 27. 包里有没有不该进去的东西 =="
+# 搬自达尔文 3.0 的 E0 体检（零 token、不碰模型）：密钥和个人绝对路径。
+# 这是唯一一条**不可逆**的检查 —— key 进了 git 历史，删文件也捞得回来；
+# 个人路径进了 assets，等于把开发机的目录结构发给每个用户。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_no_secrets.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」，其余类型错误仍只能靠 CI。"
