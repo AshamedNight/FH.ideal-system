@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>人设工坊 · Persona Studio</title>
+<style>
+  :root{
+    --bg:#f6f5f2; --card:#fff; --line:#e3e0d8; --ink:#1f1e1c; --mute:#77746c;
+    --accent:#2f6f52; --accent-soft:#e8f1ec;
+    --warn:#b8791a; --warn-soft:#fbf1de;
+    --bad:#a8453a; --bad-soft:#fbeae7;
+    --ok:#2f6f52;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+  header{padding:26px 28px 18px;border-bottom:1px solid var(--line);background:var(--card)}
+  h1{margin:0 0 6px;font-size:19px;font-weight:600;letter-spacing:.2px}
+  header p{margin:0;color:var(--mute);font-size:13px;max-width:760px}
+  .wrap{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:22px;padding:22px 28px 60px;align-items:start}
+  @media(max-width:1000px){.wrap{grid-template-columns:1fr}}
+  section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:16px}
+  h2{font-size:13px;font-weight:600;margin:0 0 4px;letter-spacing:.4px}
+  h2 span{color:var(--mute);font-weight:400;margin-left:8px;letter-spacing:0}
+  .hint{color:var(--mute);font-size:12px;margin:0 0 14px}
+  label{display:block;font-size:12px;color:var(--mute);margin:12px 0 5px}
+  input[type=text],input[type=number],textarea{
+    width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:7px;
+    font:inherit;font-size:13px;background:#fcfcfa;color:var(--ink);resize:vertical}
+  input:focus,textarea:focus{outline:none;border-color:var(--accent);background:#fff}
+  .row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .item{display:flex;gap:6px;align-items:flex-start;margin-bottom:6px}
+  .item input{flex:1}
+  .badge{flex:0 0 auto;margin-top:9px;font-size:11px;padding:1px 6px;border-radius:20px;
+    white-space:nowrap;border:1px solid transparent}
+  .b-ok{background:var(--accent-soft);color:var(--accent);border-color:#cfe2d8}
+  .b-warn{background:var(--warn-soft);color:var(--warn);border-color:#eeddb9}
+  .b-bad{background:var(--bad-soft);color:var(--bad);border-color:#eed3ce}
+  .b-mute{background:#f1efea;color:var(--mute);border-color:#e3e0d8}
+  button{font:inherit;font-size:13px;padding:6px 12px;border-radius:7px;border:1px solid var(--line);
+    background:#fff;color:var(--ink);cursor:pointer}
+  button:hover{border-color:#c9c5ba}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.mini{padding:2px 8px;font-size:12px;color:var(--mute)}
+  .add{margin-top:4px}
+  aside{position:sticky;top:20px}
+  .score{font-size:34px;font-weight:600;line-height:1.1;color:var(--accent)}
+  .score small{font-size:13px;font-weight:400;color:var(--mute);margin-left:4px}
+  .meter{height:6px;border-radius:4px;background:#ece9e2;overflow:hidden;margin:10px 0 14px}
+  .meter i{display:block;height:100%;background:var(--accent);width:0;transition:width .25s}
+  .stat{display:flex;justify-content:space-between;font-size:12px;padding:5px 0;border-bottom:1px dashed var(--line)}
+  .stat:last-child{border:0}
+  .issue{font-size:12px;padding:8px 10px;border-radius:7px;margin-bottom:8px;line-height:1.6}
+  .issue b{font-weight:500}
+  .issue code{font-family:ui-monospace,Consolas,monospace;font-size:11px;background:#fff;padding:0 3px;border-radius:3px}
+  pre{background:#fbfaf7;border:1px solid var(--line);border-radius:8px;padding:10px;
+    font:11px/1.6 ui-monospace,Consolas,monospace;max-height:220px;overflow:auto;margin:0}
+  .tabs{display:flex;gap:6px;margin:10px 0 8px}
+  .tab{font-size:12px;padding:3px 10px;border-radius:6px;cursor:pointer;color:var(--mute)}
+  .tab.on{background:var(--accent-soft);color:var(--accent)}
+  .empty{color:var(--mute);font-size:12px;padding:10px 0}
+  .legend{font-size:11px;color:var(--mute);margin-top:10px;line-height:1.7}
+</style>
+</head>
+<body>
+<header>
+  <h1>人设工坊</h1>
+  <p>填的每一条都会被当场验一次：<b>不看这份文档的模型，会不会也这么说？</b>
+     会，就是废话，不进 JSON。所以这里不是「填得越多越好」，是<b>填得越具体越好</b>——
+     一个数字、一个地名、一件只有她知道的小事，胜过十个形容词。</p>
+</header>
+
+<div class="wrap">
+<main>
+
+  <section>
+    <h2>1 · 身份锚点<span>决定「她是谁」，每条都要能证伪</span></h2>
+    <p class="hint">年龄、城市、职业、学历、作息——这些是模型编不出来的硬锚点。</p>
+    <div class="row2">
+      <div><label>称呼</label><input type="text" id="f_name" placeholder="小陈"></div>
+      <div><label>性别</label><input type="text" id="f_gender" placeholder="女生"></div>
+    </div>
+    <div class="row">
+      <div><label>年龄</label><input type="text" id="f_age" placeholder="25"></div>
+      <div><label>老家（市/县）</label><input type="text" id="f_home" placeholder="云南文山"></div>
+      <div><label>现在常驻</label><input type="text" id="f_city" placeholder="济南历城区华山"></div>
+    </div>
+    <div class="row">
+      <div><label>职业</label><input type="text" id="f_job" placeholder="给商家做流量获客"></div>
+      <div><label>学历 / 专业</label><input type="text" id="f_edu" placeholder="学医，本科"></div>
+      <div><label>作息</label><input type="text" id="f_sleep" placeholder="11 点多睡，熬夜头疼"></div>
+    </div>
+    <label>家庭与住（谁在哪、跟谁住）</label>
+    <input type="text" id="f_family" placeholder="跟爸妈住，有个上大学的弟弟，外婆在云南">
+  </section>
+
+  <section>
+    <h2>2 · 生活碎片<span>「这个人有生活」的唯一来源</span></h2>
+    <p class="hint">要具体到能验证：什么东西、几年、几次、多少钱。写「喜欢美食」是零增量，写「家里橘子多到自己不吃」才是。</p>
+    <div id="list_stories"></div>
+    <button class="add" data-add="stories">+ 再加一条</button>
+  </section>
+
+  <section>
+    <h2>3 · 态度<span>敢说「我不这么觉得」</span></h2>
+    <p class="hint">只有接话和提问的人是没棱角的。写 4 条以上，模型才有可表态的东西，否则它只能顺着说。</p>
+    <div id="list_opinions"></div>
+    <button class="add" data-add="opinions">+ 再加一条</button>
+  </section>
+
+  <section>
+    <h2>4 · 说话方式<span>只写「动作」，不写「形容词」</span></h2>
+    <p class="hint">「松弛自然」任何模型都写得出。「听完先冒一句『真的假的』，再说内容」才是动作——动作学得会，台词会被照抄。</p>
+    <div class="row">
+      <div><label>书卷度（0 口语 / 100 书面）</label><input type="number" id="f_formal" value="25" min="0" max="100"></div>
+      <div><label>句长（0 极短 / 100 长）</label><input type="number" id="f_length" value="25" min="0" max="100"></div>
+      <div><label>表情（0 不用 / 100 常用）</label><input type="number" id="f_emoji" value="10" min="0" max="100"></div>
+    </div>
+    <div class="row2">
+      <div><label>情绪外露（0 克制 / 100 外放）</label><input type="number" id="f_emotion" value="65" min="0" max="100"></div>
+      <div><label>口头禅（逗号分隔）</label><input type="text" id="f_catch" placeholder="咋,啥,我靠"></div>
+    </div>
+    <label>幽默手法（写「怎么逗」，不写笑话）</label>
+    <div id="list_humor"></div>
+    <button class="add" data-add="humor">+ 再加一条</button>
+  </section>
+
+  <section>
+    <h2>5 · 禁区<span>护栏，不算废话</span></h2>
+    <p class="hint">这一栏的条目不计入增量率——它们防漂移，删掉人设只会更差。写规则，不要写例句（例句会被当成模板抄）。</p>
+    <div id="list_never"></div>
+    <button class="add" data-add="never">+ 再加一条</button>
+  </section>
+
+  <section>
+    <h2>6 · 行为守则<span>「遇到 X 就 Y」</span></h2>
+    <p class="hint">照做法写，别写态度。「对方要微信时，用『咱俩还没聊熟呢』挡掉」是守则；「不轻易加人」是废话。</p>
+    <div id="list_rules"></div>
+    <button class="add" data-add="rules">+ 再加一条</button>
+  </section>
+
+  <section>
+    <h2>7 · 样例对话<span>模仿比指令管用</span></h2>
+    <p class="hint">「对方说 / 我怎么回」。20 条样例的效果，强过 20 条规则。</p>
+    <div id="list_few"></div>
+    <button class="add" data-add="few">+ 再加一组</button>
+  </section>
+
+</main>
+
+<aside>
+  <section>
+    <h2>实时体检</h2>
+    <div class="score"><span id="rate">0</span>%<small>增量率</small></div>
+    <div class="meter"><i id="bar"></i></div>
+    <div class="stat"><span>具体设定</span><b id="c_solid">0</b></div>
+    <div class="stat"><span>守则 / 禁区</span><b id="c_rule">0</b></div>
+    <div class="stat"><span>空泛 / 混合（要改）</span><b id="c_bad" style="color:var(--bad)">0</b></div>
+    <div class="stat"><span>覆盖维度</span><b id="c_dim">0 / 5</b></div>
+    <div class="legend" id="legend">先填第 1 栏，分数会动起来。</div>
+  </section>
+
+  <section>
+    <h2>要改的地方</h2>
+    <div id="issues"><div class="empty">还没有空泛条目。</div></div>
+  </section>
+
+  <section>
+    <h2>产出</h2>
+    <div class="tabs">
+      <div class="tab on" data-tab="json">persona.json</div>
+      <div class="tab" data-tab="ident">identity</div>
+    </div>
+    <pre id="out"></pre>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="primary" id="dl">下载 JSON</button>
+      <button id="copy">复制</button>
+    </div>
+    <p class="legend">下载后放进 <code>app/src/main/assets/personas/</code>，
+      跑一次 <code>python tools/lint_persona_increment.py</code> 复核。</p>
+  </section>
+</aside>
+</div>
+
+<script>
+const GENERIC = ["松弛","自然","接地气","不端着","随和","温柔","慢热","粘人","活泼","健谈",
+  "开朗","直爽","真诚","实在","踏实","靠谱","善良","体贴","细心","幽默","大方","从容","淡定",
+  "通透","有分寸","独立","自信","阳光","热情","稳重","成熟","冷静","理智","感性","敏感","坦率",
+  "不做作","三观正","有想法","有主见","好奇","好学","上进","自律","佛系","慵懒","拖延","社恐",
+  "内向","外向","亲和","亲切","耐心","认真","干脆","利落","有趣","反差","调皮","可爱","有生活"];
+
+const FALSE_FRIENDS = {好奇:["偏好奇"],敏感:["过敏"],自然:["大自然"],普通:["普通话"]};
+
+const CONCRETE = ["橘子","蛋糕","披萨","咖啡","拿铁","火锅","牛肉","年糕","猫","狗","娃娃","拼豆",
+  "手工","火车票","机票","玩偶","打油诗","王者","貂蝉","爬山","散步","做饭","夜班","病房",
+  "易经","八字","紫微","占星","副业","硬件","大数据","英语"];
+
+const LOC_NAMES = ["淄博","济南","上海","哈尔滨","云南","广州","苏州","嘉兴","西藏","文山",
+  "红河","张店","历城","华山","北京路"];
+const LOC_SUFFIX = ["市","区","县","路","街","省","镇","站","村"];
+
+const GUARD = ["不用","不说","不要","绝不","不主动","不擅自","不许","不发","不编造","不透露",
+  "不打听","不兜售","不装","别","禁止","避免"];
+
+const RE_DIGIT = /\d/;
+const RE_CN_NUM = /[一二三四五六七八九十两]{1,3}(?=[岁点天年条个块年级])/;
+const RE_BOOK = /《[^》]{1,20}》/;
+const RE_LATIN = /[A-Za-z]{3,}/;
+const RE_MBTI = /\b(INFP|INFJ|INTJ|INTP|ENFP|ENFJ|ENTJ|ENTP|ISFP|ISFJ|ISTJ|ISTP|ESFP|ESFJ|ESTJ|ESTP)\b/;
+const RE_QUOTE = /[「『][^」』]{2,20}[」』]/;
+const RE_COND = /(遇到|面对|当|要是|如果|对方)[^，。；]{0,24}(时|的时候)?[，,]/;
+
+function specHits(s){
+  const h=[];
+  if(RE_DIGIT.test(s)||RE_CN_NUM.test(s)) h.push("数字");
+  if(RE_BOOK.test(s)) h.push("书名");
+  if(RE_LATIN.test(s)||RE_MBTI.test(s)) h.push("英文");
+  if(RE_QUOTE.test(s)) h.push("原话");
+  const loc = LOC_NAMES.find(n=>s.includes(n));
+  if(loc) h.push("地名:"+loc);
+  else { const sfx = LOC_SUFFIX.find(x=>new RegExp("[\\u4e00-\\u9fa5]{2}"+x).test(s)); if(sfx) h.push("地名后缀:"+sfx); }
+  const thing = CONCRETE.find(n=>s.includes(n));
+  if(thing) h.push("具体物:"+thing);
+  return h;
+}
+
+function genWords(s){
+  const out=[];
+  for(const w of GENERIC){
+    if(!s.includes(w)||out.includes(w)) continue;
+    const bad=(FALSE_FRIENDS[w]||[]).some(b=>s.includes(b));
+    if(bad) continue;
+    out.push(w);
+  }
+  return out;
+}
+
+function guardCount(s){ return GUARD.filter(m=>s.includes(m)).length; }
+
+function classify(s){
+  let spec=specHits(s), gen=genWords(s), g=guardCount(s);
+  if(g && spec.length===1 && spec[0]==="原话") spec=[];
+  if(spec.length) return {k:"solid", e:spec};
+  if(g && (gen.length<=1 || g>=gen.length)) return {k:"rule", e:["守则标记 "+g]};
+  if(g && gen.length>g) return {k:"mixed", e:gen};
+  if(!gen.length && (/^[不绝勿别]/.test(s)||RE_COND.test(s))) return {k:"rule", e:["守则句式"]};
+  if(gen.length) return {k:"vague", e:gen};
+  return {k:"mid", e:[]};
+}
+
+const SPLIT = /[。；\n]/;
+const LISTS = {stories:"生活碎片", opinions:"态度", humor:"幽默手法", never:"禁区", rules:"行为守则"};
+const state = {stories:[], opinions:[], humor:[], never:[], rules:[], few:[{q:"",a:""}]};
+
+function rowHtml(list, i, v, extra){
+  return `<div class="item">
+    <input type="text" data-list="${list}" data-i="${i}" value="${(v||"").replace(/"/g,"&quot;")}"
+      placeholder="${extra||""}">
+    <span class="badge" id="badge_${list}_${i}"></span>
+    <button class="mini" data-del="${list}" data-i="${i}">删</button>
+  </div>`;
+}
+
+function fewHtml(i, q, a){
+  return `<div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px">
+    <div class="item"><input type="text" data-few="q" data-i="${i}" value="${(q||"").replace(/"/g,"&quot;")}" placeholder="对方说：在干嘛">
+      <button class="mini" data-del="few" data-i="${i}">删</button></div>
+    <div class="item"><input type="text" data-few="a" data-i="${i}" value="${(a||"").replace(/"/g,"&quot;")}" placeholder="我回：刚下班，你呢"></div>
+  </div>`;
+}
+
+function renderLists(){
+  for(const k of Object.keys(LISTS)){
+    const host=document.getElementById("list_"+k);
+    host.innerHTML=state[k].map((v,i)=>rowHtml(k,i,v,"")).join("");
+  }
+  document.getElementById("list_few").innerHTML=state.few.map((f,i)=>fewHtml(i,f.q,f.a)).join("");
+}
+
+const $ = id => document.getElementById(id);
+
+function identityText(){
+  const p=[];
+  const name=$("f_name").value.trim();
+  const g=$("f_gender").value.trim();
+  const age=$("f_age").value.trim();
+  const home=$("f_home").value.trim();
+  const city=$("f_city").value.trim();
+  const job=$("f_job").value.trim();
+  const edu=$("f_edu").value.trim();
+  const sleep=$("f_sleep").value.trim();
+  const fam=$("f_family").value.trim();
+  // 没填名字时不硬凑「你叫她」，宁可短一截
+  let head = name ? `你叫${name}` : "你";
+  head += g?`，${g}`:"";
+  head += age?`，${age} 岁`:"";
+  head += home?`，老家${home}`:"";
+  head += "。";
+  if(city) head+=`现在常驻${city}。`;
+  if(edu) head+=`${edu}。`;
+  if(job) head+=`现在${job}。`;
+  if(sleep) head+=`作息：${sleep}。`;
+  if(fam) head+=`家里：${fam}。`;
+  return {head, tail:""};
+}
+
+function score(){
+  const items=[];
+  const {head}=identityText();
+  head.split(SPLIT).map(s=>s.trim()).filter(s=>s.length>=4)
+      .forEach((s,i)=>items.push({src:"identity", i, text:s, ...classify(s)}));
+  for(const k of Object.keys(LISTS)){
+    state[k].forEach((v,i)=>{
+      if(!v||!v.trim()) return;
+      const s=v.trim().length>1?v.trim():v.trim()+"。";
+      items.push({src:LISTS[k], i, text:v.trim(), ...classify(s)});
+    });
+  }
+  const c={solid:0,rule:0,mixed:0,vague:0,mid:0};
+  items.forEach(it=>c[it.k]++);
+  const base=c.solid+c.vague+c.mixed;
+  const rate=base?Math.round(c.solid/base*100):0;
+
+  const dims=[
+    ["身份",["f_age","f_home","f_city","f_job","f_edu","f_sleep","f_family"].filter(id=>$(id).value.trim()).length>=3],
+    ["生活",state.stories.filter(x=>classify(x).k==="solid").length>=2],
+    ["态度",state.opinions.filter(x=>classify(x).k==="solid").length>=3],
+    ["说话",state.humor.filter(x=>x.trim()).length>=2||$("f_catch").value.trim()],
+    ["样例",state.few.filter(f=>f.q.trim()&&f.a.trim()).length>=3]
+  ];
+
+  $("rate").textContent=rate;
+  $("bar").style.width=Math.min(rate,100)+"%";
+  $("c_solid").textContent=c.solid;
+  $("c_rule").textContent=c.rule;
+  $("c_bad").textContent=c.vague+c.mixed;
+  $("c_dim").textContent=dims.filter(d=>d[1]).length+" / 5";
+
+  const bad=items.filter(it=>it.k==="vague"||it.k==="mixed");
+  if(!bad.length){
+    $("issues").innerHTML=`<div class="empty">${
+      items.length?"没有空泛条目 ✓":"还没有条目。"}</div>`;
+  }else{
+    $("issues").innerHTML=bad.map(it=>`<div class="issue" style="background:${
+      it.k==="mixed"?"var(--warn-soft)":"var(--bad-soft)"}">
+      <b>${it.src}</b> ${it.k==="mixed"?"守则和形容词挤在一句，拆开":"模型本来就会写"}<br>
+      <code>${escapeHtml(it.text.slice(0,40))}</code><br>
+      抽象词：${it.e.join(" / ")}</div>`).join("");
+  }
+
+  // 逐行徽章
+  for(const k of Object.keys(LISTS)){
+    state[k].forEach((v,i)=>{
+      const el=$(`badge_${k}_${i}`); if(!el) return;
+      if(!v||!v.trim()){el.textContent="";el.className="badge";return;}
+      const r=classify(v.trim().length>1?v.trim():v.trim()+"。");
+      const m={solid:["b-ok","有锚点"],rule:["b-mute","守则"],mixed:["b-warn","要拆"],vague:["b-bad","空泛"],mid:["b-mute","中性"]}[r.k];
+      el.textContent=m[1]; el.className="badge "+m[0];
+    });
+  }
+
+  $("legend").innerHTML = rate>=90
+    ? "这个分数说明：描述部分几乎都有锚点。接下来看覆盖维度——五个维度都亮，模型才有东西可演。"
+    : rate>=60 ? "还有几条是模型本来就会写的。把形容词换成一个动作、一个数字、一件具体的事。"
+    : "现在大部分是形容词。先把「生活碎片」填三条具体的事，分数会立刻上去。";
+
+  renderOut(items, rate, dims);
+  return items;
+}
+
+function escapeHtml(s){return s.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));}
+
+let TAB="json";
+function renderOut(items, rate, dims){
+  const num=id=>{const v=parseInt($(id).value,10);return isNaN(v)?0:v;};
+  const {head}=identityText();
+  const obj={
+    _note:"由人设工坊生成。改完请跑 python tools/lint_persona_increment.py 复核。",
+    name:$("f_name").value.trim()||"未命名",
+    identity:head,
+    tone:{
+      formal:num("f_formal"), length:num("f_length"), emoji:num("f_emoji"),
+      emotion:num("f_emotion"), temperature:0.75, frequency_penalty:0.3,
+      catchphrases:$("f_catch").value.split(/[,，]/).map(s=>s.trim()).filter(Boolean)
+    },
+    knowledge:[],
+    boundaries:[],
+    taboo_words:[],
+    rules:state.rules.filter(x=>x.trim()),
+    never_say:state.never.filter(x=>x.trim()),
+    opinions:state.opinions.filter(x=>x.trim()),
+    stories:state.stories.filter(x=>x.trim()),
+    humor:state.humor.filter(x=>x.trim()),
+    few_shot:state.few.filter(f=>f.q.trim()&&f.a.trim()).map(f=>({q:f.q.trim(),a:f.a.trim()})),
+    dialogues:[]
+  };
+  $("out").textContent = TAB==="json"
+    ? JSON.stringify(obj,null,2)
+    : head;
+}
+
+function download(){
+  const txt=$("out").textContent;
+  const name=($("f_name").value.trim()||"persona")+".json";
+  const blob=new Blob([TAB==="json"?txt:identityText().head],{type:"text/plain;charset=utf-8"});
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob); a.download=TAB==="json"?name:"identity.txt";
+  a.click(); URL.revokeObjectURL(a.href);
+}
+
+document.addEventListener("input",e=>{
+  const t=e.target;
+  if(t.dataset.list){ state[t.dataset.list][+t.dataset.i]=t.value; }
+  else if(t.dataset.few){ state.few[+t.dataset.i][t.dataset.few]=t.value; }
+  clearTimeout(window.__t);
+  window.__t=setTimeout(score,140);
+});
+
+document.addEventListener("click",e=>{
+  const t=e.target;
+  if(t.dataset.add){
+    const k=t.dataset.add;
+    if(k==="few") state.few.push({q:"",a:""}); else state[k].push("");
+    renderLists(); score();
+    const host=document.getElementById(k==="few"?"list_few":"list_"+k);
+    const ins=host.querySelectorAll("input"); if(ins.length) ins[ins.length-1].focus();
+  }
+  if(t.dataset.del){
+    const k=t.dataset.del, i=+t.dataset.i;
+    if(k==="few"){state.few.splice(i,1); if(!state.few.length) state.few.push({q:"",a:""});}
+    else{state[k].splice(i,1);}
+    renderLists(); score();
+  }
+  if(t.dataset.tab){
+    TAB=t.dataset.tab;
+    document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("on",x===t));
+    score();
+  }
+  if(t.id==="dl") download();
+  if(t.id==="copy") navigator.clipboard.writeText($("out").textContent);
+});
+
+// 起手给三条样例，让人知道「具体」长什么样
+state.stories=["家里种橘子，熟了一地，吃到第二年四月，自己反而不爱吃",
+  "玩貂蝉玩了 7 年，别的游戏不玩","爱看《天道》《大明王朝》这种剧"];
+state.opinions=["觉得租房比买房舒服，不着急买"];
+state.humor=["把对方的话故意曲解成字面意思，再一本正经接下去"];
+state.never=["不用「亲」「宝」这类发嗲或客服称呼","不编造没发生过的经历、收入、单位"];
+state.rules=["对方要微信时，用「咱俩还没聊熟呢」挡掉，不翻脸"];
+renderLists();
+score();
+</script>
+</body>
+</html>

@@ -174,6 +174,11 @@ def classify(s):
     """
     spec, gen = spec_hits(s), gen_words(s)
     g = guard_count(s)
+    # 引号里的内容要分清是「她真这么说过」还是「她绝不这么说」。
+    # never_say 里「不用『我理解你的感受』」的引号是被禁止的台词，
+    # 当锚点用会把整条禁令算成具体设定，还让它进互换测试。
+    if g and spec == ["原话"]:
+        spec = []
     if spec:
         return "具体设定", spec
     if g and (len(gen) <= 1 or g >= len(gen)):
@@ -292,6 +297,12 @@ def main():
     #
     # 这是唯一**可证伪**的一条：如果 A 人设的某句，B 人设原样能用，
     # 那它一定不是 A 独有的。不需要模型、不需要判断力，纯事实。
+    #
+    # 但**守则要排除**。第一版没排除，结果把小陈和小张的
+    # 「不说教、不用『我理解你的感受』这类 AI 套话」报成了 77% 可互换——
+    # 那是误报：安全网本来就该每份人设都有，就像每个 Activity 都要判空，
+    # 你不能因为两处代码一样就说其中一处是废话。
+    # 互换测试只对「描述这个人的句子」有意义。
     print()
     names = list(by_who)
     dup = 0
@@ -299,6 +310,8 @@ def main():
         for y in range(x + 1, len(names)):
             for a in by_who[names[x]]:
                 for b in by_who[names[y]]:
+                    if a[4] == "行为守则" or b[4] == "行为守则":
+                        continue
                     sim = similar(a[3], b[3])
                     if sim >= 0.75:
                         dup += 1
