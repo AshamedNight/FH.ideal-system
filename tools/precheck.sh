@@ -285,9 +285,24 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 24. 网页工坊与命令行工具的判据同步 =="
+# tools/persona_studio.html 里有一份判据（六维口径、情绪词表、破功词表、阈值），
+# 是 voice_profile.py 的浏览器端复刻 —— 因为网页读不到 Kotlin 源码，只能写死。
+# 写死的东西一定会漂，而漂了不会报错，只会出现"网页说绿、命令行说红"，
+# 然后两边都不被信任。这一条只做一件事：把网页里的常量抠出来逐项比。
+#
+# 顺带跑 reply_rate 的解析冒烟：真实测试的输出没有标准答案，但"版本切换 /
+# 跳过草稿 / 连发合轮"这三件事有。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_studio_sync.py || fail=1
+    python tools/reply_rate.py --selfcheck || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」，其余类型错误仍只能靠 CI。"

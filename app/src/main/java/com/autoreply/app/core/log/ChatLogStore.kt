@@ -1,6 +1,8 @@
 package com.autoreply.app.core.log
 
 import android.content.Context
+import com.autoreply.app.core.AppConfig
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -95,6 +97,7 @@ object ChatLogStore {
         if (start >= list.size) return
 
         val file = dayFile(context, now)
+        markPersona(context, now)
         val tm = hhmm(now)
         val fresh = list.subList(start, list.size)
         // 游标失效（对话滚走了、找不到那条）时只能整段重写，
@@ -131,6 +134,7 @@ object ChatLogStore {
         if (text.isBlank()) return
         val fp = "$platform|$peer|D|${text.take(120)}"
         if (!remember(fp)) return
+        markPersona(context, now)
         append(
             dayFile(context, now),
             "[${hhmm(now)}] ${peer.ifBlank { "未知会话" }} 草稿（$delivery）：$text",
@@ -162,6 +166,41 @@ object ChatLogStore {
     // ---------------------------------------------------------------- 内部
 
     private fun mark(e: Entry) = (if (e.fromOther) "O|" else "M|") + e.text.take(80)
+
+    /**
+     * 人设换了，就在日志里划一道线。
+     *
+     * ## 为什么这条线值得单独写
+     *
+     * 真机测试里最难的不是"回复好不好"（那个不可测），是**归因**：改了人设之后，
+     * 同一份导出文件里改前改后的句子混在一起，事后完全分不清哪句是哪一版生成的。
+     * 没有这条线，"改完是不是变好了"就只能靠记忆，而记忆在有期待时从不诚实。
+     *
+     * ## 几个刻意的取舍
+     *
+     * - **只写一行，且只在 hash 变了时写**。成本是一次 SharedPreferences 读，
+     *   和有消息时的其它开销比可以忽略；每轮都写会把文件撑爆。
+     * - **版本用 length + hashCode，不是正经 SHA**。这里只需要"能区分"，不需要防碰撞 ——
+     *   人设 JSON 是我们自己写的那几百行，不是不可信输入，也不是密码。
+     *   冲突的后果只是两版被当成一版，不会让人算错数。
+     * - **personaJson 为空时不标记**。那时跑的是 assets 里那份内置人设，
+     *   而我们拿不到它的原文（PersonaLoader 解析完就丢了），标一个"内置"却分不清
+     *   是哪次升级的内置，比不标更容易误导。真要测，人设一定已经贴进 personaJson。
+     */
+    private fun markPersona(context: Context, now: Long) {
+        val json = AppConfig(context).personaJson
+        if (json.isBlank()) return
+        // 不用 toUInt().toString(16)：那是 Kotlin 1.5+ 的 API，而这个项目的
+        // minSdk/编译链上没必要为一个十六进制字符串赌一次。Integer.toHexString 一定在。
+        val ver = "${json.length}-${Integer.toHexString(json.hashCode())}"
+        val sp = context.getSharedPreferences("chatlog_cursor", Context.MODE_PRIVATE)
+        if (sp.getString("persona", "") == ver) return
+
+        val name = runCatching { JSONObject(json).optString("name") }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: "未命名"
+        sp.edit().putString("persona", ver).apply()
+        append(dayFile(context, now), "# ---- 人设：$name #${ver}（此后的回复来自这一版）----")
+    }
 
     private fun cursorKey(platform: String, peer: String) = "c_" + (platform + "|" + peer).hashCode()
 

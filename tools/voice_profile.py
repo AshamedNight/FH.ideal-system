@@ -52,6 +52,7 @@ KT_SRC = os.path.join(ROOT, "app", "src", "main", "java")
 APP_CONFIG = os.path.join(KT_SRC, "com", "autoreply", "app", "core", "AppConfig.kt")
 PERSONA_KT = os.path.join(KT_SRC, "com", "autoreply", "app", "core", "persona", "Persona.kt")
 EMOTION_KT = os.path.join(KT_SRC, "com", "autoreply", "app", "core", "persona", "Emotion.kt")
+REPLY_ENGINE = os.path.join(KT_SRC, "com", "autoreply", "app", "core", "llm", "ReplyEngine.kt")
 
 # 表情：基础表情 + 颜文字常用符号 + 变体选择符
 RE_EMOJI = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u2190-\u21FF\uFE0F\u2764]")
@@ -138,6 +139,7 @@ def load_rules():
         "emotion_cut": emotion_cut,
         "length_uses": length_uses,
         "moods": load_moods(),
+        "ooc": load_ooc(),
     }
 
 
@@ -221,6 +223,78 @@ def mood_of(text, moods):
     return "NEUTRAL"
 
 
+# ---------------------------------------------------------------- 破功检测
+
+def load_ooc():
+    """从 ReplyEngine.kt 抽出 oocOf 的判据。
+
+    这件事比它看起来重要：**示范句是模型模仿的对象**。示范里写了波浪号，
+    模型就会学着写波浪号 —— 而 `oocOf` 见到波浪号无条件判破功，于是每一条
+    生成都要多花一次重写调用，重写后的版本还往往更拘谨（因为提示词里那句话是
+    「别用波浪号」，模型顺手把整句的语气一起收了）。
+
+    所以示范句必须**过得了这套系统自己的质检**，否则等于教模型一个会被打回的写法。
+
+    只抽「无条件拦」的那几条：波浪号、不是…而是…、套话词表、堆感叹号、刷哈、
+    分点罗列。表情符号那条是条件拦（tone.emoji <= 10 且对方没发表情才算），
+    不在这里判 —— 它会误伤「声明了偶尔带表情」的人设。
+    """
+    src = strip_comments(read(REPLY_ENGINE))
+
+    def rx(name):
+        # 两种写法都有：块注释那种长正则用三引号，短的正则用普通双引号
+        # （`Regex("[!！]{3,}")`）。只认一种会漏掉一半，而且报出来的话
+        # 看起来像"源码结构变了"，实际是我自己抽错了。
+        m = re.search(r"\b" + name + r'\s*=\s*Regex\("""([\s\S]*?)"""\)', src)
+        if m:
+            return m.group(1)
+        m = re.search(r"\b" + name + r'\s*=\s*Regex\("((?:[^"\\\n]|\\.)*)"\)', src)
+        if m:
+            return m.group(1)
+        raise SystemExit("ReplyEngine.kt 里找不到 %s 的正则（源码结构变了？）" % name)
+
+    # tags 是 oocOf 里的局部 listOf。取到第一个「单独一行的右括号」为止 ——
+    # 列表项全是字符串字面量，内部没有括号，所以非贪婪够用。
+    m = re.search(r"val tags = listOf\(([\s\S]*?)\n\s*\)", src)
+    if not m:
+        raise SystemExit("ReplyEngine.kt 里找不到 oocOf 的 tags 词表（源码结构变了？）")
+    tags = RE_KT_STR.findall(m.group(1))
+    if len(tags) < 10:
+        raise SystemExit("oocOf 的 tags 只抽到 %d 条，看起来解析错了" % len(tags))
+
+    # 波浪号是硬写在 if 里的，不是正则，抽不到就报错 —— 不能静默当成"没有这条规则"。
+    if "contains('~')" not in src:
+        raise SystemExit("ReplyEngine.kt 里找不到波浪号的判据（源码结构变了？）")
+
+    return {
+        "negation": rx("NEGATION_FRAME"),
+        "big_exclaim": rx("BIG_EXCLAIM"),
+        "big_laugh": rx("BIG_LAUGH"),
+        "list_marker": rx("LIST_MARKER"),
+        "tags": tags,
+    }
+
+
+def ooc_reasons(text, ooc):
+    """这条示范句会被 oocOf 判成什么破功（返回原因列表，空 = 干净）。"""
+    out = []
+    if re.search(ooc["negation"], text):
+        out.append("不是…而是…这种总结腔")
+    for t in ooc["tags"]:
+        if t in text:
+            out.append("客服套话「%s」" % t)
+            break
+    if "~" in text or "～" in text:
+        out.append("波浪号（无条件拦）")
+    if re.search(ooc["big_exclaim"], text):
+        out.append("堆感叹号")
+    if re.search(ooc["big_laugh"], text):
+        out.append("刷「哈哈哈哈」")
+    if re.search(ooc["list_marker"], text):
+        out.append("分点罗列")
+    return out
+
+
 # ---------------------------------------------------------------- 取样
 
 def samples_of(persona):
@@ -274,11 +348,27 @@ def burst_stats(persona):
 
 # ---------------------------------------------------------------- 六维
 
+def klen(s):
+    """按 **UTF-16 code unit** 数字数 —— 这是 Kotlin `String.length` 的口径。
+
+    差在哪：Python 的 `len()` 数 code point，`😀` 算 1；Kotlin 和 JavaScript 数
+    UTF-16 单元，`😀` 算 2（代理对）。中文在 BMP 里没有区别，所以一直没暴露，
+    直到拿网页（JS）和这里（Python）对同一份人设比数，均长差了 0.1 ——
+    追下去是两条示范各带一个表情。
+
+    为什么必须跟 Kotlin 而不是跟 Python：C1 判的是「示范句会不会被
+    App 的字数上限截断」，而截断用的是 Kotlin 的 length。用 len() 会**漏报** ——
+    一句带三个表情的示范在这里算 32 字、在 App 眼里 38 字，实际会被截，
+    而检查说它装得下。
+    """
+    return len(s.encode("utf-16-le")) // 2
+
+
 def six_dims(lines):
     n = len(lines)
     if n == 0:
         return None
-    lens = [len(x) for x in lines]
+    lens = [klen(x) for x in lines]
     lens_sorted = sorted(lens)
     p90 = lens_sorted[min(n - 1, max(0, int(round(n * 0.9)) - 1))]
 
@@ -457,6 +547,24 @@ def check_one(name, persona, rules):
         print("  info  tone.length 声明 %s，但代码从不读它 —— 改它不生效"
               % tone.get("length"))
         print("        （长度由设置页「回复最长字数」%d 字控制；见 Persona.kt 的 Kdoc）" % cap)
+
+    # [5] 示范句 vs App 自己的破功检测。
+    #
+    # 这一节的因果链容易被忽略：示范句不是直接发给对方的，它是**模型模仿的对象**。
+    # 示范里写波浪号，模型就学波浪号；而 oocOf 见波浪号无条件打回，于是每条生成
+    # 都要多花一次重写调用，重写那一版还更拘谨。等于用示范句教了模型一个
+    # 会被自己质检拦下的写法 —— 而单看示范句本身，它读起来完全正常。
+    print("[5] 示范句 vs App 自己的破功检测")
+    dirty = 0
+    for x in lines:
+        why = ooc_reasons(x, rules["ooc"])
+        if why:
+            print("  warn  「%s」：%s —— 示范教了这个写法，真机每条都要多花一次重写" % (x, " / ".join(why)))
+            dirty += 1
+    if dirty:
+        warns += dirty
+    else:
+        print("  ok    %d 条示范都过得了 oocOf" % len(lines))
 
     print()
     return fails, warns

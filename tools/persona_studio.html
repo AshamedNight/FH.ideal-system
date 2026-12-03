@@ -89,6 +89,25 @@
   .dimrow{display:flex;gap:4px;margin-top:8px;flex-wrap:wrap}
   .dim{font-size:11px;padding:2px 7px;border-radius:20px;background:#f1efea;color:var(--mute)}
   .dim.on{background:var(--accent-soft);color:var(--accent)}
+  .dim.miss{background:var(--bad-soft);color:var(--bad)}
+  /* 声音：六个格子。数字要大到能一眼看出变化，说明缩到 11px 塞在下面 ——
+     这一块的信息密度比体检高，不能每行都占 30px。 */
+  .vgrid{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:12px}
+  .vcell{background:#fbfaf7;border:1px solid var(--line);border-radius:8px;padding:6px 9px;min-width:0}
+  .vcell b{display:block;font-size:16px;font-weight:600;line-height:1.25;color:var(--ink)}
+  .vcell b em{font-style:normal;font-size:11px;font-weight:400;color:var(--mute);margin-left:2px}
+  .vcell span{display:block;font-size:10.5px;color:var(--mute);line-height:1.4;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .vchk{font-size:11.5px;line-height:1.55;padding:4px 0;border-bottom:1px dashed var(--line);
+    display:flex;gap:6px;align-items:flex-start}
+  .vchk:last-child{border:0}
+  .vchk i{font-style:normal;flex:0 0 auto;width:12px;text-align:center}
+  .vchk.ok i{color:var(--accent)}
+  .vchk.warn i{color:var(--warn)}
+  .vchk.bad i{color:var(--bad)}
+  .vchk.warn{color:#8a5c10}
+  .vchk.bad{color:var(--bad)}
+  .vsub{font-size:10.5px;color:var(--mute);margin-top:10px}
   @media(max-width:560px){
     header,.wrap{padding-left:14px;padding-right:14px}
     section{padding:14px}
@@ -205,6 +224,14 @@
   </section>
 
   <section>
+    <h2>声音<span>示范句实际听起来是什么样</span></h2>
+    <div class="vgrid" id="vgrid"></div>
+    <div id="vchecks"></div>
+    <div class="vsub">情绪覆盖（对方这么说时，有没有一条示范教怎么接）</div>
+    <div class="dimrow" id="vmoods"></div>
+  </section>
+
+  <section>
     <h2>要改的地方</h2>
     <div id="issues"><div class="empty">还没有空泛条目。</div></div>
   </section>
@@ -307,11 +334,17 @@ const state = {
   anchors: [],
   stories: [], opinions: [], humor: [], never: [], rules: [],
   few: [{q:"",a:""}],
+  // 本页不编辑、但必须原样带出去的字段：dialogues / knowledge / boundaries /
+  // taboo_words 以及任何以后新增的。原来是直接丢 —— 导入一份现成人设、
+  // 改一条、下载，25 条 dialogues 和整块 knowledge 会静默消失，
+  // 而页面上看不出任何异常。这比少一个功能糟得多。
+  extra: {},
   touched: false
 };
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+const num = id => { const v = parseInt($(id).value, 10); return isNaN(v) ? 0 : v; };
 
 // ---------------------------------------------------------------------------
 // 编辑行
@@ -389,6 +422,299 @@ function personaName(){
 }
 
 // ---------------------------------------------------------------------------
+// 声音指纹：判据与 tools/voice_profile.py 完全一致
+//
+// 为什么网页里也要有这一份：左边填完一条示范，人最想知道的是「这样写对不对」，
+// 而"对不对"里最可验证的那半是**声明和示范是否一致**。跑命令行要切窗口、存文件，
+// 一天就懒得跑第二次了。
+//
+// 几个常量都不是我拍脑袋填的，是 voice_profile.py 从 Kotlin 源码正则抽出来的：
+//   MAX_CHARS   = 35         AppConfig.kt   设置页「回复最长字数」默认值
+//   EMOJI_BANDS = [10, 40]   Persona.kt     tone.emoji 的两个分档
+//   EMOTION_CUT = 35         Persona.kt     tone.emotion 的克制/自然分界
+//   COLD_MAX    = 3          Emotion.kt     冷淡判据的长度上限
+//   NEEDS_COMFORT            Emotion.kt     SAD / ANNOYED / TIRED
+//
+// 改了 Kotlin 就要改这里，否则网页说绿、命令行说红，人就不知道该信谁。
+// tools/verify_studio_sync.py 会对着两边比一遍，改漏了 precheck 会红。
+// ---------------------------------------------------------------------------
+const MAX_CHARS = 35, EMOJI_BANDS = [10, 40], EMOTION_CUT = 35, COLD_MAX = 3;
+const NEEDS_COMFORT = ["SAD", "ANNOYED", "TIRED"];
+
+// 判序与 Emotion.moodOf 一致：SAD > ANNOYED > TIRED > HAPPY。
+// 顺序错了会报"已覆盖"而真机走的是另一条分支 —— 这个检查就白做了。
+const MOOD_ORDER = ["SAD", "ANNOYED", "TIRED", "HAPPY"];
+const MOOD_TABLE = {
+  SAD:["难受","想哭","哭了","委屈","难过","心累","丧","崩了","郁闷","心情不好",
+       "住院","生病","发烧","手术"],
+  ANNOYED:["烦死","烦人","好烦","气死","无语","麻了","离谱","上火","恶心","服了",
+           "受不了","摆烂","被骂"],
+  TIRED:["累死","好累","太累","累趴","困死","好困","加班","熬夜","没睡","没睡好",
+         "忙死","忙疯","忙了一天","上了一天班","顶不住","撑不住","疲惫"],
+  HAPPY:["开心","高兴","太好了","太棒","笑死","哈哈","爽","激动","中奖","发了工资","放假",
+         "发工资","涨工资"]
+};
+// 冷淡只能整条等于：「好家伙」里有「好」，用 includes 会判成敷衍。
+const COLD_WHOLE = new Set(["嗯","嗯嗯","哦","哦哦","好","好的","行","行吧","随便","都行",
+  "呵呵","是吗","是吧","可以","没事","在忙","忙"]);
+
+const MOOD_WORDS = ["呀","唉","诶","欸","呗","嘛","啦","哈","嘿","哦","噢","喔","嗯","唔"];
+const MOOD_LABEL = {TIRED:"累/忙", ANNOYED:"烦/气", SAD:"难受/委屈", HAPPY:"高兴", COLD:"回得很淡"};
+
+const RE_EMOJI = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF\u2190-\u21FF\uFE0F\u2764]/u;
+// 中文问句常常不带问号（「你哪年的」），所以疑问词也认；弱疑问词只认句末。
+const RE_Q_STRONG = /(吗|嘛|么|啥|咋|怎么|怎么样|什么|哪[里儿个]?|多少|几点|多久|为什么|为啥|是不是|有没有|行不行|好不好)\s*[?？]?\s*$/;
+const RE_Q_WEAK = /(呢|吧)\s*[?？]?\s*$/;
+
+// ReplyEngine.oocOf 里「无条件拦」的那几条。示范句是模型模仿的对象，
+// 教它一个会被自己质检打回的写法，真机每条都要多花一次重写。
+const RE_OOC_NEG = /不是[^。！？\n]{1,14}[，,]\s*而是/;
+const RE_OOC_EXCLAIM = /[!！]{3,}/;
+const RE_OOC_LAUGH = /哈{6,}/;
+const RE_OOC_LIST = /(^|\n)\s*[1-3][.、]/;
+const OOC_TAGS = ["总之","一句话说","说到底","综上所述","总结一下",
+  "希望对你有帮助","如果你想的话","我还可以帮你","需要的话我",
+  "理解你的感受","确实不容易","加油哦","祝你",
+  "会好起来","别担心","想开点","多喝热水",
+  "别生气","冷静一下","冷静点",
+  "值得注意的是","总的来说","听起来很不错","很有意思呢"];
+
+function moodOf(t){
+  t = (t || "").trim();
+  if(!t) return "NEUTRAL";
+  for(const k of MOOD_ORDER) if(MOOD_TABLE[k].some(w => t.includes(w))) return k;
+  const bare = t.replace(/^[，。！？、～~…\s]+/, "").replace(/[，。！？、～~…\s]+$/, "");
+  if(bare.length <= COLD_MAX && COLD_WHOLE.has(bare)) return "COLD";
+  return "NEUTRAL";
+}
+
+function emojiBand(v){
+  if(v <= EMOJI_BANDS[0]) return "不用表情符号";
+  if(v <= EMOJI_BANDS[1]) return "偶尔可以带一两个基础表情（别堆砌）";
+  return "可以自然带点基础表情";
+}
+
+function oocReasons(text){
+  const out = [];
+  if(RE_OOC_NEG.test(text)) out.push("不是…而是…这种总结腔");
+  const tag = OOC_TAGS.find(t => text.includes(t));
+  if(tag) out.push("客服套话「" + tag + "」");
+  if(text.includes("~") || text.includes("～")) out.push("波浪号（无条件拦）");
+  if(RE_OOC_EXCLAIM.test(text)) out.push("堆感叹号");
+  if(RE_OOC_LAUGH.test(text)) out.push("刷「哈哈哈哈」");
+  if(RE_OOC_LIST.test(text)) out.push("分点罗列");
+  return out;
+}
+
+// Python 的 round() 是「.5 取偶」，JS 的 Math.round 是「.5 进位」。
+// n*0.9 在 n=5/15/25 时正好落在 .5 上，不处理就会和命令行差一位。
+function pyRound(x){
+  const f = Math.floor(x), d = x - f;
+  if(Math.abs(d - 0.5) < 1e-9) return (f % 2 === 0) ? f : f + 1;
+  return Math.round(x);
+}
+
+function sixDims(lines){
+  const n = lines.length;
+  if(!n) return null;
+  const lens = lines.map(x => x.length);
+  const sorted = [...lens].sort((a, b) => a - b);
+  const p90 = sorted[Math.min(n - 1, Math.max(0, pyRound(n * 0.9) - 1))];
+  const cnt = re => lines.filter(x => re.test(x)).length;
+  const total = lens.reduce((a, b) => a + b, 0) || 1;
+
+  const moodCount = {};
+  for(const w of MOOD_WORDS) moodCount[w] = lines.reduce((a, x) => a + x.split(w).length - 1, 0);
+  const moodTotal = Object.keys(moodCount).reduce((a, k) => a + moodCount[k], 0);
+  const topMood = Object.keys(moodCount).filter(k => moodCount[k])
+    .sort((a, b) => moodCount[b] - moodCount[a]).slice(0, 3)
+    .map(k => [k, moodCount[k]]);
+
+  return {
+    n, lenMean: total / n, lenMedian: sorted[Math.floor(n / 2)], lenP90: p90,
+    lenMax: Math.max.apply(null, lens),
+    qPct: 100 * cnt(/[?？]\s*$/) / n,
+    qAllPct: 100 * lines.filter(x => /[?？]\s*$/.test(x) || RE_Q_STRONG.test(x) || RE_Q_WEAK.test(x)).length / n,
+    moodPer100: 100 * moodTotal / total, topMood,
+    emojiPct: 100 * cnt(RE_EMOJI) / n,
+    exclaimPct: 100 * cnt(/[！!]/) / n,
+    wavePct: 100 * cnt(/[~～]/) / n,
+    ellipsisPct: 100 * cnt(/…|\.\.\./) / n,
+    periodPct: 100 * cnt(/。\s*$/) / n
+  };
+}
+
+// 百分比和"每百字/均长"用两种精度，和命令行的 %.0f%% / %.1f 对齐 ——
+// 网页显示 13 而命令行显示 12.7，人会以为两份数据不是一回事。
+// 原来 N1 写成"≥10 就取整"，把 12.7 变成 13，正好踩在这个坑上。
+const P1 = v => Math.round(v) + "%";
+const N1 = v => {
+  const r = Math.round(v * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+};
+
+const bandShort = v => v <= EMOJI_BANDS[0] ? "不用"
+  : (v <= EMOJI_BANDS[1] ? "偶尔" : "常用");
+
+function vcell(main, unit, sub){
+  return `<div class="vcell"><b>${main}<em>${unit}</em></b><span>${sub}</span></div>`;
+}
+
+function vchk(level, text){
+  const icon = {ok:"✓", warn:"!", bad:"×"}[level];
+  return `<div class="vchk ${level}"><i>${icon}</i><div>${text}</div></div>`;
+}
+
+// 人设里「我方输出样本」= few_shot 的答案 + dialogues 里 role=self 的每一条。
+// 与 voice_profile.py 的 samples_of 一致 —— 只取我方：对方的句子是输入不是声音，
+// 混进去会把句长和问句率一起带偏（对方往往在提问，我方往往在回答）。
+// dialogues 本页不编辑，但导入时收在 extra 里，所以要算进来，否则同一份人设
+// 在网页和命令行会给出两个不同的均长，人就不知道该信哪个。
+function dialogueSamples(){
+  const out = [];
+  for(const dl of (state.extra.dialogues || [])){
+    for(const t of ((dl && dl.turns) || [])){
+      if((t.role || "") === "self" && (t.text || "").trim()) out.push(t.text.trim());
+    }
+  }
+  return out;
+}
+
+// 连发习惯：dialogue 里「我方连续说了几条」。全是「一问一答」的人设，
+// 模型就永远不会自己补一句 —— 而真人经常把「嗯」「今天加班到九点」拆两条发。
+function burstStats(dialogues){
+  const runs = [];
+  for(const dl of (dialogues || [])){
+    let run = 0;
+    for(const t of ((dl && dl.turns) || [])){
+      if((t.role || "") === "self") run++;
+      else { if(run) runs.push(run); run = 0; }
+    }
+    if(run) runs.push(run);
+  }
+  if(!runs.length) return null;
+  return {
+    runs: runs.length,
+    singlePct: 100 * runs.filter(r => r === 1).length / runs.length,
+    maxRun: Math.max.apply(null, runs),
+    avgRun: runs.reduce((a, b) => a + b, 0) / runs.length
+  };
+}
+
+function renderVoice(){
+  const samples = state.few.filter(f => f.a.trim()).map(f => f.a.trim()).concat(dialogueSamples());
+  const few = state.few.filter(f => f.q.trim() && f.a.trim());
+  const tone = {
+    emoji: num("f_emoji"), emotion: num("f_emotion"),
+    catch: $("f_catch").value.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+  };
+
+  const d = sixDims(samples);
+  if(!d){
+    $("vgrid").innerHTML = `<div class="empty" style="grid-column:1/-1">
+      还没有「怎么回」。六维量的是<b>示范句</b>——第 7 栏填几组，这里才有东西可量。</div>`;
+    $("vchecks").innerHTML = "";
+    $("vmoods").innerHTML = "";
+    return;
+  }
+
+  const burst = burstStats(state.extra.dialogues);
+  const cells = [
+    vcell(N1(d.lenMean), "字", `中位 ${d.lenMedian} · p90 ${d.lenP90} / 上限 ${MAX_CHARS}`),
+    vcell(P1(d.qAllPct), "", "带问句的示范"),
+    vcell(N1(d.moodPer100), "/百字", d.topMood.length
+      ? d.topMood.map(p => p[0] + "×" + p[1]).join(" ")
+      : "一个语气词都没有"),
+    vcell(P1(d.emojiPct), "", `带表情 · 声明「${bandShort(tone.emoji)}」`),
+    vcell(P1(d.exclaimPct), "", "带感叹号 · 一条最多一个"),
+    vcell(P1(d.periodPct), "", "句号收尾 · 超 25% 就像 AI")
+  ];
+  if(burst) cells.push(
+    `<div class="vcell" style="grid-column:1/-1"><b>${P1(burst.singlePct)}<em>单发</em></b>
+      <span>平均 ${N1(burst.avgRun)} 条/轮，最长连发 ${burst.maxRun} 条 · 全是一问一答就不像聊天</span></div>`);
+  $("vgrid").innerHTML = cells.join("");
+
+  const checks = [];
+  // C1 字数上限。只有这一条算"必现降质"：超了必被截断，截掉的正是尾句的语气。
+  if(d.lenP90 > MAX_CHARS)
+    checks.push(["bad", `示范 p90 ${d.lenP90} 字 &gt; 上限 ${MAX_CHARS} 字 —— 生成时会被截断，先丢的就是尾句语气词`]);
+  else
+    checks.push(["ok", `p90 ${d.lenP90} 字，装得进 ${MAX_CHARS} 字上限`]);
+
+  // C2 表情的声明档位 vs 示范率。区间刻意放松：说"偶尔"的人 3%~35% 都算说到做到。
+  const band = emojiBand(tone.emoji);
+  const [lo, hi] = band.indexOf("不用") >= 0 ? [0, 0]
+    : band.indexOf("偶尔") >= 0 ? [3, 35] : [15, 100];
+  const okBand = d.emojiPct <= hi && (d.emojiPct >= lo || tone.emoji <= EMOJI_BANDS[0]);
+  checks.push(okBand
+    ? ["ok", `表情：声明「${band}」，示范 ${P1(d.emojiPct)}`]
+    : ["warn", `表情：声明「${band}」(${tone.emoji})，示范 ${P1(d.emojiPct)} —— 模型照抄示范，声明落不了地`]);
+
+  // C3 情绪档位开了，示范里却一条感叹号都没有。
+  if(tone.emotion > EMOTION_CUT && d.exclaimPct === 0)
+    checks.push(["warn", `情绪 ${tone.emotion} 允许夸张，但示范 0 条带感叹号 —— 只能靠通用反应兜底`]);
+  else
+    checks.push(["ok", `情绪 ${tone.emotion}，示范带感叹号 ${P1(d.exclaimPct)}`]);
+
+  // C4 口头禅写了却几乎不出现。
+  if(tone.catch.length){
+    const hit = samples.filter(x => tone.catch.some(c => x.includes(c))).length;
+    const q = 100 * hit / samples.length;
+    checks.push(q < 10
+      ? ["warn", `口头禅声明 ${tone.catch.length} 条，示范只覆盖 ${P1(q)} —— 模型会当成没用的话`]
+      : ["ok", `口头禅 ${tone.catch.length} 条，示范覆盖 ${P1(q)}`]);
+  }
+
+  // C5 真人几乎不打句号。
+  checks.push(d.periodPct > 25
+    ? ["warn", `句末句号 ${P1(d.periodPct)} —— 真人聊天很少这么整齐`]
+    : ["ok", `句末句号 ${P1(d.periodPct)}，像人打的字`]);
+
+  // C6 示范句 vs App 自己的破功检测。
+  const dirty = samples.map(x => ({x, why:oocReasons(x)})).filter(o => o.why.length);
+  checks.push(dirty.length
+    ? ["warn", `${dirty.length} 条示范过不了破功检测（真机每条要多花一次重写）：` +
+        dirty.slice(0, 3).map(o => `<br><code>${esc(o.x.slice(0, 22))}</code> ${o.why.join(" / ")}`).join("")]
+    : ["ok", `${samples.length} 条示范都过得了破功检测`]);
+
+  // 该接住的时候，示范却在盘问 —— 示范和机制相反，改数字永远修不好。
+  const askDirty = [];
+  for(const k of NEEDS_COMFORT){
+    for(const e of few){
+      if(moodOf(e.q) !== k) continue;
+      const n = (e.a.match(/[?？]/g) || []).length;
+      if(n >= 2) askDirty.push({k, q:e.q, a:e.a, n});
+    }
+  }
+  if(askDirty.length)
+    checks.push(["warn", `${askDirty.length} 条示范在「该先接住」的时候连问：` +
+      askDirty.slice(0, 2).map(o => `<br><code>${esc(o.q.slice(0, 16))}</code> → <code>${esc(o.a.slice(0, 18))}</code>`).join("")]);
+
+  $("vchecks").innerHTML = checks.map(c => vchk(c[0], c[1])).join("");
+
+  // 情绪覆盖矩阵
+  if(few.length < 8){
+    $("vmoods").innerHTML = `<span class="dim">只有 ${few.length} 组样例，样本太少，覆盖检查跳过</span>`;
+  } else {
+    const buckets = {};
+    for(const e of few){
+      const k = moodOf(e.q);
+      (buckets[k] = buckets[k] || []).push(e);
+    }
+    const order = ["TIRED", "ANNOYED", "SAD", "HAPPY", "COLD"];
+    $("vmoods").innerHTML = order.map(k => {
+      const got = buckets[k] || [];
+      const must = NEEDS_COMFORT.indexOf(k) >= 0 || k === "HAPPY";
+      const cls = got.length ? "on" : (must ? "miss" : "");
+      const tip = got.length
+        ? got.slice(0, 2).map(e => "「" + e.q + "」").join("、")
+        : (must ? "Emotion 要求这种时候先接住，但没有一条示范" : "可有可无");
+      return `<span class="dim ${cls}" title="${esc(tip)}">${MOOD_LABEL[k]} ${got.length}</span>`;
+    }).join("") + `<span class="dim" title="陈述/提问类，不用补">其他 ${(buckets.NEUTRAL || []).length}</span>`;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 评分
 // ---------------------------------------------------------------------------
 const SPLIT = /[。；\n]/;
@@ -458,6 +784,7 @@ function score(){
   if(storeBroken) $("legend").innerHTML +=
     "<br><b style='color:#a8453a'>浏览器不让本地保存（可能是无痕模式）。改动只在这个页面里有效，记得点「下载 JSON」留底。</b>";
 
+  renderVoice();
   renderOut();
   return items;
 }
@@ -465,8 +792,8 @@ function score(){
 let TAB="json";
 
 function renderOut(){
-  const num=id=>{const v=parseInt($(id).value,10);return isNaN(v)?0:v;};
-  const obj={
+  const obj=Object.assign({}, state.extra, {
+    // _note 放最后一行写不现实（JSON 顺序由插入决定），所以放在这里覆盖掉导入时那份
     _note:"由人设工坊生成。改完请跑 python tools/lint_persona_increment.py 复核。",
     name:personaName(),
     identity:identityText().head,
@@ -475,17 +802,17 @@ function renderOut(){
       emotion:num("f_emotion"), temperature:0.75, frequency_penalty:0.3,
       catchphrases:$("f_catch").value.split(/[,，]/).map(s=>s.trim()).filter(Boolean)
     },
-    knowledge:[],
-    boundaries:[],
-    taboo_words:[],
+    knowledge:state.extra.knowledge||[],
+    boundaries:state.extra.boundaries||[],
+    taboo_words:state.extra.taboo_words||[],
     rules:state.rules.filter(x=>x.trim()),
     never_say:state.never.filter(x=>x.trim()),
     opinions:state.opinions.filter(x=>x.trim()),
     stories:state.stories.filter(x=>x.trim()),
     humor:state.humor.filter(x=>x.trim()),
     few_shot:state.few.filter(f=>f.q.trim()&&f.a.trim()).map(f=>({q:f.q.trim(),a:f.a.trim()})),
-    dialogues:[]
-  };
+    dialogues:state.extra.dialogues||[]
+  });
   $("out").textContent = TAB==="json" ? JSON.stringify(obj,null,2) : identityText().head;
 }
 
@@ -538,8 +865,18 @@ function loadLocal(){
 }
 
 // 把外部 persona.json 读回来：identity 按句切，其余字段直填
+const MAPPED = ["name", "identity", "tone", "stories", "opinions", "humor",
+                "never_say", "rules", "few_shot"];
+
 function importPersona(obj){
   state.anchors = [];
+  // 本页不编辑的字段（dialogues / knowledge / boundaries / taboo_words，以及以后新增的）
+  // 原样收着，导出时写回去。宁可多存一个不认识的键，也不要静默丢数据 ——
+  // 导入→改一条→下载，丢掉的可能是别人攒了一个月的 25 条 dialogues。
+  state.extra = {};
+  for(const k of Object.keys(obj)){
+    if(MAPPED.indexOf(k) < 0) state.extra[k] = obj[k];
+  }
   const id = String(obj.identity||"").trim();
   if(id){
     // 拆句保留句号；首句里的「你叫X」不特判，整句留给用户自己调
