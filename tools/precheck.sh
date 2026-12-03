@@ -259,9 +259,20 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 22. 人设的声音指纹 =="
+# 人设里声明的数字（emoji/emotion/口头禅）和示范句实际的声音经常不是一回事，
+# 而模型学的是示范。最硬的一条是「示范句 p90 超过字数上限」：超了就会被
+# ReplyEngine 截断，砍掉的多半是尾句语气词和追问 —— 每次生成都掉，必现。
+# 顺带断言 tone.length 到底有没有被代码读取（这个字段死了一整轮，没人发现）。
+if command -v python >/dev/null 2>&1; then
+    python tools/voice_profile.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」，其余类型错误仍只能靠 CI。"
