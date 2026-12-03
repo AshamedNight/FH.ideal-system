@@ -52,4 +52,6 @@
     <string name="level_2_warning">L2 会反复扫会话列表并逐个点开，是自动化特征最明显的行为，显著提高账号被限制的概率。确认要继续吗？</string>
     <string name="btn_more_show">更多：调试与运行日志</string>
     <string name="btn_more_hide">收起调试与运行日志</string>
+    <string name="title_ask">问一句</string>
+    <string name="btn_ask">问一句</string>
 </resources>

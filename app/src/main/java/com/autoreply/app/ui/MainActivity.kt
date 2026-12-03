@@ -121,6 +121,12 @@ class MainActivity : Activity() {
             }
         }
 
+        // 「问一句」：本地数据问答。首页只放这个小方块，点进去才是完整界面 ——
+        // 统计类问题用 SQL 答（模型会编数字），见 DataQA 的注释。
+        findViewById<Button>(R.id.btn_ask).setOnClickListener {
+            startActivity(Intent(this, AskActivity::class.java))
+        }
+
         findViewById<Button>(R.id.btn_settings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }

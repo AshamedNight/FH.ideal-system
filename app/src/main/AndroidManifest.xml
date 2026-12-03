@@ -76,6 +76,11 @@
         <activity
             android:name=".ui.MemoryActivity"
             android:exported="false" />
+        <!-- 问一句：本地数据问答（首页只有一个小方块入口，别把首页撑乱） -->
+        <activity
+            android:name=".ui.AskActivity"
+            android:exported="false"
+            android:label="@string/title_ask" />
 
         <!--
           读屏服务。eventTypes 只订阅窗口变化，不订阅 typeViewClicked ——
