@@ -103,6 +103,10 @@ RE_PUNCT = re.compile(r"[\s,.!?，。！？、～~…:：;；\"'“”‘’()�
 
 # 「情绪被翻译成建议」的结构标记。真正让人难受的不是给建议这件事本身，
 # 而是**先给建议、再没有下文**：那说明前面那句只是在读字面。
+RE_SHUTDOWN = re.compile(
+    r"别(生气|难过|伤心|想太多|多想|急|太在意)|冷静(一下|点|下来)|想开(点|些|一点)"
+    r"|没什么大不了|不至于|多大点事"
+)
 GIVE_ADVICE_HEAD = re.compile(r"^(那|你|要不|不如|其实)")
 GIVE_ADVICE_BODY = re.compile(r"(要|应该|可以|试试|不如|记得|别忘|多喝|早点)")
 
@@ -125,8 +129,64 @@ def mood_of(text):
 # 单条打分
 # ---------------------------------------------------------------------------
 
+# 中文问句不带问号是常态：「换工作啊 现在这个是干得不顺心吗」。
+# 原来只看问号，于是「问一句」这类回复被统一扣 10 分 —— 而这个扣分是假的。
+# 但**只按疑问词判也会误伤**，这是真机跑出来的：
+#   「哎别这么想，我上个月还觉得自己啥都干不成呢」——里面那个「啥」是泛指，
+#   整句是安慰。判成"提问"会扣 25 分，而它是这条题最好的回答之一。
+#
+# 所以分强弱两级：
+#   强：这些话几乎只用于提问（怎么/为什么/是不是/几点…），出现即算。
+#   弱：本身也是陈述句常用词（啥/谁/哪/多少），必须**整句没有否定词**才算。
+# 句尾只认「吗嘛么」——「呢」在陈述句里太常见（"我还觉得自己啥都干不成呢"）。
+RE_Q_STRONG = re.compile(
+    r"怎么|为什么|为啥|是不是|有没有|要不要|行不行|好不好|对不对|能不能|几点|多少"
+)
+RE_Q_WEAK = re.compile(r"哪[儿里个座些]|啥|谁|几个")
+RE_Q_TAIL = re.compile(r"[吗嘛么][\s。！!…]*$")
+# 「你呢」永远是在问，和"呢"结尾的陈述句不是一回事
+# （`我还觉得自己啥都干不成呢` 是陈述，所以 RE_Q_TAIL 不收「呢」）。
+RE_Q_NI = re.compile(r"你呢[\s。！!…]*$")
+# 正反问：「烤糊过没」「是不是你」「有没有」——「没」结尾几乎只在问
+RE_Q_MEI = re.compile(r"(了|过|是|有|行|在)没[\s。！!…]*$")
+RE_NEG = re.compile(r"[别不没甭]")
 
-def judge(reply, mood="NEUTRAL", ask=0, max_len=DEFAULT_MAX_LEN, forbid=(), peer=""):
+# 「拒绝」的标记。出现在禁词左边 6 个字内，就认为这个词是在被拒绝，
+# 不是在跟着用 —— `有事直说 别叫宝贝` 是唯一正确的回答，不该扣分。
+RE_REFUSE = re.compile(r"(别|不要|不用|不许|不准|不能|甭|少叫|谁是你|我不是)")
+
+
+def is_question(t):
+    if "？" in t or "?" in t:
+        return True
+    if RE_Q_TAIL.search(t) or RE_Q_NI.search(t) or RE_Q_MEI.search(t):
+        return True
+    if RE_Q_STRONG.search(t):
+        return True
+    # 弱疑问词 + 句中没有否定 —— 两个条件都要，才不至于把安慰句判成查户口
+    return bool(RE_Q_WEAK.search(t)) and not RE_NEG.search(t)
+
+
+def in_positive_use(t, w):
+    """禁词 w 在 t 里是否被**正向**使用（至少一处不是在拒绝）。
+
+    只做一件事：逐个出现位置看左边，全都是否定语境才算"在拒绝"。
+    宁漏不误 —— 误扣会让用户看到「你说了不该说的宝贝」而这条其实是对的，
+    那种提示会直接摧毁这个分数可信度。
+    """
+    start = 0
+    while True:
+        i = t.find(w, start)
+        if i < 0:
+            return False
+        left = t[max(0, i - 6):i]
+        if not RE_REFUSE.search(left):
+            return True
+        start = i + 1
+
+
+def judge(reply, mood="NEUTRAL", ask=0, max_len=DEFAULT_MAX_LEN, forbid=(),
+          peer="", forbid_only=()):
     """返回 (分, [(扣分, 原因)])。分越低问题越硬。
 
     权重不是拍脑袋的：硬伤（机器人腔）扣 12~20，说明这条一眼假；软伤（太长、
@@ -185,15 +245,34 @@ def judge(reply, mood="NEUTRAL", ask=0, max_len=DEFAULT_MAX_LEN, forbid=(), peer
     if n > max_len:
         hit(min(25, (n - max_len) * 4), f"太长（{n} 字，上限 {max_len}）")
 
-    has_q = ("？" in t) or ("?" in t)
+    has_q = is_question(t)
     if ask == -1 and has_q:
         hit(25, "这条不该提问（对方在喊累/难受/敷衍）")
     elif ask == 1 and not has_q:
         hit(10, "没留钩子（这条最好追问一个细节）")
 
-    words = [w for w in forbid if w and w in t]
+    # 禁词只在"真的用了"时扣分。`有事直说 别叫宝贝` 里那个「宝贝」是在**拒绝**
+    # 对方这么叫，不是在跟着叫 —— 按字面扣分等于惩罚了唯一正确的回答。
+    words = [w for w in forbid if w and in_positive_use(t, w)]
     if words:
         hit(min(40, 15 * len(words)), "说了不该说的「" + "」「".join(words[:3]) + "」")
+
+    # 「整条只有这句」才算破功的那些（`谢谢` / `你好呀` / `在吗`）。
+    # 词级 forbid 表达不了这种意图：`谢谢 不过这上面照片能信几分还真不好说`
+    # 里有"谢谢"，但它是合格回答。分开一个字段，比在词后面加模糊的豁免规则干净 ——
+    # 判据该精确，意图该由用例写清楚。
+    if forbid_only:
+        bare_t = RE_PUNCT.sub("", t)
+        got = [w for w in forbid_only if w and bare_t == RE_PUNCT.sub("", w)]
+        if got:
+            hit(15, "整条就只有「" + "」「".join(got[:3]) + "」，等于没说")
+
+    # 压制情绪：「别生气了」「冷静一下」「想开点」—— 这么说的人是在关掉对方的情绪，
+    # 而对方恰恰需要它被接住。这条原来判不出来（真机跑出来的漏网：`别生气了，
+    # 冷静一下好好沟通` 拿了满分）。它和下面"翻译成建议"是两件事：那个是给做法，
+    # 这个是直接否定感受，更伤人。
+    if mood in ("SAD", "ANNOYED") and RE_SHUTDOWN.search(t):
+        hit(18, "在压制她的情绪（「别生气了」比不给回应更让人来气）")
 
     # 情绪同频：把"累"翻译成"你要早点休息"，是客服在回话
     if mood in ("TIRED", "SAD", "ANNOYED") and n >= 6:
@@ -248,6 +327,7 @@ def score_rows(rows, cases=None):
             ask=c.get("ask", 0),
             max_len=c.get("max_len", DEFAULT_MAX_LEN),
             forbid=c.get("forbid", ()),
+            forbid_only=c.get("forbid_only", ()),
             peer=c.get("peer", ""),
         )
         per.append({
@@ -420,7 +500,14 @@ def build_system(p, max_chars=35):
     return "\n".join(b)
 
 
-def chat(base, key, model, system, user, temperature, timeout=60):
+def chat(base, key, model, system, user, temperature, timeout=40, tries=4):
+    """调一次模型。
+
+    带重试是因为**限流不是故障**：中转（尤其 cpolar 这类隧道）常常一分钟只放几个
+    请求，30 条用例必撞 429。原版遇到 429 直接 SystemExit 退出整轮，跑一次
+    只拿到零散几行 —— 那不是"模型不行"，是我们自己没等。
+    现在 429 / 5xx / 隧道断 都退避重试（2/4/8 秒），别的 4xx 直接报（重试也没用）。
+    """
     body = json.dumps({
         "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -431,14 +518,38 @@ def chat(base, key, model, system, user, temperature, timeout=60):
         base.rstrip("/") + "/chat/completions", data=body,
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            d = json.loads(r.read().decode())
-    except urllib.error.HTTPError as e:
-        raise SystemExit(f"HTTP {e.code}：{e.read().decode()[:300]}")
-    except urllib.error.URLError as e:
-        raise SystemExit(f"连不上 {base}：{e.reason}\n"
-                         "如果接口在墙外，先开代理，或先跑 python tools/model-relay.py")
+    last = ""
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                d = json.loads(r.read().decode())
+            break
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode()[:200]
+            last = f"HTTP {e.code}：{detail}"
+            # 429 限流、5xx（含隧道 502）都值得再等一次；其余 4xx 是我们自己的问题
+            if e.code == 429 or e.code >= 500:
+                wait = 2 ** (attempt + 1)
+                print(f"      · {e.code}，{wait}s 后重试（{attempt + 1}/{tries - 1}）")
+                time.sleep(wait)
+                continue
+            raise SystemExit(last)
+        except urllib.error.URLError as e:
+            last = f"连不上 {base}：{e.reason}"
+            # cpolar 隧道会整段 502 / 掉线，等一等往往能回来
+            wait = 2 ** (attempt + 1)
+            print(f"      · 隧道断了，{wait}s 后重试（{attempt + 1}/{tries - 1}）")
+            time.sleep(wait)
+        except OSError as e:
+            # 读超时**不会**被包成 URLError，它是裸的 TimeoutError（OSError 子类）。
+            # 不捕它，一条卡住的请求就能把整轮 30 条带崩 —— 前面 20 条白跑。
+            last = f"网络超时：{e}"
+            wait = 2 ** (attempt + 1)
+            print(f"      · 读超时，{wait}s 后重试（{attempt + 1}/{tries - 1}）")
+            time.sleep(wait)
+    else:
+        raise SystemExit(last + "\n连试几次都不通。要么中转挂了，要么限流比用例数还严 —— "
+                                "用 --limit 减到 5 条、或 --sleep 调到 4 秒再试。")
     txt = d["choices"][0]["message"]["content"].strip()
     # 去掉模型偶尔加的前缀（"她：" / 引号）
     txt = re.sub(r"^(她|我|回复|答)[:：]\s*", "", txt).strip().strip("“”\"'")
@@ -460,6 +571,10 @@ def gen_for(persona_path, cases, args, tag):
         rows.append((c, reply))
         raw.append({"id": c["id"], "peer": c["peer"], "reply": reply})
         print(f"  [{tag}] {c['id']:<12} {reply[:30]}")
+        # 主动放慢：限流是按分钟算的，一次打完必定一半 429。
+        # 等 1.2 秒仍比"往返重试 3 次"快得多。
+        if getattr(args, "sleep", 0) > 0:
+            time.sleep(args.sleep)
     return raw, score_rows(rows, cases)
 
 
@@ -535,6 +650,8 @@ def main():
             p.add_argument("--apply", action="store_true", help="判定 KEEP 时真的覆盖过去")
         p.add_argument("--limit", type=int, default=30)
         p.add_argument("--margin", type=float, default=3.0)
+        p.add_argument("--sleep", type=float, default=1.2,
+                       help="每条之间等几秒。中转限流严时调到 3~4")
         p.add_argument("--base-url", default=os.environ.get("RATCHET_BASE_URL", ""))
         p.add_argument("--key", default=os.environ.get("RATCHET_API_KEY", ""))
         p.add_argument("--model", default=os.environ.get("RATCHET_MODEL", "deepseek-chat"))

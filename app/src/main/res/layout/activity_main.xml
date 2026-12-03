@@ -322,16 +322,35 @@
 
         <!-- 「问一句」只做一个小方块：它是一周用两次的工具，
              占一整行会让首页更像棋盘。点进去才是完整界面（AskActivity）。 -->
-        <Button
-            android:id="@+id/btn_ask"
-            style="@style/OutlineButton"
-            android:layout_width="wrap_content"
-            android:layout_height="40dp"
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:minWidth="0dp"
-            android:paddingStart="18dp"
-            android:paddingEnd="18dp"
-            android:text="@string/btn_ask" />
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_ask"
+                style="@style/OutlineButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:minWidth="0dp"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="@string/btn_ask" />
+
+            <!-- 插件入口和「问一句」并排、同样是小方块：两个都是"偶尔进去一次"的地方。
+                 它们不该占整行 —— 首页的主线是"填一句 → 看一眼 → 发"。 -->
+            <Button
+                android:id="@+id/btn_plugins"
+                style="@style/OutlineButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:minWidth="0dp"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="@string/btn_plugins" />
+        </LinearLayout>
 
         <!-- 「更多」默认收起：调试按钮和运行日志平时用不到，展开会白占一屏。
              首屏只留「状态 / 授权 / 操作 / 打开」四段，第一眼能看懂。 -->

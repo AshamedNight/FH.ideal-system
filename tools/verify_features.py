@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""插件注册表自检。
+
+`Features.kt` 是一个纯声明式的枚举，这带来一个特别难查的失效方式：
+**它不会报错，只会不生效**。
+
+- id 写重复了 → 两个功能共用同一个 SharedPreferences key，开关一个另一个跟着变。
+  编译通过、运行不崩、界面上看不出来。
+- `needs` 指向自己或形成环 → `available()` 永远 false，那一项永远灰着。
+- 代码里写了 `Feature.XXX` 但枚举里没这个常量 → 这个 precheck 抓不到，
+  但至少能抓"枚举里有、代码里从来没引用过"这种反过来的情形（多半是拼错了）。
+- `onByDefault` 全 true → "插件"页变成一列全开，等于没有默认精简。
+
+它检查的是**一致性**，不是正确性：
+没人能自动判断"这个功能该不该默认开"，但能判断"你声明的和实际用的是不是一回事"。
+"""
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FEATURES = ROOT / "app/src/main/java/com/autoreply/app/core/Features.kt"
+SRC = ROOT / "app/src/main/java/com/autoreply/app"
+
+fails = []
+
+
+def check(ok, msg):
+    if ok:
+        print(f"  ok   {msg}")
+    else:
+        print(f"  FAIL {msg}")
+        fails.append(msg)
+
+
+src = FEATURES.read_text(encoding="utf-8")
+
+# ---------------------------------------------------------------------------
+print("[1] 枚举项与 id")
+# ---------------------------------------------------------------------------
+# 形如：  GREETING(
+#             "greeting", FeatureGroup.REPLY,
+block = re.search(r"enum class Feature\((.*?)\n\s*;\n", src, re.S)
+if not block:
+    # 没有分号结尾（最后一项后直接 `}`）也要能认
+    block = re.search(r"enum class Feature\((.*?)\n\s*\n\s*/\*\*.*?\*/\s*val groupLabel", src, re.S)
+if not block:
+    print("  FAIL 找不到 enum class Feature 的项列表（正则失效了，改结构后要同步改脚本）")
+    sys.exit(1)
+
+items = re.findall(r"^\s{4}([A-Z][A-Z0-9_]*)\(\s*\n\s*\"([a-z0-9_]+)\"", block.group(1), re.M)
+check(len(items) >= 8, f"解析到 {len(items)} 项（≥8 才像正常注册表）")
+
+names = [n for n, _ in items]
+ids = [i for _, i in items]
+dup_name = {n for n in names if names.count(n) > 1}
+dup_id = {i for i in ids if ids.count(i) > 1}
+check(not dup_name, f"常量名不重复（重复：{sorted(dup_name)}）" if dup_name else "常量名不重复")
+check(not dup_id, f"id 不重复（重复：{sorted(dup_id)}）" if dup_id else "id 不重复")
+
+# id 一旦发布就不能改：加前缀能让"哪一项属于哪一组"一眼看出来，
+# 也避免以后两组各加一个 "auto" 撞车。
+bad_id = [i for i in ids if not re.fullmatch(r"[a-z][a-z0-9_]{2,24}", i)]
+check(not bad_id, f"id 都是小写下划线（异常：{bad_id}）" if bad_id else "id 格式统一")
+
+# ---------------------------------------------------------------------------
+print("\n[2] 依赖关系")
+# ---------------------------------------------------------------------------
+# needs = ASK 这种
+needs = dict(re.findall(r"^\s{4}([A-Z][A-Z0-9_]*)\([^)]*?needs\s*=\s*([A-Z][A-Z0-9_]*)", block.group(1), re.S | re.M))
+unknown = {k: v for k, v in needs.items() if v not in names}
+check(not unknown, f"needs 指向的常量都存在（异常：{unknown}）" if unknown else "needs 指向的常量都存在")
+self_ref = [k for k, v in needs.items() if k == v]
+check(not self_ref, f"没有自依赖（{self_ref}）" if self_ref else "没有自依赖")
+
+# 环：A→B→A
+cycles = []
+for a, b in needs.items():
+    if b in needs and needs[b] == a:
+        cycles.append(f"{a}↔{b}")
+check(not cycles, f"没有两两成环（{cycles}）" if cycles else "没有两两成环")
+
+# ---------------------------------------------------------------------------
+print("\n[3] 代码里真的用到了它们")
+# ---------------------------------------------------------------------------
+# 每一项要么在本仓库某处被 `Feature.XXX` 引用（说明真的接了闸门），
+# 要么在 Features.kt 自己的预设里被点名。两处都没有 = 只声明不接线。
+kt_files = list(SRC.rglob("*.kt"))
+body = "\n".join(
+    f.read_text(encoding="utf-8", errors="ignore") for f in kt_files if f != FEATURES
+)
+preset_part = src[src.find("fun presetOn"):] if "fun presetOn" in src else ""
+
+unwired = []
+for n in names:
+    used = re.search(rf"Feature\.{n}\b", body)
+    in_preset = re.search(rf"Feature\.{n}\b", preset_part)
+    if not used and not in_preset:
+        unwired.append(n)
+check(not unwired, f"每一项都接了线（只声明未使用：{unwired}）" if unwired else
+      f"{len(names)} 项都在代码或预设里被引用")
+
+# ---------------------------------------------------------------------------
+print("\n[4] 默认值与预设")
+# ---------------------------------------------------------------------------
+# 预设的语义必须能靠代码读出来，不能只写在注释里：
+# MINIMAL 是"够回话的最小集合"（≤4 项），DAILY 不碰调试组，ALL 全开。
+minimal = re.search(r"Preset\.MINIMAL ->(.*?)\n\s*Preset\.DAILY", src, re.S)
+daily = re.search(r"Preset\.DAILY ->(.*?)\n\s*Preset\.ALL", src, re.S)
+allp = re.search(r"Preset\.ALL ->(.*?)\n\s*\}", src, re.S)
+check(minimal and len(re.findall(r"Feature\.[A-Z_]+", minimal.group(1))) <= 4,
+      "「基础」档最多 4 项（再多就不叫基础了）")
+check(daily and "DEBUG" in daily.group(1),
+      "「日常」档把调试组排除在外")
+check(allp and allp.group(1).strip().startswith("true"),
+      "「全开」档真的是全开")
+
+# 默认全开其实是对的：老用户升级后行为不变，不能替他把在用的按钮藏起来。
+# 但那样插件页就没有"默认起点"，所以必须有一个真的很少的预设当落点，
+# 否则用户进来只会看到一列全开，等于一个空页面。
+off_by_default = bool(re.search(r"onByDefault\s*=\s*false", src))
+minimal_n = len(re.findall(r"Feature\.[A-Z_]+", minimal.group(1))) if minimal else 99
+check(off_by_default or minimal_n <= 4,
+      "默认全开时，「基础」档必须真的很少（≤4 项），否则用户没有一键减配的落点")
+check(minimal_n < len(names) - 4,
+      f"「基础」({minimal_n} 项) 与全部 ({len(names)} 项) 差得够远，切过去能看出变化")
+
+# ---------------------------------------------------------------------------
+print("\n[5] 持久化的 key 不会撞上其它配置")
+# ---------------------------------------------------------------------------
+# Features 用独立的 SharedPreferences 文件。如果哪天有人把它并进 "autoreply"，
+# 这里的 id 就可能和 AppConfig 的 KEY_* 撞车（比如 level / persona）。
+cfg = (SRC / "core/AppConfig.kt").read_text(encoding="utf-8")
+cfg_keys = set(re.findall(r'private const val KEY_\w+\s*=\s*"([^"]+)"', cfg))
+clash = cfg_keys & set(ids)
+check(not clash, f"id 与 AppConfig 的 key 不撞（撞了：{sorted(clash)}）" if clash
+      else f"与 AppConfig 的 {len(cfg_keys)} 个 key 都不撞")
+
+own_sp = re.search(r'private const val SP_NAME\s*=\s*"([^"]+)"', src)
+check(own_sp and own_sp.group(1) != "autoreply",
+      f"用的是独立的 SP 文件「{own_sp.group(1) if own_sp else '?'}」，没混进主配置")
+
+# ---------------------------------------------------------------------------
+print()
+if fails:
+    print(f"✗ {len(fails)} 项未通过")
+    sys.exit(1)
+print("✓ 插件注册表自检全过")

@@ -248,9 +248,20 @@ else
     say "  （没有 python，跳过）"
 fi
 
+# 21. 插件注册表
+# 枚举写错不会报错，只会不生效：id 撞了 → 两个功能共用一个开关；
+# needs 成环 → 那一项永远灰着；声明了却没接线 → 界面上有个点了没反应的开关。
+# 这三种症状编译都能过、运行都不崩，只能靠静态一致性检查。
+say "== 21. 插件注册表 =="
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_features.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」，其余类型错误仍只能靠 CI。"

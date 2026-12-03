@@ -36,6 +36,23 @@
   .item input{flex:1;min-width:0}
   .item input.k{flex:0 0 96px;width:96px;min-width:0;text-align:center;font-size:12px;
     color:var(--mute);background:#f4f2ec}
+  /* 身份锚点：回到「标签在上、输入框在下」的两列网格。
+     可增删之后一度改成一排「灰底小方块 + 大框 + 删」，那是控件清单，不是表单 ——
+     名称被塞进框里，看起来像待填的内容，整块也是花的。
+     这里让「名称」长得和 label 一样（无边框、12px、灰色），但仍然可以点进去改，
+     所以既保住了上一版的整齐，又没有丢掉自由增删。 */
+  .anchors{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
+  .anc{display:flex;flex-direction:column;min-width:0}
+  .anc .krow{display:flex;align-items:center;gap:4px;margin-bottom:5px}
+  .anc input.k{flex:1;min-width:0;border:0;background:transparent;padding:0;
+    font:inherit;font-size:12px;color:var(--mute);border-radius:0}
+  .anc input.k:focus{outline:none;color:var(--ink);background:transparent;
+    border-bottom:1px dashed var(--accent)}
+  .anc input.k::placeholder{color:#b3b0a7}
+  .anc .del{border:0;background:transparent;padding:0 2px;font-size:13px;line-height:1;
+    color:var(--bad);opacity:.4;cursor:pointer}
+  .anc .del:hover{opacity:1}
+  .anc input.v{width:100%}
   .badge{flex:0 0 auto;margin-top:9px;font-size:11px;padding:1px 6px;border-radius:20px;
     white-space:nowrap;border:1px solid transparent}
   .b-ok{background:var(--accent-soft);color:var(--accent);border-color:#cfe2d8}
@@ -76,6 +93,8 @@
     header,.wrap{padding-left:14px;padding-right:14px}
     section{padding:14px}
     .item input.k{flex:0 0 74px}
+    /* 窄屏两列会把内容框压到 140px 以下，地名一长就看不见全貌 */
+    .anchors{grid-template-columns:1fr}
   }
 </style>
 </head>
@@ -298,11 +317,14 @@ const esc = s => String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;")
 // 编辑行
 // ---------------------------------------------------------------------------
 function anchorRow(a, i){
-  return `<div class="item">
-    <input class="k" type="text" list="anchorKeys" data-anchor="k" data-i="${i}"
-      value="${esc(a.k)}" placeholder="称呼">
-    <input type="text" data-anchor="v" data-i="${i}" value="${esc(a.v)}" placeholder="小陈">
-    <button class="mini" data-delanchor="${i}" title="删掉这条">删</button>
+  return `<div class="anc">
+    <div class="krow">
+      <input class="k" type="text" list="anchorKeys" data-anchor="k" data-i="${i}"
+        value="${esc(a.k)}" placeholder="名称，如「年龄」">
+      <button class="del" data-delanchor="${i}" title="删掉这条">×</button>
+    </div>
+    <input class="v" type="text" data-anchor="v" data-i="${i}" value="${esc(a.v)}"
+      placeholder="具体内容，如「27」">
   </div>`;
 }
 
@@ -323,8 +345,10 @@ function fewHtml(i, q, a){
 }
 
 function renderAll(){
-  $("list_anchors").innerHTML = state.anchors.map(anchorRow).join("")
-    || `<div class="empty">还没有。点下面「+ 再加一条」。</div>`;
+  const rows = state.anchors.map(anchorRow).join("");
+  $("list_anchors").innerHTML = rows
+    ? `<div class="anchors">${rows}</div>`
+    : `<div class="empty">还没有。点下面「+ 再加一条」。</div>`;
   for(const k of Object.keys(LISTS)){
     $("list_"+k).innerHTML = state[k].map((v,i)=>rowHtml(k,i,v)).join("");
   }

@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import com.autoreply.app.capture.CaptureService
 import com.autoreply.app.core.AppConfig
+import com.autoreply.app.core.Feature
 import com.autoreply.app.core.guard.DraftQueue
 import com.autoreply.app.core.guard.ReplyDedup
 import com.autoreply.app.core.guard.ReplyFlow
@@ -436,7 +437,11 @@ class ReplyRunner(
                     else "记忆：带上 ${facts.size} 条关于对方"
                 )
                 // 该回访的事（她说"明天面试"这种）。有就强制问一句，不看概率。
-                val dueFollowup = SessionStore.dueFollowup(service, pkg, peer)
+                // 插件闸门在**取之前**，不是取之后丢弃：跟进是"下次一定会问"的承诺，
+                // 取了不用会让它一直排在队里，反而每次都在日志里占一行。
+                val dueFollowup = if (config.feature(Feature.FOLLOWUP)) {
+                    SessionStore.dueFollowup(service, pkg, peer)
+                } else null
                 val goodReplies = SessionStore.goodReplies(service, pkg)
                 // 「你们不是第一次聊」。空串 = 今天刚认识，不提。
                 // 放在 digest 之后：同一轮 observe 刚写进去的会话要能马上读到。

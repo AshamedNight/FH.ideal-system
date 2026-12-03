@@ -232,7 +232,13 @@ class SettingsActivity : Activity() {
             )
         )
         root.addView(note(if (memCount == 0) "目前还没有记录。" else "目前记了 $memCount 个会话。"))
-        if (memCount > 0) {
+        // 插件关掉时只留说明、不给入口：数据照常在记，只是没有界面看。
+        // 不能连记载一起停 —— 用户关的是"这一阵不想翻"，不是"以后别记了"。
+        val memOn = config.feature(com.autoreply.app.core.Feature.MEMORY)
+        if (!memOn) {
+            root.addView(note("（插件里「记忆」关着，这一页暂不显示入口。记录仍在后台进行。）"))
+        }
+        if (memOn && memCount > 0) {
             // 抽错是必然会发生的（「我妹今年28」会被当成"她 28"），
             // 所以必须有一个能看见、能改的地方，否则只能靠"清空全部"来修正。
             root.addView(action("查看 / 修改记着的人") {
@@ -433,10 +439,14 @@ class SettingsActivity : Activity() {
         // ②以为切预设会换掉这里填的身份，实际不会（除非走预设那套）。
         // 现在只留一个入口，设置页省下大半屏。
         root.addView(section("人设与话术"))
-        root.addView(action("话术管理（我是谁 / 情况 / 样例 / 准则 / 预设）") {
-            startActivity(Intent(this@SettingsActivity, PersonaActivity::class.java))
-        })
-        root.addView(note("身份、情况、样例、准则都在那一页；「人设预设」可以存多份，切换 = 整套换（身份 + 语气 + 话术）。"))
+        if (config.feature(com.autoreply.app.core.Feature.PERSONA)) {
+            root.addView(action("话术管理（我是谁 / 情况 / 样例 / 准则 / 预设）") {
+                startActivity(Intent(this@SettingsActivity, PersonaActivity::class.java))
+            })
+            root.addView(note("身份、情况、样例、准则都在那一页；「人设预设」可以存多份，切换 = 整套换（身份 + 语气 + 话术）。"))
+        } else {
+            root.addView(note("（插件里「人设」关着，这里不显示入口。当前生效的那份人设照常工作。）"))
+        }
 
         root.addView(section("常用短语（面板一键插入）"))
         root.addView(

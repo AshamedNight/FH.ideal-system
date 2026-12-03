@@ -77,6 +77,11 @@
             android:name=".ui.MemoryActivity"
             android:exported="false" />
         <!-- 问一句：本地数据问答（首页只有一个小方块入口，别把首页撑乱） -->
+        <!-- 插件：功能开关。同一个 App 要同时服务"只想回话"和"每个参数都调"两种人 -->
+        <activity
+            android:name=".ui.PluginsActivity"
+            android:exported="false"
+            android:label="@string/title_plugins" />
         <activity
             android:name=".ui.AskActivity"
             android:exported="false"

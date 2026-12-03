@@ -316,14 +316,17 @@ class AutoReplyImeService : InputMethodService() {
                 panelCard("生成下一条") { generate(clearFirst = false) },
                 panelCard("换一句") { generate(clearFirst = true) },
             ))
-            addView(
-                rowOf(
-                    panelCard("用开场白") { useGreetingHook() },
-                    // 破冰：对方沉默时主动换个话头。唯一会"在最后一句是我方时生成"的入口。
-                    panelCard("破冰") { generate(clearFirst = true, reengage = true) },
-                    panelCard("复制草稿") { copyCurrentDraft() },
-                ).apply { setPadding(0, dp(8), 0, 0) }
-            )
+            // 「破冰」按插件出现：「用开场白」归开场白库，「复制草稿」是最后手段，两者都常在。
+            val actionCells = mutableListOf<android.view.View>()
+            if (cfg.feature(com.autoreply.app.core.Feature.GREETING)) {
+                actionCells += panelCard("用开场白") { useGreetingHook() }
+            }
+            // 破冰：对方沉默时主动换个话头。唯一会"在最后一句是我方时生成"的入口。
+            if (cfg.feature(com.autoreply.app.core.Feature.REENGAGE)) {
+                actionCells += panelCard("破冰") { generate(clearFirst = true, reengage = true) }
+            }
+            actionCells += panelCard("复制草稿") { copyCurrentDraft() }
+            addView(rowOf(actionCells).apply { setPadding(0, dp(8), 0, 0) })
             // 第三行两格：一个回 App 看判定链，一个手动换平台。
             //
             // 换平台从"连点自动切"改成"人点这一下" —— 切前台是整套流程里最显眼的动作，
@@ -339,16 +342,22 @@ class AutoReplyImeService : InputMethodService() {
             // 我们的输入法没有键位，想自己打字就得切回系统键盘 —— 而切一次要来回两趟。
             // 「换键盘」一键切过去（回来按地球图标）；「说一句」用系统语音识别，
             // 不离开这个输入框，说的话直接落进草稿位置。
-            addView(
-                rowOf(
-                    panelCard("换键盘") { switchToOtherKeyboard() },
-                    // 「说话」= 点一下、你开口说、识别结果**填成文字**。
-                    panelCard("说话") { startVoiceInput() },
-                    // 「发语音」= 让平台自己"按住 说话"N 秒，松手就是一条语音条。
-                    // 录的是你真声（平台自己用麦克风录），不是合成的、也不是注入的音频。
-                    panelCard("发语音") { sendVoiceMessage() },
-                ).apply { setPadding(0, dp(8), 0, 0) }
+            // 这两格按插件开关出现/消失，不是画上去再藏 —— 那一行的宽度是均分的，
+            // 藏掉一格会留下一个空洞。「换键盘」永远在：它和语音无关，
+            // 是"我想自己打字"的唯一出口。
+            val voiceCells = mutableListOf<android.view.View>(
+                panelCard("换键盘") { switchToOtherKeyboard() },
             )
+            // 「说话」= 点一下、你开口说、识别结果**填成文字**。
+            if (cfg.feature(com.autoreply.app.core.Feature.VOICE_TEXT)) {
+                voiceCells += panelCard("说话") { startVoiceInput() }
+            }
+            // 「发语音」= 让平台自己"按住 说话"N 秒，松手就是一条语音条。
+            // 录的是你真声（平台自己用麦克风录），不是合成的、也不是注入的音频。
+            if (cfg.feature(com.autoreply.app.core.Feature.VOICE_BAR)) {
+                voiceCells += panelCard("发语音") { sendVoiceMessage() }
+            }
+            addView(rowOf(voiceCells).apply { setPadding(0, dp(8), 0, 0) })
         }
 
         // 右列三格用自然高度：三格 × (10+10+行高) + 两道 8dp 间隙 ≈ 118dp，
@@ -401,21 +410,27 @@ class AutoReplyImeService : InputMethodService() {
         val pageStyle = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(6))
-            addView(
-                rowOf(
-                    chip("演练模式", { cfg.drillMode }) { cfg.drillMode = !cfg.drillMode },
-                    chip("开场白库", { cfg.greetingEnabled }) {
-                        cfg.greetingEnabled = !cfg.greetingEnabled
-                    },
-                    // 连输入法都写不进去的场合，在这里一键切到剪贴板交付。
-                    // 面板上放这个开关，是为了不用来回切回 App 设置页。
-                    // 注意他趣不需要开：它读降级、写仍走输入法（点一下输入框就填）。
-                    chip("剪贴板", { cfg.clipboardOnly }) { cfg.clipboardOnly = !cfg.clipboardOnly },
-                    // 回完是否主动提一个问题。放在这里，是因为它属于"这一阵怎么聊"，
-                    // 边聊边想改，不该逼人退回 App 设置页。
-                    chip("提问", { cfg.askAfterReply }) { cfg.askAfterReply = !cfg.askAfterReply },
-                )
-            )
+            // 这一行的四个 chip 里，「演练模式」和「开场白库」各自可能被插件关掉，
+            // 所以先攒成 list 再 rowOf —— 均分宽度下漏掉一格会出现空位。
+            val modeCells = mutableListOf<android.view.View>()
+            if (cfg.feature(com.autoreply.app.core.Feature.DRILL)) {
+                modeCells += chip("演练模式", { cfg.drillMode }) { cfg.drillMode = !cfg.drillMode }
+            }
+            if (cfg.feature(com.autoreply.app.core.Feature.GREETING)) {
+                modeCells += chip("开场白库", { cfg.greetingEnabled }) {
+                    cfg.greetingEnabled = !cfg.greetingEnabled
+                }
+            }
+            // 连输入法都写不进去的场合，在这里一键切到剪贴板交付。
+            // 面板上放这个开关，是为了不用来回切回 App 设置页。
+            // 注意他趣不需要开：它读降级、写仍走输入法（点一下输入框就填）。
+            modeCells += chip("剪贴板", { cfg.clipboardOnly }) { cfg.clipboardOnly = !cfg.clipboardOnly }
+            // 回完是否主动提一个问题。放在这里，是因为它属于"这一阵怎么聊"，
+            // 边聊边想改，不该逼人退回 App 设置页。插件关掉时连 chip 都不出现。
+            if (cfg.feature(com.autoreply.app.core.Feature.ASK)) {
+                modeCells += chip("提问", { cfg.askAfterReply }) { cfg.askAfterReply = !cfg.askAfterReply }
+            }
+            addView(rowOf(modeCells))
             addView(
                 // 风格是 5 个，数量由 TalkStyle.ALL 决定 —— 不写死，加一种风格不用改这里
                 rowOf(TalkStyle.ALL.map { s ->
@@ -460,16 +475,18 @@ class AutoReplyImeService : InputMethodService() {
         // 场景：昨天聊过、今天一句话没说。这时候最自然的开场就是早上这一句。
         // **只填草稿**：我们从不代发，所以这里只挑一句填进输入框。
         // 名单 = 昨天活跃 + 今天还没有我方记录（见 SessionStore.morningPeers）。
-        addView(
-            TextView(this).apply {
-                text = "早安 · 昨天聊过还没说话的人"
-                textSize = 12f
-                setTextColor(getColor(R.color.ink))
-                setBackgroundResource(R.drawable.bg_input)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                setOnClickListener { fillMorning() }
-            }
-        )
+        if (cfg.feature(com.autoreply.app.core.Feature.MORNING)) {
+            addView(
+                TextView(this).apply {
+                    text = "早安 · 昨天聊过还没说话的人"
+                    textSize = 12f
+                    setTextColor(getColor(R.color.ink))
+                    setBackgroundResource(R.drawable.bg_input)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    setOnClickListener { fillMorning() }
+                }
+            )
+        }
 
         var topicCat = TopicBank.CATS.first()
         val topicList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

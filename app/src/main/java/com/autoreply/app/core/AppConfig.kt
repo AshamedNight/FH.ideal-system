@@ -609,6 +609,20 @@ class AppConfig(context: Context) {
             .putBoolean(KEY_MAX_CHARS_MIGRATED, true)
             .apply()
 
+    /**
+     * 插件总闸。
+     *
+     * 为什么放在这里而不是各处直接调 [Features]：`ReplyEngine` 刻意不持有 Context
+     * （为了让它能脱离 Android 单测），而 Features 要从 SharedPreferences 读。
+     * 折进 AppConfig 之后，Engine 侧只多一句 `config.feature(Feature.ASK)`，
+     * 那个"不依赖 Android"的设计不用破。
+     *
+     * 注意：**不要把插件状态并进对应的配置项 getter**（比如让 `greetingEnabled`
+     * 顺带返回 false）。那样设置页的勾选框会显示"没勾"，用户以为自己的配置丢了，
+     * 实际只是被插件闸门挡住 —— 两件事必须能分开看。
+     */
+    fun feature(f: Feature): Boolean = Features.isOn(appContext, f)
+
     companion object {
         const val LEVEL_FILL_ONLY = 0
         const val LEVEL_NOTIFY = 1

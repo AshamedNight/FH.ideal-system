@@ -1,6 +1,7 @@
 package com.autoreply.app.core.llm
 
 import com.autoreply.app.core.AppConfig
+import com.autoreply.app.core.Feature
 import com.autoreply.app.core.persona.Emotion
 import com.autoreply.app.core.persona.Persona
 import kotlin.random.Random
@@ -168,7 +169,11 @@ class ReplyEngine(
             (lastOtherTurn.fromAssistant || isJustGreeting(lastOtherTurn.text))
 
         val echo = lastOtherTurn?.text.orEmpty()
-        if (config.greetingEnabled && !iSaidAlready && peerOpenedWithGreeting) {
+        // 插件闸门与用户偏好分开：greetingEnabled 是"我勾没勾"，
+        // Feature.GREETING 是"这个功能装没装"。两者都得成立才走模板。
+        if (config.greetingEnabled && config.feature(Feature.GREETING) &&
+            !iSaidAlready && peerOpenedWithGreeting
+        ) {
             // ---- 多发开场白：用户自己写的第一/二/三条，按顺序一条一条填 ----
             //
             // 优先级高于开场白库：勾了「多发」就是明确要用这三条。
@@ -242,7 +247,8 @@ class ReplyEngine(
         // **掷骰子只发生在这一处**，所以同一次生成里重试的几次都保持同一策略，
         // 不会"第一次单条、重写时又变三条"。
         // 破冰只发轻松的一句，不触发分条连发（对方已经沉默，再连发 2~3 条更像刷屏）。
-        val burst = !reengage && config.burstChance > 0 && Random.nextInt(100) < config.burstChance
+        val burst = !reengage && config.feature(Feature.BURST) &&
+            config.burstChance > 0 && Random.nextInt(100) < config.burstChance
 
         // 回完递个话头：概率命中 **且** 距上次提问够久。
         //
@@ -268,6 +274,10 @@ class ReplyEngine(
             lastAskNote = "会问：跟进「${followup.take(16)}」"
             true
         } else when {
+            !config.feature(Feature.ASK) -> {
+                lastAskNote = "不问：插件里把「主动提问」关了"
+                false
+            }
             !config.askAfterReply -> {
                 lastAskNote = "不问：开关关着（面板「风格」页或设置里打开）"
                 false
@@ -589,6 +599,9 @@ class ReplyEngine(
             // 空洞安慰四句。它们的问题不是没礼貌，是**把人往外推**：对方说住院，
             // 回「别担心，会好起来的」，等于说"这事我不想接"。
             "会好起来", "别担心", "想开点", "多喝热水",
+            // 压制情绪三句。「别生气」不是安慰，是让对方的情绪闭嘴 ——
+            // 比不给回应更让人来气，真人绝不会对刚被欺负的人说这句。
+            "别生气", "冷静一下", "冷静点",
             "值得注意的是", "总的来说", "听起来很不错", "很有意思呢",
         )
         tags.firstOrNull { text.contains(it) }?.let { return "像客服套话「$it」" }

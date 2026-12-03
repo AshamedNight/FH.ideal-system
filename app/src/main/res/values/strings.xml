@@ -54,4 +54,6 @@
     <string name="btn_more_hide">收起调试与运行日志</string>
     <string name="title_ask">问一句</string>
     <string name="btn_ask">问一句</string>
+    <string name="btn_plugins">插件</string>
+    <string name="title_plugins">插件</string>
 </resources>

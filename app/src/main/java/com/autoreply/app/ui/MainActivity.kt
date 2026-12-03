@@ -131,6 +131,12 @@ class MainActivity : Activity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
 
+        // 插件：功能的开关页。放在首页只给一个小方块 ——
+        // 它是"装完之后调一次、之后几个月不碰"的地方，和「问一句」同一类。
+        findViewById<Button>(R.id.btn_plugins).setOnClickListener {
+            startActivity(Intent(this, PluginsActivity::class.java))
+        }
+
         // 同城 / 他趣 的输入框对无障碍不可见，只能靠「简输入」这条通道写入。
         // 而大多数人的默认输入法是搜狗/百度 —— 填不进去时最费解的一句话就是
         // 「无障碍填不进去」，其实就是没切输入法。
@@ -991,7 +997,29 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // 从插件页回来，首页要立刻反映新配置 —— 否则用户关掉「连点」再回来，
+        // 按钮还在，点了没反应，看起来就是坏了。
+        applyFeatureGates()
         refresh()
+    }
+
+    /**
+     * 按插件开关隐藏首页上的入口。
+     *
+     * 只做 GONE，不删 View：改回开的时候要能立刻回来，而重建整页会让
+     * 状态栏文字和滚动位置一起重置。这几个控件都是"一次性搭好"的，
+     * 隐藏/显示比 remove/add 便宜也安全。
+     */
+    private fun applyFeatureGates() {
+        fun gate(id: Int, f: com.autoreply.app.core.Feature) {
+            findViewById<android.view.View>(id)?.visibility =
+                if (config.feature(f)) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        gate(R.id.btn_ask, com.autoreply.app.core.Feature.DATA_QA)
+        gate(R.id.btn_batch, com.autoreply.app.core.Feature.BATCH)
+        gate(R.id.btn_dump, com.autoreply.app.core.Feature.DUMP)
+        gate(R.id.btn_copy, com.autoreply.app.core.Feature.DUMP)
+        gate(R.id.btn_probe, com.autoreply.app.core.Feature.DUMP)
     }
 
     override fun onDestroy() {
