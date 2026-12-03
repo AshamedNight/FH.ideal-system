@@ -89,6 +89,9 @@ class MemoryActivity : Activity() {
             return
         }
 
+        root.addView(section("问一句"))
+        root.addView(askCard())
+
         root.addView(section("回复效果"))
         root.addView(statsCard())
 
@@ -111,6 +114,48 @@ class MemoryActivity : Activity() {
      * 数据已经在 reply_stats 里躺着，这里只做展示 —— 目标是把"体感"换成"数字"：
      * 到底是开场白不行，还是聊到第三轮冷掉，看回复率比猜准。
      */
+    /**
+     * 「问一句」：用规则 + SQL 回答自己数据的问题。
+     *
+     * 刻意**不接模型**：问回复率、问条数这类问题，模型会编数字而且语气一样自信。
+     * 这里的每个答案都能追到一条 SQL，答不上来就直说不会（见 DataQA 的注释）。
+     */
+    private fun askCard(): ViewGroup {
+        val answer = TextView(this).apply {
+            text = "能问的：\n" + com.autoreply.app.core.memory.DataQA.EXAMPLES.joinToString("\n") { "· $it" }
+            textSize = 12f
+            setTextColor(getColor(R.color.ink_soft))
+            setPadding(0, dp(8), 0, 0)
+            setTextIsSelectable(true)
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_input)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+
+            val input = EditText(this@MemoryActivity).apply {
+                hint = "比如：哪句开场白回复率高"
+                textSize = 13f
+                setTextColor(getColor(R.color.ink))
+                setHintTextColor(getColor(R.color.ink_faint))
+                setBackgroundResource(0)
+                setPadding(0, 0, 0, dp(6))
+            }
+            addView(input)
+            addView(Button(this@MemoryActivity, null, 0, R.style.OutlineButton).apply {
+                text = "问"
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)
+                )
+                setOnClickListener {
+                    answer.text = com.autoreply.app.core.memory.DataQA
+                        .answer(this@MemoryActivity, input.text.toString())
+                }
+            })
+            addView(answer)
+        }
+    }
+
     private fun statsCard(): ViewGroup {
         val st = SessionStore.overallStats(this)
         val (best, worst) = SessionStore.phraseStats(this)

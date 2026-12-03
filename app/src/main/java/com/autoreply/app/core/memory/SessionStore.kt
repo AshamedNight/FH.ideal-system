@@ -666,6 +666,40 @@ object SessionStore {
         }.getOrDefault(OverallStats(0, 0, 0))
     }
 
+    /** 某个时间区间内：发出几条、被回几条。 */
+    fun sentRange(ctx: Context, fromMs: Long, toMs: Long): Pair<Int, Int> {
+        val db = open(ctx) ?: return 0 to 0
+        return runCatching {
+            db.rawQuery(
+                """
+                SELECT COUNT(*), SUM(CASE WHEN replied_at>0 THEN 1 ELSE 0 END)
+                FROM reply_stats WHERE sent_at>=? AND sent_at<?
+                """.trimIndent(),
+                arrayOf(fromMs.toString(), toMs.toString()),
+            ).use { c ->
+                if (c.moveToFirst()) c.getInt(0) to c.getInt(1) else 0 to 0
+            }
+        }.getOrDefault(0 to 0)
+    }
+
+    /** 按平台聚合（发出 / 被回），用于"哪个平台回复率高"。 */
+    fun statsByPkg(ctx: Context): List<Triple<String, Int, Int>> {
+        val db = open(ctx) ?: return emptyList()
+        return runCatching {
+            db.rawQuery(
+                """
+                SELECT pkg, COUNT(*), SUM(CASE WHEN replied_at>0 THEN 1 ELSE 0 END)
+                FROM reply_stats GROUP BY pkg ORDER BY COUNT(*) DESC
+                """.trimIndent(),
+                null,
+            ).use { c ->
+                buildList {
+                    while (c.moveToNext()) add(Triple(c.getString(0), c.getInt(1), c.getInt(2)))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     /**
      * 按句子聚合：哪些话更容易被回、哪些发了没动静。
      *
