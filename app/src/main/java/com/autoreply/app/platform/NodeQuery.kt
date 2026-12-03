@@ -714,6 +714,41 @@ object NodeQuery {
         return SYSTEM_NOTICE_HINTS.any { t.contains(it) }
     }
 
+    /**
+     * 读空时，视口是不是被平台提示卡/引导条占满了。
+     *
+     * 真机（爱聊 2026-12-03）：新人会话里平台塞了一条「对方新人给你发消息固定5金币/条…
+     * 祝遇有缘人」的引导卡，把真实消息顶到上一屏。它**不匹配任何气泡 id**，
+     * 所以 `hasOnlyExcludedMessages` 命中数是 0、`emptyDiagnosis` 只会说"选择器一个都没命中"
+     * —— 看起来像配置坏了，其实配置一点问题没有。这里单独认一次，
+     * 让日志和界面都能说出"被卡挡住了"，而不是让人去改一份正确的配置。
+     *
+     * 判据刻意"宽进"：只要够宽（≥60% 屏宽）、够高（≥90px）、文案像平台推销就报。
+     * 它只用于**解释**读空的原因，不参与"是不是消息"的判定，误报的代价只是多一句话。
+     */
+    fun noticeCoverHint(root: AccessibilityNodeInfo, profile: PlatformProfile): String? {
+        val rootRect = Rect()
+        root.getBoundsInScreen(rootRect)
+        if (rootRect.width() <= 0) return null
+        val minWidth = (rootRect.width() * 0.6f).toInt()
+        var bestText = ""
+        var bestArea = 0
+        for (n in collect(messageScope(root, profile), maxDepth = 16) { true }) {
+            val t = normalizeMessageText(textOf(n))
+            if (t.length < 12) continue
+            if (!looksLikeSystemNotice(t)) continue
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (r.width() < minWidth || r.height() < 90) continue
+            val area = r.width() * r.height()
+            if (area > bestArea) {
+                bestArea = area
+                bestText = t
+            }
+        }
+        return if (bestText.isEmpty()) null else "「${bestText.take(16)}…」"
+    }
+
     /** 平台挂在气泡旁边的小标签（3~8 个字，比正文短得多）。 */
     private val SHORT_NOTICE_HINTS = listOf(
         "回复赚积分", "回复领积分", "回复得积分", "回复可赚积分", "赚积分",
@@ -726,6 +761,8 @@ object NodeQuery {
         // 「下一个未读>>」是平台自己的按钮，位置落在聊天区内，会混进消息
         "下一个未读",
         "查看更多", "展开全文",
+        // 爱聊新人会话顶上的引导条（5 个字，长度门槛挡不住；命中就丢）
+        "祝遇有缘人",
     )
 
     /**
@@ -844,6 +881,12 @@ object NodeQuery {
         "互聊", "亲密度", "养火花",
         // 同城夜聊：家族推荐卡、深聊红包任务卡
         "免费畅聊", "一键申请加入", "深聊红包",
+        // 爱聊新人会话：列表顶上那张引导卡（2026-12-03）
+        // 「对方新人给你发消息固定5金币/条，回复对方最高可得0.08元/条等值积分奖励，
+        //   互相关注后对方发消息免费，祝遇有缘人」+「发布最新动态，分享生活的美~」
+        // 它有两种出现形态：①列表里的一项（会占满视口、把真实消息顶出屏幕）；
+        // ②盖在列表上面的浮层。两种都得认得出来，否则用户只能看到「没读到消息」。
+        "等值积分", "新人给你发消息", "互相关注后", "发布最新动态", "分享生活的美",
     )
 
     /**
@@ -943,6 +986,10 @@ object NodeQuery {
                 // 而节点里明明有 #loading_text「正在加载中…」—— 那是页面还在拉数据，
                 // 不是选择器坏了。把这两件事分开说，否则人会去改一份没问题的配置。
                 loadingHint(root)?.let { append(it).append("；") }
+                // 再看"是不是被平台卡挡住了"（爱聊新人引导条）：这一条同样长得像"配置坏了"。
+                noticeCoverHint(root, profile)?.let {
+                    append("视口被平台提示卡占满（").append(it).append("）；")
+                }
                 append("选择器一个都没命中；")
                 append(treeSamples(root))
                 // 改版的唯一线索：树上还剩哪些"看起来像消息"的 id

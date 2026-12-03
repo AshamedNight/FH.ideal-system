@@ -117,22 +117,27 @@ class ReplyRunner(
         }
         // 读空先补救，别急着下结论。
         //
-        // 两种真机高发场景：
+        // 三种真机高发场景：
         //   ① 底部全被平台系统卡占满（同城夜聊上午聊完，下午平台往底部塞家族卡 + 推荐提示 +
-        //      「来自缘分小助手」，开着输入法时底部视口里 100% 是被排除的系统提示）→
+        //      「来自缘分小助手」；爱聊新人会话塞「对方新人给你发消息固定5金币/条…」引导卡）→
         //      自动向上滑 1~2 页把压在上面的真实消息拉回视口，再以 scrollToBottom=false 重读。
         //   ② IME 面板刚弹出来时列表节点瞬时缺失 → 等 400ms 换新根节点重读。
+        //   ③ 会话本来就没消息 → 上滑接口返回 false，立即跳出，不额外花时间。
+        //
+        // **上滑的触发条件只能是"读空"，不能是"命中的节点全被排掉了"**（2026-12-03 爱聊）：
+        // 平台那张引导卡根本不是气泡节点（id 对不上任何一个消息选择器），命中数是 0，
+        // 老条件一次都不会滑 —— 真实消息就在上面一屏，用户看到的却是「没读到消息」。
         if (messages.isEmpty() && manual) {
-            if (NodeQuery.hasOnlyExcludedMessages(root, profile)) {
-                for (step in 1..2) {
-                    if (!NodeQuery.scrollUpOnce(root, profile)) break
-                    SystemClock.sleep(250)
-                    root = service.targetRoot() ?: root
-                    messages = NodeQuery.readMessages(root, profile, scrollToBottom = false)
-                    if (messages.isNotEmpty()) {
-                        service.logAuto("底部全是系统提示，已自动上滑 $step 次读到 ${messages.size} 条消息")
-                        break
-                    }
+            val onlyExcluded = NodeQuery.hasOnlyExcludedMessages(root, profile)
+            for (step in 1..2) {
+                if (!NodeQuery.scrollUpOnce(root, profile)) break
+                SystemClock.sleep(250)
+                root = service.targetRoot() ?: root
+                messages = NodeQuery.readMessages(root, profile, scrollToBottom = false)
+                if (messages.isNotEmpty()) {
+                    val why = if (onlyExcluded) "底部全是系统提示" else "视口里只有平台卡"
+                    service.logAuto("$why，已自动上滑 $step 次读到 ${messages.size} 条消息")
+                    break
                 }
             }
             if (messages.isEmpty()) {
@@ -268,6 +273,18 @@ class ReplyRunner(
                 // 还在加载 → 这次不算"读不到消息"，1.5 秒后让界面事件再触发一轮。
                 service.postponeAuto(1_500)
                 finish(emptyList(), "", "$loading，稍等再试", false, false, onDone)
+                return
+            }
+            // 上滑两页都没救回来，说明平台卡是盖在列表**上面**（不是列表里的一项），
+            // 滑不动。这时唯一有效的是人手滑一下 —— 所以要把"为什么读不到"说人话，
+            // 而不是让用户对着「没读到消息」猜自己哪里点错了。
+            val cover = NodeQuery.noticeCoverHint(root, profile)
+            if (cover != null) {
+                finish(
+                    emptyList(), "",
+                    "视口被平台提示卡挡住了（$cover），手动往上滑一屏再点一次",
+                    false, false, onDone,
+                )
                 return
             }
             finish(emptyList(), "", "没读到消息 —— 首页日志里有诊断", false, false, onDone)

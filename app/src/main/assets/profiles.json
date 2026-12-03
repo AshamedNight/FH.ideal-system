@@ -315,7 +315,7 @@
     "exclude": []
   },
   "com.mosheng": {
-    "_note": "爱聊。2026-11-23/24 两次真机 dump 确认（1080x2400）。①消息 id 分四类：对方文字 #left_iv_text（旧版 #left_tv），我方文字 #right_iv_text（旧版 #right_tv）—— 必须用 viewIdIn 一条收全，否则 readMessages 命中首个就停、只拿一侧，发送确认数不到「我发的」条数。②方向绝不能只靠坐标：实测我方气泡 #right_iv_text 的 bounds 是 [229,895,915,1048]，左边缘 229 < 屏幕三分点 360，纯坐标会把它判成对方 → 代码里已改成 id 前缀（left_/right_）优先。③输入框 #editText 可编辑，不需要剪贴板模式。④自带 #unread_msg_view「下一个未读」，连点可用。⑤#right_iv_text_readState_iv 是「未读」角标（文本『未读』，左边缘 147），不在选择器里，别加。",
+    "_note": "爱聊。2026-11-23/24 两次真机 dump 确认（1080x2400）。①消息 id 分四类：对方文字 #left_iv_text（旧版 #left_tv），我方文字 #right_iv_text（旧版 #right_tv）—— 必须用 viewIdIn 一条收全，否则 readMessages 命中首个就停、只拿一侧，发送确认数不到「我发的」条数。②方向绝不能只靠坐标：实测我方气泡 #right_iv_text 的 bounds 是 [229,895,915,1048]，左边缘 229 < 屏幕三分点 360，纯坐标会把它判成对方 → 代码里已改成 id 前缀（left_/right_）优先。③输入框 #editText 可编辑，不需要剪贴板模式。④自带 #unread_msg_view「下一个未读」，连点可用。⑤#right_iv_text_readState_iv 是「未读」角标（文本『未读』，左边缘 147），不在选择器里，别加。⑥2026-12-03 真机：新人会话里平台会插一张「对方新人给你发消息固定5金币/条…祝遇有缘人」的引导卡，它**不匹配任何气泡 id**（命中数 0），却把视口占满、把真实消息顶到上一屏 → 表现为「没读到消息」。处置在 ReplyRunner：读空即上滑 2 页重读；NodeQuery.noticeCoverHint 负责把它认出来并说人话。",
     "label": "爱聊",
     "clipboardPreferred": false,
     "messageList": [
@@ -383,7 +383,13 @@
       "上次登录",
       "视频通话",
       "请选择",
-      "请输入消息"
+      "请输入消息",
+      "对方新人给你发消息",
+      "等值积分",
+      "互相关注后",
+      "祝遇有缘人",
+      "发布最新动态",
+      "分享生活的美"
     ]
   },
   "me.yidui": {
