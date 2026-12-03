@@ -87,6 +87,19 @@ class ReplyEngine(
              * 更糟的是他会拿库里的句子去和输入框里的模型输出对账 —— 永远对不上。
              */
             val source: String = "模型",
+            /**
+             * 「多发开场白」这一套一共几条。
+             *
+             * 0 = 与多发开场白无关。非 0 时调用方要拿它去 arm 持久化游标
+             * （[com.autoreply.app.core.guard.GreetingProgress]），
+             * 否则中途退出就再也接不上了 —— 那正是"设了三条只发一条"的成因。
+             */
+            val greetingTotal: Int = 0,
+            /**
+             * 这一次填的是第几条（0 基）。续发时要如实带出来 ——
+             * 落游标时按它推进，永远记成 0 会让同一条被反复填进输入框。
+             */
+            val greetingIndex: Int = 0,
         ) : Result()
         /** 不该回：要么没有对方的消息，要么触了输入侧边界。 */
         data class Blocked(val reason: String) : Result()
@@ -132,6 +145,14 @@ class ReplyEngine(
          * 也不能对着陌生人讲"好久不见"。
          */
         recap: String = "",
+        /**
+         * 「多发开场白」第几条（0 基）。-1 = 不续发。
+         *
+         * 由 [com.autoreply.app.core.guard.GreetingProgress] 算出来，不在这里算 ——
+         * 这个类不碰 Context，读不了 SP，而且"上次那条到底发出去没有"要靠读屏，
+         * 那是 platform 层的事。这里只负责"按给定的序号填一条"。
+         */
+        greetingPart: Int = -1,
     ): Result {
         if (turns.isEmpty()) {
             return Result.Blocked("没有对话消息")
@@ -171,21 +192,41 @@ class ReplyEngine(
         val echo = lastOtherTurn?.text.orEmpty()
         // 插件闸门与用户偏好分开：greetingEnabled 是"我勾没勾"，
         // Feature.GREETING 是"这个功能装没装"。两者都得成立才走模板。
-        if (config.greetingEnabled && config.feature(Feature.GREETING) &&
-            !iSaidAlready && peerOpenedWithGreeting
-        ) {
+        val greetAllowed = config.greetingEnabled && config.feature(Feature.GREETING)
+
+        // ---- 续发：这一套还没发完，这次只补第 N 条 ----
+        //
+        // 走到这里的条件是"我已经说过话、对方还没回、离开够久"（判据全在
+        // [com.autoreply.app.core.guard.GreetingProgress.resumeIndex]）。
+        // 所以它**必须放在 !iSaidAlready 那道门外面** —— 续发的定义就是我已经说过了。
+        //
+        // 只发一条，且不塞 DraftQueue：一次只推进一格，出去的那句要不要"接着自动填"
+        // 由下一次进入会话重新判。这样无论中途退出、锁屏、还是切走，
+        // 状态都只记在游标里，不会出现"队列里还剩两句、进程没了就永远丢了"。
+        if (greetAllowed && config.greetingMulti && greetingPart >= 0) {
+            val filled = multiFilled(peer, echo)
+            val text = filled.getOrNull(greetingPart)
+            if (text != null) {
+                return Result.Draft(
+                    text = text,
+                    attempts = 1,
+                    single = true,
+                    source = "开场白（续发 ${greetingPart + 1}/${filled.size}）",
+                    greetingTotal = filled.size,
+                    greetingIndex = greetingPart,
+                )
+            }
+            // 序号越界（这套已经发完，或者你刚删掉了一条）→ 当没这回事，往下走。
+        }
+
+        if (greetAllowed && !iSaidAlready && peerOpenedWithGreeting) {
             // ---- 多发开场白：用户自己写的第一/二/三条，按顺序一条一条填 ----
             //
             // 优先级高于开场白库：勾了「多发」就是明确要用这三条。
             // 依然遵守"一条一条来"—— 这里只决定要发哪几句，
             // 什么时候填第二条由 DraftQueue + 发送检测决定，绝不连发。
             if (config.greetingMulti) {
-                val filled = config.greetingMultiLines
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    // 槽位填不上（整条只有 {昵称}、而昵称没读到）就跳过这条，
-                    // 和开场白库同一套规则 —— 绝不把花括号发出去
-                    .mapNotNull { GreetingHooks.fill(it, peer, echo, timeWord()) }
+                val filled = multiFilled(peer, echo)
                 if (filled.isNotEmpty()) {
                     return Result.Draft(
                         text = filled.joinToString("\n"),
@@ -194,6 +235,10 @@ class ReplyEngine(
                         // 只有一条时 parts 留空，走"单条"那条老路更简单
                         parts = if (filled.size > 1) filled else emptyList(),
                         source = "开场白（多条）",
+                        greetingTotal = filled.size,
+                        // 显式写 0，不靠默认值：这条默认值将来一改，
+                        // 游标就会从第 1 条开始记，表现是"第一条被跳过"
+                        greetingIndex = 0,
                     )
                 }
                 // 三条全空或全填不上 → 往下走库 / 模型，别让用户对着空白卡住
@@ -744,6 +789,22 @@ class ReplyEngine(
      */
     private fun pickGreeting(lines: List<String>, peer: String, echo: String): String? =
         pickRotatingLine(lines, config.greetingCursor, peer, echo) { config.greetingCursor = it }
+
+    /**
+     * 「多发开场白」三条里**真能发**的那几条（按原顺序）。
+     *
+     * 抽出来是因为它现在有两个调用点：首次填（一次塞全套）和续发（只取第 N 条）。
+     * 两处必须用**同一个列表**取索引 —— 一份跳过空行、一份不跳，
+     * 续发就会错位一格，表现是"第一条发了两遍、第三条永远发不出去"。
+     *
+     * 槽位填不上（整条只有 {昵称}、而昵称没读到）也在这里被跳过，
+     * 和开场白库同一套规则 —— 绝不把花括号发出去。
+     */
+    private fun multiFilled(peer: String, echo: String): List<String> =
+        config.greetingMultiLines
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { GreetingHooks.fill(it, peer, echo, timeWord()) }
 
     private fun pickRejoinGreeting(lines: List<String>, peer: String, echo: String): String? =
         pickRotatingLine(lines, config.rejoinGreetingCursor, peer, echo) {

@@ -71,6 +71,13 @@ class ReplyRunner(
         reengage: Boolean = false,
         /** 复制即触发合并后的多条对方原话（按复制顺序）。 */
         clipLines: List<String> = emptyList(),
+        /**
+         * 多发开场白续发第几条（0 基）。-1 = 正常流程。
+         *
+         * 只有 [CaptureService] 在"上次那条已发出、对方还没回、离开够久"时才会传非负值，
+         * 而且这个判断本身就在 [com.autoreply.app.core.guard.GreetingProgress] 里。
+         */
+        greetingPart: Int = -1,
         onDone: ((Result) -> Unit)? = null,
     ) {
         // var 且直接做成非空类型：后面会重赋 root（换同包名其他窗口、上滑重读），
@@ -365,7 +372,10 @@ class ReplyRunner(
         // 破冰不走 30 分钟去重（本来就是要对同一条沉默再开口），
         // 但**保留** justSent：刚发完 30 秒内点破冰仍然拦，避免手滑连发两条。
         val blockedByJustSent = justSent && (repeated || reengage)
-        val blockedByDedup = repeated && !manual && !reengage
+        // 续发开场白必须绕过去重：它的锚点天然就是"对方那句旧招呼 + 我刚发的那条"，
+        // 30 分钟窗口会把它判成"已经处理过"。而它根本不经模型、也不会自己连发
+        // （间隔由 GreetingProgress.MIN_GAP_MS 卡着）。
+        val blockedByDedup = repeated && !manual && !reengage && greetingPart < 0
         if (blockedByJustSent || blockedByDedup) {
             val who = peer.ifEmpty { "这个会话" }
             val why = if (blockedByJustSent) "刚发过一条，等对方回了再生成" else
@@ -494,6 +504,7 @@ class ReplyRunner(
                     reengage = reengage,
                     detail = detail?.text.orEmpty(),
                     recap = recap,
+                    greetingPart = greetingPart,
                 )
                 // 真的生成了才把它标成"问过"：生成失败（被闸门拦、网络错）时
                 // 不能白白消耗掉一次回访机会。
@@ -654,7 +665,32 @@ class ReplyRunner(
                 } else {
                     rawParts
                 }
-                DraftQueue.reset(parts.drop(1))
+                // 队列记住"这批是开场白的第几条起" —— 自动填下一段时游标要跟着推进，
+                // 否则退出 App 再进来会把已经填过的那条再填一遍。
+                DraftQueue.reset(
+                    parts.drop(1),
+                    greetStart = if (outcome.greetingTotal > 0) outcome.greetingIndex + 1 else -1,
+                    greetTotal = outcome.greetingTotal,
+                )
+
+                // 多发开场白：把「这一套发到第几条」落盘。
+                //
+                // 不记这一步的话，第 2、3 条只活在 DraftQueue 里 —— 那是内存态，
+                // 你退出 App 就没了；而下次进会话时读屏能看到"我已经说过话"，
+                // 开场白那条分支根本不会再进。表现就是"设了三条只发一条"。
+                //
+                // 这里记的是**第 0 条**（首条已填、后面还有 greetingTotal-1 条）。
+                // 判据和续发都在 GreetingProgress 里，这里只负责记下起点。
+                if (outcome.greetingTotal > 0) {
+                    com.autoreply.app.core.guard.GreetingProgress(service)
+                        .mark(
+                            sessionKey,
+                            outcome.greetingTotal,
+                            outcome.greetingIndex,
+                            parts.first(),
+                            now,
+                        )
+                }
 
                 // 两条通道按顺序试：无障碍 → 输入法 → 复制到剪贴板
                 val write = TextWriter.write(service, profile, parts.first())

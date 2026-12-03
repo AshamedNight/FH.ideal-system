@@ -1238,9 +1238,11 @@ class AutoReplyImeService : InputMethodService() {
             commitGreeting(first)
             val rest = multi.drop(1)
             if (rest.isEmpty()) return
-            com.autoreply.app.core.guard.DraftQueue.reset(rest)
+            com.autoreply.app.core.guard.DraftQueue.reset(
+                rest, greetStart = 1, greetTotal = multi.size,
+            )
             com.autoreply.app.capture.CaptureService.instance?.let { svc ->
-                svc.armGreetingBaseline(first)
+                svc.armGreetingBaseline(first, greetTotal = multi.size)
                 svc.scheduleNextSegment()
             }
             setStatus("已写入第 1 条，发出后自动填下一条（共 ${multi.size} 条）")

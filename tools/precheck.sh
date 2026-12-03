@@ -336,9 +336,19 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 28. 多发开场白的续发接缝 =="
+# 这条链路的错法全是"编译能过、CI 全绿、只是行为不对"：
+# 续发分支写错位置（永远进不去）、greetingIndex 少传一层（重复填）、
+# 冷却被改小（变成连发）。都对不出红来，只能比对名字和顺序。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_greeting_resume.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」「开场白续发」，其余类型错误仍只能靠 CI。"

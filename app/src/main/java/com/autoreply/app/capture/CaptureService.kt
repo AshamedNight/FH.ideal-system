@@ -9,10 +9,12 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.autoreply.app.core.AppConfig
+import com.autoreply.app.core.Feature
 import com.autoreply.app.core.guard.PacerGuard
 import com.autoreply.app.core.guard.SentTracker
 import com.autoreply.app.notify.MessageNotificationListener
 import com.autoreply.app.notify.NotifyContext
+import com.autoreply.app.platform.ChatMessage
 import com.autoreply.app.platform.NodeQuery
 import com.autoreply.app.platform.PlatformProfile
 import com.autoreply.app.platform.Profiles
@@ -430,6 +432,8 @@ class CaptureService : AccessibilityService() {
         notifyText: String?,
         manual: Boolean = false,
         notifyPeer: String? = null,
+        /** 多发开场白续发第几条；-1 = 正常。只有 [tryResumeGreeting] 会传非负值。 */
+        greetingPart: Int = -1,
         onDone: ((ReplyRunner.Result) -> Unit)? = null,
     ) {
         // 必须在这里再拦一次，不能只靠调用方检查。
@@ -448,7 +452,7 @@ class CaptureService : AccessibilityService() {
         val cfg = config ?: return
         autoRunning = true
         autoStartedAt = SystemClock.elapsedRealtime()
-        ReplyRunner(this, cfg).runOnce(notifyText, manual, notifyPeer) { result ->
+        ReplyRunner(this, cfg).runOnce(notifyText, manual, notifyPeer, greetingPart = greetingPart) { result ->
             autoRunning = false
             logAuto(result.note)
             onDone?.invoke(result)
@@ -1051,7 +1055,7 @@ class CaptureService : AccessibilityService() {
      * 不钉基线的话，新会话发出第 1 条时 SentTracker 第一次运行会走初始化分支返回 false，
      * 导致第 2 条只能干等 12 秒兜底定时器；钉住后用户一点发送立刻就能自动填第 2 条。
      */
-    fun armGreetingBaseline(firstText: String) {
+    fun armGreetingBaseline(firstText: String, greetTotal: Int = 0) {
         val root = targetRoot() ?: return
         val pkg = root.packageName?.toString() ?: return
         val profile = Profiles.forPackage(pkg) ?: return
@@ -1059,9 +1063,16 @@ class CaptureService : AccessibilityService() {
         val msgs = NodeQuery.readMessages(root, profile, scrollToBottom = false)
         val peer = NodeQuery.peerName(root, profile)
         val sessionKey = peer.ifEmpty { msgs.firstOrNull()?.text?.take(12).orEmpty() }
+        val now = System.currentTimeMillis()
         val tracker = SentTracker(this)
-        tracker.markPending(peer, firstText, System.currentTimeMillis())
+        tracker.markPending(peer, firstText, now)
         tracker.markBaseline(sessionKey, msgs.count { !it.fromOther })
+        // 面板这条路也要落游标：不然"面板点一下、发一条、退出 App"之后
+        // 剩下两条同样接不上 —— 而面板正是最常用的入口。
+        if (greetTotal > 0 && sessionKey.isNotEmpty()) {
+            com.autoreply.app.core.guard.GreetingProgress(this)
+                .mark(sessionKey, greetTotal, 0, firstText, now)
+        }
         noteFill()
     }
 
@@ -1071,6 +1082,8 @@ class CaptureService : AccessibilityService() {
      * @return true 表示还有下一段要发，调用方应当停下（别急着切会话）
      */
     private fun fillNextSegment(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        // 在 poll **之前**读：poll 会把序号推到下一条。
+        val greetIdx = com.autoreply.app.core.guard.DraftQueue.greetingIndex()
         val next = com.autoreply.app.core.guard.DraftQueue.poll() ?: return false
         nextSegmentTask?.let { mainHandler.removeCallbacks(it) }
         nextSegmentTask = null
@@ -1078,6 +1091,18 @@ class CaptureService : AccessibilityService() {
         val res = com.autoreply.app.platform.TextWriter.write(
             this, profile, next, replaceExisting = true,
         )
+        // 这一段属于「多发开场白」→ 游标跟着走。
+        //
+        // 不跟的话，你发完第 1 条、它自动填了第 2 条、然后你退出 App：
+        // 游标还停在"已填 1 条、下一条 2"，回来时判据看到第 1 条确实发出去了，
+        // 于是把**第 2 条再填一遍**。这句重复填进输入框很难解释，也容易误发。
+        //
+        // 只在真的交付了才记：写失败说明这一条还悬着，下轮该重试，
+        // 提前推进会让它直接从"没发出去"变成"跳过去"。
+        if (greetIdx >= 0 && (res.written || res.pending)) {
+            com.autoreply.app.core.guard.GreetingProgress(this)
+                .mark("", 0, greetIdx, next, System.currentTimeMillis())
+        }
         // 走哪条通道决定提示怎么写 —— 没有输入法时这段是放剪贴板，
         // 用户需要知道"去粘一下"，而不是站在那儿等它自己出现在输入框里
         logAuto(
@@ -1226,9 +1251,31 @@ class CaptureService : AccessibilityService() {
         // 真机症状（2026-11-28）：发完开场白后程序又写了一句，屏幕上看着像"在回我自己"。
         // 根因是下面只取"最后一条**对方**消息"，对方那句旧招呼照样会被拿去生成。
         // 判定链里也有一道同样的门（ReplyFlow），这里先拦是为了**连模型都不调**。
-        if (messages.lastOrNull()?.fromOther != true) return
+        //
+        // ---- 但有一件事必须在这里做：多发开场白的续发 ----
+        //
+        // 「最后一条是我方的」正是续发的场景（我说了第 1 条、对方还没回）。
+        // 所以先问一句"这套开场白还要不要接着发"，要就由它接手、直接 return。
+        // 判据全在 GreetingProgress 里：上次那条确认发出 + 离开够久 + 同一天。
+        if (messages.lastOrNull()?.fromOther != true) {
+            if (tryResumeGreeting(messages, peer, nowWall)) return
+            return
+        }
 
         val last = messages.lastOrNull { it.fromOther } ?: return
+        // 对方回话了 → 这套多发开场白到此为止。
+        //
+        // 不清的话，游标会一直挂着；等你哪天又把最后一条变成"我方"，
+        // 它就会突然从第 2 条开始补 —— 而那早就是另一段对话了。
+        //
+        // **必须比 key**：游标同时只跟一个会话，这里清的是"当前这个会话"的。
+        // 不比的话，在 A 里看到对方回话会把 B 还没补完的那套一起清掉。
+        val gp = com.autoreply.app.core.guard.GreetingProgress(this)
+        val gpKey = peer.ifEmpty { messages.firstOrNull()?.text?.take(12).orEmpty() }
+        if (gpKey.isNotEmpty() && gp.state()?.key == gpKey) {
+            gp.clear()
+            logAuto("对方回了，这套开场白结束")
+        }
         // 指纹必须带昵称。交友平台大量新会话第一句都是「你好」，
         // 只按「条数 + 文本」判断的话，从 A 会话切到 B 会话，
         // 两边都是 1 条「你好」→ 指纹相同 → 判定成"消息没变"，那条招呼就被漏掉。
@@ -1239,6 +1286,53 @@ class CaptureService : AccessibilityService() {
         lastSeenFingerprint = fingerprint
 
         runAuto(null)
+    }
+
+    /** 最近一次「开场白被拒」写进日志的时刻，60 秒内不重复写。 */
+    private var lastGreetNoteAt = 0L
+
+    /**
+     * 多发开场白的续发：上次填的那条已经发出、对方还没回、离开够久 → 补下一条。
+     *
+     * 这里只做"该不该问"，判据全在 [com.autoreply.app.core.guard.GreetingProgress]：
+     * 上次那条对得上（确认发出）+ 隔了 8 分钟以上 + 同一天。
+     * 三条缺一条就什么都不做 —— "对方不回就连甩三条"是这套行为里最像脚本的一种。
+     *
+     * @return true 表示已经接手（调用方应当停下）。
+     */
+    private fun tryResumeGreeting(
+        messages: List<ChatMessage>,
+        peer: String,
+        now: Long,
+    ): Boolean {
+        val cfg = config ?: return false
+        if (!cfg.greetingMulti || !cfg.greetingEnabled) return false
+        if (!cfg.feature(Feature.GREETING)) return false
+        // 连点 / 正在生成时不插手：这两条路各有各的节奏，插一句进去会踩在一起。
+        if (autoRunning || batchActive) return false
+        // 刚填过字：那次界面变化是自己造成的，不代表你在这个会话里待够了
+        if (SystemClock.elapsedRealtime() - lastFillAt < 5_000L) return false
+
+        val sessionKey = peer.ifEmpty { messages.firstOrNull()?.text?.take(12).orEmpty() }
+        if (sessionKey.isEmpty()) return false
+
+        val lastSelf = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
+        val progress = com.autoreply.app.core.guard.GreetingProgress(this)
+        val idx = progress.resumeIndex(sessionKey, lastSelf, now)
+        if (idx < 0) {
+            // 只在"已经有结论"时写一句，且 60 秒内不重复 ——
+            // 界面每 900ms 变一次，每次都写会把有用的日志淹掉。
+            val why = progress.whyNot(sessionKey, lastSelf, now)
+            if (why != null && now - lastGreetNoteAt > 60_000L) {
+                lastGreetNoteAt = now
+                logAuto("开场白续发：$why")
+            }
+            return false
+        }
+        val total = progress.state()?.total ?: 0
+        logAuto("开场白续发：补第 ${idx + 1}/$total 条（上次那条已发出、对方未回）")
+        runAuto(null, greetingPart = idx)
+        return true
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

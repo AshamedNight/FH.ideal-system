@@ -54,6 +54,13 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
              * 不再过 SentenceSplitter —— 用户写的三句是整句，不该按逗号再拆。
              */
             val parts: List<String> = emptyList(),
+            /**
+             * 「多发开场白」这一套共几条，0 = 无关。
+             * 非 0 时调用方要把它记进持久化游标，否则中途退出就接不上了。
+             */
+            val greetingTotal: Int = 0,
+            /** 这一次填的是第几条（0 基）。续发时如实带出来。 */
+            val greetingIndex: Int = 0,
         ) : Outcome()
 
         /** 生成了，但风险太高不自动填。只把内容摆出来让人自己决定。 */
@@ -160,6 +167,14 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
          * 空串 = 第一次聊或认不出是谁 —— 那就不提，绝不能对陌生人说"好久不见"。
          */
         recap: String = "",
+        /**
+         * 「多发开场白」续发第几条（0 基），-1 = 不续发。
+         *
+         * 续发的定义就是"我已经说过话、对方还没回"，所以它要放行下面那道
+         * 「最后一句是我说的就不追」的门 —— 但**只放行这一条**，
+         * 平台闸门、边界、禁忌词照旧生效。
+         */
+        greetingPart: Int = -1,
     ): Outcome {
         traceBuffer.clear()
 
@@ -202,7 +217,8 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         // 生成出来就是一句回复自己的话，比"点了没反应"更糟。
         // 真想主动补一句，面板上有常用短语和话题页，不必走模型。
         val lastIsMine = turns.lastOrNull()?.fromOther != true
-        if (lastIsMine && !reengage) {
+        val resumingGreeting = greetingPart >= 0
+        if (lastIsMine && !reengage && !resumingGreeting) {
             step("② 该不该回：对方还没回（最后一句是我说的），不主动追")
             return Outcome.Silent("对方还没回（最后一句是你发的），等对方回了再生成")
         }
@@ -212,11 +228,17 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
                 else "② 破冰模式：允许在对方沉默后主动换话头"
             )
         }
+        if (lastIsMine && resumingGreeting) {
+            // 和破冰同一个位置放行，但**不走破冰那条提示词**：
+            // 这句是用户自己写死的固定开场白，不需要模型发挥。
+            step("② 多发开场白续发：第 ${greetingPart + 1} 条（上次那条已发出、对方未回）")
+        }
 
         // ---- 2. 该不该开口 ----
         // 破冰不是"回最后一句"，所以不做 NecessityJudge —— 那套判据里
         // "说太近""对方在敷衍"这些理由在破冰场景下全都不适用。
-        val judgment = if (reengage || last == null) null else NecessityJudge.judge(
+        // 续发同理：这句话是用户写死的，不是"要不要接话"的判断对象。
+        val judgment = if (reengage || resumingGreeting || last == null) null else NecessityJudge.judge(
             text = last.text,
             persona = persona,
             isPrivate = true,
@@ -270,7 +292,17 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         }
 
         // ---- 4. 生成（内部已过输入边界与禁忌词） ----
-        val result = engine.generate(turns, peer, facts, followup, goodReplies, reengage, detail, recap)
+        val result = engine.generate(
+            turns = turns,
+            peer = peer,
+            facts = facts,
+            followup = followup,
+            goodReplies = goodReplies,
+            reengage = reengage,
+            detail = detail,
+            recap = recap,
+            greetingPart = greetingPart,
+        )
         val draftRes = when (result) {
             is ReplyEngine.Result.Blocked -> {
                 step("④ 生成：拦下 — ${result.reason}")
@@ -307,6 +339,8 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
                 estimatedInputTokens = draftRes.estimatedInputTokens,
                 single = draftRes.single,
                 parts = draftRes.parts,
+                greetingTotal = draftRes.greetingTotal,
+                greetingIndex = draftRes.greetingIndex,
             )
         } else {
             step("⑤ 风险：${risk.level}（${risk.hits.joinToString("、")}）→ 不填")
