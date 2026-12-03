@@ -72,6 +72,12 @@
         <activity
             android:name=".ui.PersonaActivity"
             android:exported="false" />
+        <!-- 人设工坊（网页版）：assets 里那份单文件网页，手机上原来根本打不开
+             （文件管理器没有 html 处理程序、file:// 又被分区存储挡住），装进来才用得上 -->
+        <activity
+            android:name=".ui.StudioActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <!-- 会话记忆：看/改每个会话记下的事实（抽错了要能改，否则没法用） -->
         <activity
             android:name=".ui.MemoryActivity"

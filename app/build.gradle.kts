@@ -84,3 +84,29 @@ android {
 // 理由：每多一个依赖，CI 首次构建就多一处会坏的地方；而本项目需要的
 // HTTP、JSON、Trie、通知，用系统 API + 手写几百行就能覆盖。
 // 等骨架在 CI 上稳定出包之后，再按需引入。
+
+// ---------------------------------------------------------------------------
+// 人设工坊网页：构建时从 tools/ 复制进 assets
+//
+// 为什么不是复制一份提交进仓库：
+// 这份 html 里的判据（表情带宽、情绪阈值、破功词表）和 Kotlin 侧是同一套，
+// 已经在 tools/verify_studio_sync.py 里做三方对账了。如果仓库里再躺一份副本，
+// 改了 tools 里那份、忘了改 assets 里那份，App 里打开的就是旧判据 —— 这类
+// 漂移在语音指纹上已经踩过一次，代价是查了半天"为什么网页和 App 数字不一样"。
+//
+// 所以只留一个真源：tools/persona_studio.html。每次构建复制，硬盘上那份
+// assets 副本是产物，进 .gitignore。
+// ---------------------------------------------------------------------------
+val studioHtml = rootProject.file("tools/persona_studio.html")
+tasks.register<Copy>("syncStudioHtml") {
+    from(studioHtml)
+    into(layout.projectDirectory.dir("src/main/assets"))
+    // 源文件不在就直接失败，而不是安静地出一个没有网页的包 ——
+    // 那种包在手机上表现为"打开工坊一片空白"，而构建日志是绿的。
+    if (!studioHtml.exists()) {
+        error("找不到 ${studioHtml.absolutePath}，人设工坊会缺页面")
+    }
+}
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn("syncStudioHtml")
+}

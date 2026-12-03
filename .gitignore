@@ -45,3 +45,8 @@ _legacy/gateway/recordings/
 
 # 从手机导出的安装包（体积大，不入库）
 _apk/
+
+# 人设工坊网页的构建产物：真源是 tools/persona_studio.html，
+# 每次 build 由 syncStudioHtml 复制进 assets。仓库里只留一份，
+# 否则两份判据会漂（改了网页忘了同步，App 里打开的是旧阈值）。
+/app/src/main/assets/persona_studio.html

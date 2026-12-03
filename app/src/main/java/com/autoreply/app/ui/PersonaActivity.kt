@@ -118,6 +118,22 @@ class PersonaActivity : Activity() {
             )
         )
 
+        // ---- 人设工坊（网页版）----
+        //
+        // 网页那份（tools/persona_studio.html）能一次看全七组内容、实时算声音指纹，
+        // 手机上原来完全用不了：文件管理器点 html 报「无法打开」，浏览器敲 file://
+        // 又被分区存储挡住。现在打包时带进 assets，这里直接打开。
+        content.addView(section("人设工坊（网页版）"))
+        content.addView(
+            note(
+                "一整页看完全部内容：身份锚点 / 生活碎片 / 态度 / 说话方式 / 情绪 / 准则，\n" +
+                    "边改边算声音指纹和增量率，比在这一页一条条翻快。\n" +
+                    "改完点右上「下载」存成 JSON，再回到上面「从文件导入 JSON」——" +
+                    "两边是两套存储，工坊不会直接改这一页的内容。"
+            )
+        )
+        content.addView(ghostButton("打开人设工坊") { openStudio() })
+
         // ---- 我是谁 ----
         //
         // 放在预设下面、情况上面：换预设时第一件被换掉的就是"我是谁"。
@@ -532,6 +548,23 @@ class PersonaActivity : Activity() {
                     Toast.LENGTH_LONG,
                 ).show()
             }
+        }
+    }
+
+    /**
+     * 打开网页版工坊。
+     *
+     * 打不开时不能只 toast「打不开」——最可能的原因是构建时 assets 没同步进去
+     * （本地直接跑 IDE、绕过了 preBuild 的 copy task），那时页面是一张白纸。
+     * 所以失败文案要直接说出「重新构建一次」，否则用户只会反复点。
+     */
+    private fun openStudio() {
+        if (runCatching { startActivity(Intent(this, StudioActivity::class.java)) }.isFailure) {
+            Toast.makeText(
+                this,
+                "打不开人设工坊。如果是本地构建的包，重新构建一次（网页在构建时复制进 assets）",
+                Toast.LENGTH_LONG,
+            ).show()
         }
     }
 

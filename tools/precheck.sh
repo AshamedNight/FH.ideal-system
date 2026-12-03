@@ -316,9 +316,19 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 26. 人设工坊装进 App 之后，四处接缝有没有对上 =="
+# 网页打进 APK 有四种「编译能过、运行静默失败」：
+# 桥方法名改了、没 addJavascriptInterface、构建没复制进 assets、Manifest 没注册。
+# 每一处都只表现为"点了没反应"，不报错、不留日志，所以只能靠比对名字。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_studio_app.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」，其余类型错误仍只能靠 CI。"
