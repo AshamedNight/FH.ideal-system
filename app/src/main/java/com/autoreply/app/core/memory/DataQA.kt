@@ -41,7 +41,11 @@ object DataQA {
         if (q.isEmpty()) return "问点什么吧，比如：" + EXAMPLES.first()
 
         val todayStart = todayStartMs()
-        val has = { vararg kw: String -> kw.any { q.contains(it) } }
+        // 必须是局部函数，不能写成 `val has = { vararg kw: String -> … }`：
+        // Kotlin 的 lambda 参数不支持 vararg（也不允许只写类型不写名字），
+        // 那行会报 "Expecting an element" + 一串 "Too many arguments for invoke"。
+        // 2026-12-03 CI 就是这么红的 —— 本机没有 JDK，precheck 也查不出语法。
+        fun has(vararg kw: String) = kw.any { q.contains(it) }
 
         // ---- 单句/话术 ----
         if (has("话术", "开场白", "哪句", "句子", "说什么")) {

@@ -270,9 +270,21 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 23. Kotlin 语法陷阱 =="
+# 本机没有 JDK，跑不了 kotlinc，而前 22 步全是"语义/一致性"检查，**没有一步看语法**。
+# 2026-12-03 CI 就红在 `val has = { vararg kw: String -> … }`：Kotlin 的 lambda
+# 参数不支持 vararg，但编译器报的是后面几行的 "Too many arguments for invoke"，
+# 指着调用点，看着像别处坏了 —— 找错方向要花好几轮。
+# 只收零误报的四条：vararg / for 冒号 / if 赋值 / 全角标点（字符串和注释会先剥掉）。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_kotlin_syntax.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」，其余类型错误仍只能靠 CI。"
