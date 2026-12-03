@@ -100,7 +100,7 @@ class StudioActivity : Activity() {
             override fun onShowFileChooser(
                 view: WebView?,
                 cb: ValueCallback<Array<Uri>>?,
-                params: FileChooserParams?,
+                params: WebChromeClient.FileChooserParams?,
             ): Boolean {
                 fileCb?.onReceiveValue(null)
                 fileCb = cb
