@@ -95,6 +95,18 @@ class MainActivity : Activity() {
         statusLevel = findViewById(R.id.status_level)
         output = findViewById(R.id.output)
 
+        // 状态块本身也能点进系统设置。
+        //
+        // 「还差 N 步」清单全绿就整块消失，那之后如果读屏服务又挂了（覆盖安装、
+        // 被系统省电策略杀掉、崩溃重启失败），首页就只剩一行红字，没有任何入口 ——
+        // 用户只能猜"是不是菜单里某个地方"。状态块本来就在最上面，让它可点最省事。
+        statusService.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        statusNotify.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+
         findViewById<Button>(R.id.btn_accessibility).setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
@@ -1134,9 +1146,15 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         val accessibilityOn = CaptureService.instance != null
-        statusService.text = getString(
-            if (accessibilityOn) R.string.status_service_on else R.string.status_service_off
-        )
+        // 三种状态而不是两种：白名单里有、但服务实例为空 —— 覆盖安装（升级后进程被
+        // 回收、系统没重新绑定）和"刚在设置里打开开关就跑回来"都会落在这里。
+        // 之前一律显示「未开启」，用户去看系统开关却是开着的，于是以为程序坏了。
+        // 说得准一点，用户才知道该"关一下再打开"，而不是重装。
+        statusService.text = when {
+            accessibilityOn -> getString(R.string.status_service_on)
+            isAccessibilityEnabled() -> getString(R.string.status_service_stale)
+            else -> getString(R.string.status_service_off)
+        }
         styleChip(statusService, accessibilityOn)
 
         val notifyOn = isNotificationListenerEnabled()

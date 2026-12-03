@@ -23,6 +23,9 @@
 
     <string name="status_service_off">读屏服务：未开启</string>
     <string name="status_service_on">读屏服务：已连接</string>
+    <!-- 覆盖安装后最常见的一种：系统里开关还开着，服务进程却没被拉起来。
+         这时只说「未开启」会把人赶去设置页看开关 —— 而那里明明是开的。 -->
+    <string name="status_service_stale">读屏服务：已授权，未连接（点这里）</string>
     <string name="status_notify_off">通知读取：未授权</string>
     <string name="status_notify_on">通知读取：已授权</string>
 
