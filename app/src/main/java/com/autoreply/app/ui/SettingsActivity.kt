@@ -18,6 +18,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.autoreply.app.R
 import com.autoreply.app.core.AppConfig
+import com.autoreply.app.core.Feature
 import com.autoreply.app.core.llm.GreetingHooks
 import com.autoreply.app.core.llm.TalkStyle
 import com.autoreply.app.core.log.ChatLogStore
@@ -144,6 +145,21 @@ class SettingsActivity : Activity() {
         adv.addView(field("batchSize", "连点一次处理几个（≤20）", config.batchSize.toString(), InputType.TYPE_CLASS_NUMBER))
         adv.addView(note("实际间隔会在最短值上乘 0.7~1.8 的随机系数，不要设成整齐数字。\n这几个值只在「自动触发」时起作用；手动点「生成并填入」只受每小时上限约束，不会被冷却或精力拦住。\n平台报警后的熔断（30 分钟）任何时候都生效，那才是真正需要等的东西。"))
         root.addView(section("演练模式"))
+        // 插件「演练模式」只决定输入法面板上有没有那个 chip，**不决定这里生不生效**。
+        // 于是有一个很坑的组合：插件关掉后，面板上看不到"演练中"，而这里还勾着，
+        // 回复一直是假的。这种"关了一个开关，另一处的行为没跟着停"必须当面说。
+        root.addView(
+            liveStatus {
+                when {
+                    // 插件开着时这一行没有存在意义（面板上本来就有开关）。
+                    // 每次重算都重新读开关 —— 缓存成 val 的话，从插件页回来还是旧值。
+                    config.feature(Feature.DRILL) -> null
+                    config.drillMode -> ("插件里「演练模式」关着，但这里还勾着 —— 回复仍然是假的。" +
+                        "要么在这儿取消勾，要么去插件页打开它。") to true
+                    else -> "插件里「演练模式」关着：输入法面板上没有这个开关，但在这里勾选依然生效。" to false
+                }
+            }
+        )
         root.addView(
             check("演练模式：不调模型、不限速（只测流程）", config.drillMode) { config.drillMode = it }
         )
@@ -234,21 +250,34 @@ class SettingsActivity : Activity() {
         root.addView(note(if (memCount == 0) "目前还没有记录。" else "目前记了 $memCount 个会话。"))
         // 插件关掉时只留说明、不给入口：数据照常在记，只是没有界面看。
         // 不能连记载一起停 —— 用户关的是"这一阵不想翻"，不是"以后别记了"。
-        val memOn = config.feature(com.autoreply.app.core.Feature.MEMORY)
-        if (!memOn) {
-            root.addView(note("（插件里「记忆」关着，这一页暂不显示入口。记录仍在后台进行。）"))
-        }
-        if (memOn && memCount > 0) {
+        //
+        // 这里不用 if/else 各建一套，而是把两样都建出来、让 onResume 决定显隐：
+        // 用户从插件页把「记忆」打开后退回来，入口必须立刻出现，
+        // 否则他看到的还是"关着"那一句，会以为开关没生效。
+        root.addView(
+            liveStatus {
+                if (config.feature(Feature.MEMORY)) null
+                else "插件里「记忆」关着：这一页暂不显示入口。记录仍在后台进行。" to true
+            }
+        )
+        if (memCount > 0) {
             // 抽错是必然会发生的（「我妹今年28」会被当成"她 28"），
             // 所以必须有一个能看见、能改的地方，否则只能靠"清空全部"来修正。
-            root.addView(action("查看 / 修改记着的人") {
+            val memBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            memBox.addView(action("查看 / 修改记着的人") {
                 startActivity(Intent(this@SettingsActivity, MemoryActivity::class.java))
             })
-            root.addView(action("清空所有会话记忆") {
+            memBox.addView(action("清空所有会话记忆") {
                 com.autoreply.app.core.memory.SessionStore.clear(this)
                 Toast.makeText(this, "已清空会话记忆", Toast.LENGTH_SHORT).show()
                 recreate()
             })
+            root.addView(memBox)
+            // 这里是**藏起来**而不是变灰：这一项原来的承诺是"不显示入口"，
+            // 灰着的按钮仍然算一个入口，只是点不动，反而多一层困惑。
+            refreshers.add {
+                memBox.visibility = if (config.feature(Feature.MEMORY)) View.VISIBLE else View.GONE
+            }
         }
 
         adv.addView(section("时段"))
@@ -338,8 +367,41 @@ class SettingsActivity : Activity() {
             )
         )
 
+        // ---- 开场白 ----
+        //
+        // 这一段有两道闸，而且都叫"开关"：
+        //   插件页「开场白库」= 这个功能装没装；
+        //   下面的勾           = 这一阵用不用。
+        // ReplyEngine 里是两者的 AND。页面原来只画第二道，于是插件关着时用户看到的
+        // 仍是「☑ 启用开场白」，而实际走的是模型 —— 设了没生效，界面却处处显示生效。
+        // 所以这一段开头永远先写一句实话：现在走哪条路、是被谁关掉的。
         root.addView(section("开场白（钩子库）"))
         root.addView(
+            liveStatus {
+                // 三条填了几条要在**外面**算：when 的分支里再嵌 lambda 会读不清
+                val multiFilled = config.greetingMultiLines.count { it.isNotBlank() }
+                when {
+                    !config.feature(Feature.GREETING) ->
+                        "不用库：插件里「开场白库」关着，开场交给模型写。" to true
+                    !config.greetingEnabled -> "不用库：「启用开场白」没勾，开场交给模型写。" to true
+                    config.greetingMulti && multiFilled > 0 ->
+                        "用库：多发三条（已填 ${multiFilled} 条），按顺序一条一条填。" to false
+                    // 勾了「多发」但三条全空：ReplyEngine 会退回库，库也空才走模型。
+                    // 不写这一条的话，页面会说"用库：多发三条（已填 0 条）"—— 等于没说。
+                    config.greetingMulti ->
+                        "三条都空着：退回上面的库轮换；库也空就交给模型写。" to false
+                    config.greetingLines.isEmpty() -> "库是空的：开场交给模型写。填了下一条就直接生效。" to false
+                    else -> "用库：${config.greetingLines.size} 条轮换，按会话依次取。" to false
+                }
+            }
+        )
+        // 说明条只在插件关着时出现：打开之后回来，它要自己消失。
+        root.addView(liveGate(Feature.GREETING, "开场交给模型写，库里的句子一句都不会发出去"))
+
+        // 整块装进一个容器：插件关着时统一变灰、点不动，但内容一个字都不删。
+        // 不这么做的话「载入 20 条」按下去仍会立刻写配置，看起来像生效了。
+        val greetBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        greetBox.addView(
             note(
                 "一行 = 一条要发出去的消息。轮换着用：第 1 个会话用第 1 条，第 2 个用第 2 条，走到底再绕回来。\n" +
                     "填了就不调模型、不花 token；留空则交给模型写。\n\n" +
@@ -352,10 +414,10 @@ class SettingsActivity : Activity() {
                     "每句尽量 15 字以内，长了像小作文，跟真人打字节奏不符。"
             )
         )
-        root.addView(
+        greetBox.addView(
             check("启用开场白", config.greetingEnabled) { config.greetingEnabled = it }
         )
-        root.addView(
+        greetBox.addView(
             field(
                 "greetingLines", "开场白库（一行一条，可留空）",
                 config.greetingLines.joinToString("\n"),
@@ -364,29 +426,29 @@ class SettingsActivity : Activity() {
             )
         )
         // 卡片里再高也只够看 8 行；十几条以上就别在卡片里改了。
-        root.addView(action("全屏编辑（条数多的时候用）") {
+        greetBox.addView(action("全屏编辑（条数多的时候用）") {
             fullScreenEdit("greetingLines", "开场白库 · 一行一条")
         })
 
         // ---- 多发开场白：勾了就用下面三条顶掉库，按顺序一条一条填 ----
         val multiOn = config.greetingMulti
         val multiLines = config.greetingMultiLines
-        root.addView(
+        greetBox.addView(
             check("开场白发多条（用下面三条代替上方的库）", multiOn) {
                 config.greetingMulti = it
             }
         )
-        root.addView(note(
+        greetBox.addView(note(
             "按顺序发：第一条填进输入框，**你发出去了才会填第二条** —— 不会自己连发。" +
                 "对方还没回就连甩三条，是整套行为里最像脚本的一种。\n" +
                 "三条都支持 {昵称} {原话} {时段}；某条填不上（比如只写了 {昵称} 而昵称没读到）就跳过它。" +
                 "留空的行不发，且**保留位置** —— 只填第三条就只发那一条，不会顶到第一条去。"
         ))
-        root.addView(field("greetingM1", "第一条", multiLines.getOrElse(0) { "" }, InputType.TYPE_CLASS_TEXT))
-        root.addView(field("greetingM2", "第二条（可留空）", multiLines.getOrElse(1) { "" }, InputType.TYPE_CLASS_TEXT))
-        root.addView(field("greetingM3", "第三条（可留空）", multiLines.getOrElse(2) { "" }, InputType.TYPE_CLASS_TEXT))
+        greetBox.addView(field("greetingM1", "第一条", multiLines.getOrElse(0) { "" }, InputType.TYPE_CLASS_TEXT))
+        greetBox.addView(field("greetingM2", "第二条（可留空）", multiLines.getOrElse(1) { "" }, InputType.TYPE_CLASS_TEXT))
+        greetBox.addView(field("greetingM3", "第三条（可留空）", multiLines.getOrElse(2) { "" }, InputType.TYPE_CLASS_TEXT))
         // 20 条手打进手机太难受。内置库直接灌进来，改哪句再手动改。
-        root.addView(action("载入内置 20 条钩子模板") {
+        greetBox.addView(action("载入内置 20 条钩子模板") {
             inputs["greetingLines"]?.setText(GreetingHooks.DEFAULT.joinToString("\n"))
             // **立刻落盘**，不等下面的「保存」。
             //
@@ -397,12 +459,25 @@ class SettingsActivity : Activity() {
             config.greetingLines = GreetingHooks.DEFAULT
             Toast.makeText(
                 this@SettingsActivity,
-                "已载入 20 条并立即生效（其他项仍需点保存）",
+                "已载入 20 条并写入配置（是否启用看上面那一行）",
                 Toast.LENGTH_SHORT,
             ).show()
         })
+        root.addView(greetBox)
+        // 关着的时候只变灰、点不动 —— **输入框不会被移除**，所以保存时读到的还是原文，
+        // 不存在"关一次就清空"。（save() 是从 inputs 里读的，不是从界面上读的。）
+        liveDim(greetBox, Feature.GREETING)
 
         // ---- 二次招呼话术：已打过招呼或聊过后，对方/系统（含缘分小助手）再次打招呼 ----
+        //
+        // 它**不属于上面那道闸**：ReplyEngine 里这条分支没判 Feature.GREETING，
+        // 走的是自己的库和自己的游标。关掉「开场白库」的人多半会以为这里也停了，
+        // 所以关着的时候必须点明，否则又是一处"以为关了其实还在跑"。
+        val rejoinNote = note("下面这段「二次招呼」不受「开场白库」开关影响：它有自己的库和轮换，仍然生效。")
+        root.addView(rejoinNote)
+        refreshers.add {
+            rejoinNote.visibility = if (config.feature(Feature.GREETING)) View.GONE else View.VISIBLE
+        }
         root.addView(
             note(
                 "二次招呼（已聊过/已打过招呼，对方或缘分小助手等系统再次打招呼）：\n" +
@@ -439,13 +514,21 @@ class SettingsActivity : Activity() {
         // ②以为切预设会换掉这里填的身份，实际不会（除非走预设那套）。
         // 现在只留一个入口，设置页省下大半屏。
         root.addView(section("人设与话术"))
-        if (config.feature(com.autoreply.app.core.Feature.PERSONA)) {
-            root.addView(action("话术管理（我是谁 / 情况 / 样例 / 准则 / 预设）") {
-                startActivity(Intent(this@SettingsActivity, PersonaActivity::class.java))
-            })
-            root.addView(note("身份、情况、样例、准则都在那一页；「人设预设」可以存多份，切换 = 整套换（身份 + 语气 + 话术）。"))
-        } else {
-            root.addView(note("（插件里「人设」关着，这里不显示入口。当前生效的那份人设照常工作。）"))
+        root.addView(
+            liveStatus {
+                if (config.feature(Feature.PERSONA)) null
+                else "插件里「人设」关着：这一页和输入法面板都不显示切换入口。当前生效的那份照常工作。" to true
+            }
+        )
+        // 入口固定建出来，显隐交给 onResume：从插件页打开后回来要立刻出现。
+        val personaBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        personaBox.addView(action("话术管理（我是谁 / 情况 / 样例 / 准则 / 预设）") {
+            startActivity(Intent(this@SettingsActivity, PersonaActivity::class.java))
+        })
+        personaBox.addView(note("身份、情况、样例、准则都在那一页；「人设预设」可以存多份，切换 = 整套换（身份 + 语气 + 话术）。"))
+        root.addView(personaBox)
+        refreshers.add {
+            personaBox.visibility = if (config.feature(Feature.PERSONA)) View.VISIBLE else View.GONE
         }
 
         root.addView(section("常用短语（面板一键插入）"))
@@ -471,39 +554,92 @@ class SettingsActivity : Activity() {
             )
         })
 
+        // ---- 早安 ----
+        //
+        // 同上：插件「早安」决定输入法面板上有没有那个入口，这里决定入口点了发什么。
+        // 插件关着时入口根本不存在，所以这一段的句子写了也不会被用到。
         root.addView(section("早安（第二天主动开口）"))
-        root.addView(note(
-            "输入法「话题」页有一个「早安」入口：名单是**昨天聊过、今天还没说话**的人。\n" +
+        root.addView(
+            liveStatus {
+                if (config.feature(Feature.MORNING)) {
+                    "入口在输入法「话题」页：昨天聊过、今天还没说话的人。" to false
+                } else {
+                    "没有入口：插件里「早安」关着，输入法面板上不会出现这一项。" to true
+                }
+            }
+        )
+        root.addView(liveGate(Feature.MORNING, "输入法「话题」页没有早安入口"))
+        val morningBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        morningBox.addView(note(
+            "「早安」入口：名单是**昨天聊过、今天还没说话**的人。\n" +
                 "点一下，从下面这些句子里挑一条填进当前会话 —— 发送仍然是你自己点。\n" +
                 "一行一条。空着就用「早上好」。同一个人同一天反复点，拿到的是同一句。"
         ))
-        root.addView(multi("morningLines", config.morningLines, 4))
+        morningBox.addView(multi("morningLines", config.morningLines, 4))
+        root.addView(morningBox)
+        liveDim(morningBox, Feature.MORNING)
 
         root.addView(section("禁止出现的内容"))
         root.addView(multi("bannedWords", config.bannedWords, 5))
         root.addView(note("一行一个词或短语。命中的草稿会被丢弃并重新生成，两次仍命中的话只显示给你看，不填入。"))
         root.addView(field("maxReplyChars", "回复最长字数", config.maxReplyChars.toString(), InputType.TYPE_CLASS_NUMBER))
-        root.addView(field("burstChance", "偶尔分条：概率 %（0 = 关闭）", config.burstChance.toString(), InputType.TYPE_CLASS_NUMBER))
-        root.addView(field("burstMax", "最多分几条（2~3）", config.burstMax.toString(), InputType.TYPE_CLASS_NUMBER))
-        root.addView(note(
+
+        // ---- 分条 ----
+        //
+        // 这一段原来裸着放一个"概率"，插件「分段连发」关掉后它就是个死数字：
+        // 填 60 也不会分条。第三种"设了没生效"，同样用状态行说清楚。
+        root.addView(
+            liveStatus {
+                when {
+                    !config.feature(Feature.BURST) ->
+                        "不分条：插件里「分段连发」关着，概率填什么都不生效。" to true
+                    config.burstChance <= 0 -> "不分条：概率是 0。" to true
+                    else -> "按概率分条：${config.burstChance}%，最多 ${config.burstMax} 条，一条一条填。" to false
+                }
+            }
+        )
+        root.addView(liveGate(Feature.BURST, "永远一条一句话，不拆成 2~3 条"))
+        val burstBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        burstBox.addView(field("burstChance", "偶尔分条：概率 %（0 = 关闭）", config.burstChance.toString(), InputType.TYPE_CLASS_NUMBER))
+        burstBox.addView(field("burstMax", "最多分几条（2~3）", config.burstMax.toString(), InputType.TYPE_CLASS_NUMBER))
+        burstBox.addView(note(
             "真人不是每句一回合 —— 想到一句发一句、再补一句解释都很常见。" +
                 "这里的概率决定「这次生成要不要拆成 2~3 条短消息」，默认 30%。\n" +
                 "拆出来的仍然**一条一条填**：第一条进输入框，你发出去了才填下一条。" +
                 "模型也会判断：一句话能说完就只回一条，不为了凑条数硬拆。" +
                 "设成 0 关掉。"
         ))
+        root.addView(burstBox)
+        liveDim(burstBox, Feature.BURST)
 
         // ---- 回完主动提问 ----
         //
         // 动机：模型只会接话，不会往下推。对方说「在家待着」，它回「在家挺好的」，
         // 话就断了，接下来只能等对方再开口。真人这时候会顺手递个话头。
+        //
+        // 也是两道闸：插件「主动提问」+ 这个勾。输入法面板上的「提问」chip 改的是
+        // 同一个 askAfterReply，所以两处显示的是同一件事，不是两个开关。
         root.addView(section("回完主动提一个问题"))
         root.addView(
+            liveStatus {
+                when {
+                    !config.feature(Feature.ASK) ->
+                        "不提问：插件里「主动提问」关着，回完只接话。" to true
+                    !config.askAfterReply ->
+                        "不提问：这个勾没勾（输入法面板上的「提问」是同一个开关）。" to true
+                    config.askChance <= 0 -> "不提问：概率是 0。" to true
+                    else -> "按概率提问：${config.askChance}%，两次之间至少隔 ${config.askGapMinutes} 分钟。" to false
+                }
+            }
+        )
+        root.addView(liveGate(Feature.ASK, "回完只接话，不再把话头递回去"))
+        val askBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        askBox.addView(
             check("回完在末尾提一个具体的问题", config.askAfterReply) {
                 config.askAfterReply = it
             }
         )
-        root.addView(
+        askBox.addView(
             note(
                 "模型原来只会接话：对方说「在家待着」→ 它回「在家挺好的」，然后就没了。\n" +
                     "现在会让它在回完之后**把话递回去**（「在家都干嘛」这种），一轮下来话题是往前走的。\n\n" +
@@ -512,17 +648,17 @@ class SettingsActivity : Activity() {
                     "**概率填 100 就是「每次都问」**，这时不再受间隔限制（想在 100% 下也节流就填 99）。"
             )
         )
-        root.addView(field("askChance", "这次生成带提问的概率 %（0 = 从不）", config.askChance.toString(), InputType.TYPE_CLASS_NUMBER))
-        root.addView(field("askGapMinutes", "两次提问至少隔几分钟（0 = 不限）", config.askGapMinutes.toString(), InputType.TYPE_CLASS_NUMBER))
-        root.addView(multi("askLines", config.askLines.joinToString("\n"), 5))
-        root.addView(
+        askBox.addView(field("askChance", "这次生成带提问的概率 %（0 = 从不）", config.askChance.toString(), InputType.TYPE_CLASS_NUMBER))
+        askBox.addView(field("askGapMinutes", "两次提问至少隔几分钟（0 = 不限）", config.askGapMinutes.toString(), InputType.TYPE_CLASS_NUMBER))
+        askBox.addView(multi("askLines", config.askLines.joinToString("\n"), 5))
+        askBox.addView(
             note(
                 "自己准备的问题，一行一个。**留空就用内置话题库**（日常/工作/兴趣/感情/见面）。\n" +
                     "这些不会被原样拼到末尾 —— 它们是素材，模型自己组织成一句话。" +
                     "直接拼的话，「哈哈」后面突然来一句「你平时几点睡」会非常生硬。"
             )
         )
-        root.addView(action("载入 8 条示例（可以随便改）") {
+        askBox.addView(action("载入 8 条示例（可以随便改）") {
             inputs["askLines"]?.setText(
                 listOf(
                     "你今天忙到几点了",
@@ -536,6 +672,8 @@ class SettingsActivity : Activity() {
                 ).joinToString("\n")
             )
         })
+        root.addView(askBox)
+        liveDim(askBox, Feature.ASK)
 
         root.addView(section("输入法（可选，但某些平台必须）"))
         root.addView(action("去切换默认输入法") {
@@ -603,6 +741,20 @@ class SettingsActivity : Activity() {
 
     /** 设置页的滚动容器，导航跳转要用。 */
     private var pageScroll: ScrollView? = null
+
+    /**
+     * onResume 时要重跑的一小段重算。
+     *
+     * 只为一件事：从插件页回来时，那几段的状态文字/灰化/说明条必须当场变。
+     * 不重算的话，用户刚把「开场白库」打开、退回这一页，看到的还是"插件关着"，
+     * 第一反应是"开了没用"—— 这恰好就是这次要修的那类错觉。
+     */
+    private val refreshers = ArrayList<() -> Unit>()
+
+    override fun onResume() {
+        super.onResume()
+        refreshers.forEach { it() }
+    }
 
     /** 顶部那排分区跳转。 */
     private fun navRow(root: ViewGroup): View {
@@ -863,6 +1015,131 @@ class SettingsActivity : Activity() {
         setPadding(0, dp(2), 0, dp(8))
     }
 
+    /**
+     * 一段的**真实状态**：现在到底走哪条路、被谁关的。
+     *
+     * 这一页有六处配置同时受两道闸控制 —— 插件页"这个功能装没装"、本页"这一阵用不用"。
+     * 之前只画本页那一道，于是插件关掉时用户看到的还是「☑ 启用开场白」，
+     * 而实际走的是模型：设了没生效，界面却处处显示生效。这种错自己很难发现，
+     * 因为每一次检查都只看同一个地方。
+     *
+     * 所以凡是双闸的段落，开头都必须有一行说人话的结论，而不是让用户去两页对照。
+     */
+    private fun status(text: String, warn: Boolean): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        setTextColor(getColor(if (warn) R.color.warn else R.color.ink))
+        setBackgroundResource(R.drawable.bg_input)
+        setPadding(dp(12), dp(9), dp(12), dp(9))
+        setLineSpacing(dp(3).toFloat(), 1f)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            topMargin = dp(2)
+            bottomMargin = dp(8)
+        }
+    }
+
+    /**
+     * 会自己更新的状态行：从插件页回来时重算一次。
+     *
+     * 不做整页 `recreate()` —— 这一页到处是未保存的输入，重画会把用户刚打进
+     * 「禁止词」「回复字数」里的内容一起丢掉，那比状态晚一拍严重得多。
+     * 这里只重算这几行字，几乎零成本。[build] 返回 null 表示这一行现在不该出现
+     * （比如插件已经打开，"关着"那句话就没必要留着）。
+     */
+    private fun liveStatus(build: () -> Pair<String, Boolean>?): TextView {
+        val tv = status("", false)
+        refreshers.add {
+            val r = build()
+            if (r == null) {
+                tv.visibility = View.GONE
+            } else {
+                tv.visibility = View.VISIBLE
+                tv.text = r.first
+                tv.setTextColor(getColor(if (r.second) R.color.warn else R.color.ink))
+            }
+        }
+        return tv
+    }
+
+    /**
+     * 插件关着时：说清"现在发生什么"，再给一个直达按钮。
+     *
+     * 指向插件页而不是让用户自己去找 —— 这一段之所以显示成这样，原因在另一个页面，
+     * 只写文字等于把找路这件事又推回去了。
+     */
+    private fun gateBanner(f: Feature, now: String): ViewGroup = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundResource(R.drawable.bg_input)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(10) }
+        addView(TextView(this@SettingsActivity).apply {
+            text = "现在：$now。"
+            textSize = 12f
+            setTextColor(getColor(R.color.warn))
+            setLineSpacing(dp(3).toFloat(), 1f)
+        })
+        addView(TextView(this@SettingsActivity).apply {
+            text = "下面这些内容不会丢 —— 插件页重新打开「${f.title}」，就按原样接着用。"
+            textSize = 12f
+            setTextColor(getColor(R.color.ink_soft))
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(0, dp(4), 0, 0)
+        })
+        addView(Button(this@SettingsActivity, null, 0, R.style.OutlineButton).apply {
+            text = "去插件页打开「${f.title}」"
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(38)
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                startActivity(Intent(this@SettingsActivity, PluginsActivity::class.java))
+            }
+        })
+    }
+
+    /** 说明条只在插件关着时出现；打开之后回来，它要自己消失。 */
+    private fun liveGate(f: Feature, now: String): View {
+        val v = gateBanner(f, now)
+        refreshers.add {
+            v.visibility = if (config.feature(f)) View.GONE else View.VISIBLE
+        }
+        return v
+    }
+
+    /**
+     * 插件关着时把一整块设成"看得见、点不动"。
+     *
+     * 为什么不能只是隐藏：内容是用户自己写的，藏起来会让人以为被删了（关掉不是删除，
+     * 这句承诺得能看见）。为什么不能只是变灰：ViewGroup 的 isEnabled 不往子 View 传，
+     * 只设容器的话「载入 20 条」照样能点 —— 一点就写配置，看起来像生效了。
+     *
+     * **输入框不移除**：save() 是从 [inputs] 里读的，不是从界面上读的，
+     * 所以这里动的是可见性和可操作性，不会把已存的句子写成空。
+     */
+    private fun liveDim(v: View, f: Feature) {
+        refreshers.add {
+            if (config.feature(f)) {
+                setEnabledDeep(v, true)
+                v.alpha = 1f
+            } else {
+                setEnabledDeep(v, false)
+                v.alpha = 0.72f
+            }
+        }
+    }
+
+    private fun setEnabledDeep(v: View, on: Boolean) {
+        v.isEnabled = on
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) setEnabledDeep(v.getChildAt(i), on)
+        }
+    }
+
     /** 勾选框统一样式。原来直接 new CheckBox，字号颜色跟着系统主题走，和别处不搭。 */
     private fun check(text: String, checked: Boolean, onToggle: (Boolean) -> Unit): CheckBox =
         CheckBox(this).apply {
@@ -953,13 +1230,54 @@ class SettingsActivity : Activity() {
         }
 
     /**
-     * 顶部摘要：四项最常查的当前值。
+     * 顶部摘要：六项最常查的当前值。
      *
      * 只读、不跳转 —— 它是"体检结果"，不是入口。
      * 设置页十几段，改完常常忘了现在生效的是哪一套人设、模型是不是填对了；
-     * 这四行省掉的是"翻五屏去确认"。数值取的是**当前生效**，不是输入框里的草稿。
+     * 这几行省掉的是"翻五屏去确认"。数值取的是**当前生效**，不是输入框里的草稿。
+     *
+     * 行数固定、值在 onResume 重算：从插件页回来时「开场白」「插件」两行必须立刻改口，
+     * 否则摘要会替一个已经不成立的结论作证 —— 那比没有摘要更糟。
      */
     private fun summaryCard(): ViewGroup {
+        val values = ArrayList<TextView>()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_input)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(14) }
+        }
+        summaryRows().forEach { row ->
+            box.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(TextView(this@SettingsActivity).apply {
+                    text = row.first
+                    textSize = 11f
+                    setTextColor(getColor(R.color.ink_faint))
+                    width = dp(64)
+                })
+                val tv = TextView(this@SettingsActivity).apply {
+                    text = row.second
+                    textSize = 12f
+                    setTextColor(getColor(R.color.ink))
+                }
+                values.add(tv)
+                addView(tv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            })
+        }
+        refreshers.add {
+            summaryRows().forEachIndexed { i, row ->
+                values.getOrNull(i)?.text = row.second
+            }
+        }
+        return box
+    }
+
+    /** 摘要每一行的「标签 to 值」。 */
+    private fun summaryRows(): List<Pair<String, String>> {
         val p = PersonaLoader.resolve(this, config).persona
         val preset = PersonaPresets.list(this)
             .firstOrNull { it.id == PersonaPresets.activeId(this) }?.name.orEmpty()
@@ -976,9 +1294,15 @@ class SettingsActivity : Activity() {
                     if (host.isEmpty()) " · 地址未填" else " · $host"
             }
         }
+        // 开场白这一行必须带上插件闸门：只写"未启用"的话，插件关着时这里显示
+        // "3 条"，用户会以为在用库 —— 而实际走的是模型。摘要的作用就是说真话。
+        // 「多发三条」也要看真的填了几条：三条全空时引擎会退回库，摘要不能停留在"三条"。
+        val multiFilled = config.greetingMultiLines.count { it.isNotBlank() }
         val greet = when {
+            !config.feature(Feature.GREETING) -> "插件关着（走模型）"
             !config.greetingEnabled -> "未启用"
-            config.greetingMulti -> "三条 · ${config.greetingMultiLines.count { it.isNotBlank() }} 已填"
+            config.greetingMulti && multiFilled > 0 -> "三条 · ${multiFilled} 已填"
+            config.greetingLines.isEmpty() -> "库空（走模型）"
             else -> "${config.greetingLines.size} 条"
         }
         val rejoinGreet = if (config.rejoinGreetingLines.isEmpty()) {
@@ -986,41 +1310,24 @@ class SettingsActivity : Activity() {
         } else {
             "${config.rejoinGreetingLines.size} 条轮换"
         }
-        val rows = listOf(
+        // 插件这一行是"为什么某些设置看起来没生效"的索引：
+        // 一次看到关着哪几项，不用两页对照。
+        val offFeatures = Feature.values().filter { !config.feature(it) }
+        val plugins = if (offFeatures.isEmpty()) {
+            "全部开启（${Feature.values().size} 项）"
+        } else {
+            val names = offFeatures.take(3).joinToString("、") { it.title }
+            val more = if (offFeatures.size > 3) " 等" else ""
+            "关着 ${offFeatures.size} 项：${names}${more}"
+        }
+        return listOf(
             "模型" to model,
             "目标平台" to "${config.targetPackages.size} 个",
             "当前人设" to "$preset（${p.fewShot.size} 样例 / ${p.rules.size} 准则）",
             "开场白" to greet,
             "二次招呼" to rejoinGreet,
+            "插件" to plugins,
         )
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.bg_input)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(14) }
-            rows.forEach { (k, v) ->
-                addView(LinearLayout(this@SettingsActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    addView(TextView(this@SettingsActivity).apply {
-                        text = k
-                        textSize = 11f
-                        setTextColor(getColor(R.color.ink_faint))
-                        width = dp(64)
-                    })
-                    addView(
-                        TextView(this@SettingsActivity).apply {
-                            text = v
-                            textSize = 12f
-                            setTextColor(getColor(R.color.ink))
-                        },
-                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-                    )
-                })
-            }
-        }
     }
 
     private fun field(

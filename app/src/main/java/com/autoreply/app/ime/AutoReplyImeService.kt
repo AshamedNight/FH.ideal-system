@@ -453,7 +453,10 @@ class AutoReplyImeService : InputMethodService() {
             // 最多显示 4 个：一行 5 格已是极限，再多字就挤没了。
             // 超出的话优先保住**当前生效的那个**，其余取前三个 ——
             // 否则切到第 6 个人设之后，面板上连"我现在是谁"都看不出来。
-            if (personaRow.isNotEmpty()) {
+            //
+            // 插件「人设」关掉时整行不建：它管的就是"多份人设之间切换"，
+            // 只在设置页藏入口、面板照旧能切，等于那道闸只关了一半。
+            if (personaRow.isNotEmpty() && cfg.feature(com.autoreply.app.core.Feature.PERSONA)) {
                 addView(
                     rowOf(personaRow.map { p ->
                         chip(

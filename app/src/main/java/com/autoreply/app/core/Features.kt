@@ -44,7 +44,7 @@ enum class Feature(
         "greeting", FeatureGroup.REPLY,
         "开场白库",
         "对方刚开聊、还没说什么时，用库里存好的那几句起头。不花 token。",
-        "开场也交给模型写。同一批人会收到各不相同的一句话。",
+        "开场也交给模型写，同一批人会收到各不相同的一句。二次招呼话术不受影响。",
     ),
     ASK(
         "ask", FeatureGroup.REPLY,
@@ -61,8 +61,8 @@ enum class Feature(
     REENGAGE(
         "reengage", FeatureGroup.REPLY,
         "破冰回访",
-        "最后一句是我说的、对方没回时，隔一阵主动递一句新话头。",
-        "最后一句是我就不动。对方不接，这个会话就停在那儿。",
+        "面板上的「破冰」按钮：最后一句是我说的、对方没回时，手动换一句新话头。",
+        "面板上不显示「破冰」。对方不接，这个会话就停在那儿。",
     ),
     FOLLOWUP(
         "followup", FeatureGroup.REPLY,

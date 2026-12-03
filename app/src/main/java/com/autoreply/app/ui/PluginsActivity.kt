@@ -81,6 +81,17 @@ class PluginsActivity : Activity() {
             setTextAppearance(R.style.TextNote)
             setPadding(0, dp(8), 0, 0)
         })
+        // 这两页各管一半：这里管"用不用"，设置页管"用什么"。
+        // 不把这句话写出来，用户会在两页之间对着同一个词反复确认 ——
+        // 「关了开场白库，设置里为什么还显示启用开场白」就是这么来的。
+        root.addView(TextView(this).apply {
+            text = "这里只决定「用不用」。具体内容（开场白句子、提问概率、早安话术…）仍在「设置」页，" +
+                "那边每一段都会写着现在实际走哪条路。"
+            setTextAppearance(R.style.TextNote)
+            setTextColor(getColor(R.color.ink_faint))
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(0, dp(6), 0, 0)
+        })
 
         // ---- 三档方案 ----
         //

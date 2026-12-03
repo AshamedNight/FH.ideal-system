@@ -142,6 +142,37 @@ check(own_sp and own_sp.group(1) != "autoreply",
       f"用的是独立的 SP 文件「{own_sp.group(1) if own_sp else '?'}」，没混进主配置")
 
 # ---------------------------------------------------------------------------
+print("\n[6] 设置页的双闸开关都读了插件状态")
+# ---------------------------------------------------------------------------
+# 有一类配置是"AND 闸"：插件页说这个功能装没装，设置页的勾说这一阵用不用，
+# 运行时两者都成立才生效（ReplyEngine 就是这么写的）。设置页只画自己那一道时，
+# 插件关掉后页面仍然显示「☑ 启用开场白」，而回复根本没走库 ——
+# 用户不可能自己发现，因为他每次检查都只看同一个地方。
+#
+# 这一条只查**存在性**：设置页里出现这个配置项，就必须也出现对应的 Feature。
+# 它判不了"显示得对不对"，但能挡住"以后再加一段，忘了接闸门"。
+DOUBLE_GATED = [
+    ("greetingEnabled", "GREETING", "启用开场白"),
+    ("askAfterReply", "ASK", "回完提问"),
+    ("burstChance", "BURST", "分条概率"),
+    ("morningLines", "MORNING", "早安话术"),
+]
+settings_path = SRC / "ui/SettingsActivity.kt"
+if not settings_path.exists():
+    check(False, f"找不到 {settings_path}（挪了文件要同步改脚本）")
+else:
+    settings = settings_path.read_text(encoding="utf-8")
+    missing = []
+    for cfg_key, feat, label in DOUBLE_GATED:
+        if cfg_key not in settings:
+            missing.append(f"{label}（{cfg_key} 已不在设置页，清单该更新）")
+        elif not re.search(rf"Feature\.{feat}\b", settings):
+            missing.append(f"{label} 有开关但设置页没读 Feature.{feat}")
+    check(not missing,
+          "设置页每个双闸开关都读了插件状态（缺：" + "；".join(missing) + "）" if missing
+          else f"{len(DOUBLE_GATED)} 个双闸开关都读了插件状态")
+
+# ---------------------------------------------------------------------------
 print()
 if fails:
     print(f"✗ {len(fails)} 项未通过")
