@@ -32,3 +32,12 @@
 - 改函数名要全局搜：`label()` → `mono()` 漏了顶栏一处，CI 报 `Unresolved reference: label`。
   已由 `tools/check_local_calls.py`（precheck 第 8 步）兜住这类。
 - 不要把标点当"拼接符"（`joinToString("。")`）—— 见 2026-11-20 的笔记。
+
+## 情绪与"像不像人"
+
+- 改预设 JSON 只对"新导入"生效；在跑的那份在 `config.personaJson`，要点「同步内置人设」。
+  代码层（Emotion 段 / oocOf / styleRules）不用同步，立刻生效。
+- 情绪靠**反应位置**不靠形容词：真人先说"真的假的"再说内容。提示词写"动作"，不写台词（会被抄）。
+- 三处指令打架时模型只执行最响的那句（system 末尾 / user 末行）。要压住就从源头关掉
+  （例：喊累时 askMode 直接 NONE），加"例外"没用。
+- `CONFLICT_REPLACE` 是删了重插：带状态的列（`first_seen`）必须先读再写回。
