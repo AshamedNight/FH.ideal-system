@@ -270,6 +270,7 @@ def load_ooc():
 
     return {
         "negation": rx("NEGATION_FRAME"),
+        "parallel": rx("PARALLEL_FRAME"),
         "big_exclaim": rx("BIG_EXCLAIM"),
         "big_laugh": rx("BIG_LAUGH"),
         "list_marker": rx("LIST_MARKER"),
@@ -282,6 +283,8 @@ def ooc_reasons(text, ooc):
     out = []
     if re.search(ooc["negation"], text):
         out.append("不是…而是…这种总结腔")
+    if re.search(ooc["parallel"], text):
+        out.append("对偶句式（在组织答案，不是在说话）")
     for t in ooc["tags"]:
         if t in text:
             out.append("客服套话「%s」" % t)

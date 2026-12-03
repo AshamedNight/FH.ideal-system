@@ -468,6 +468,9 @@ const RE_Q_WEAK = /(呢|吧)\s*[?？]?\s*$/;
 // ReplyEngine.oocOf 里「无条件拦」的那几条。示范句是模型模仿的对象，
 // 教它一个会被自己质检打回的写法，真机每条都要多花一次重写。
 const RE_OOC_NEG = /不是[^。！？\n]{1,14}[，,]\s*而是/;
+// 对偶 / 折中句式。和 ReplyEngine.PARALLEL_FRAME 逐字一致（verify_voice_sync 会比）。
+// 「既」字是判据：真人说「又…又…」，模型写「既…又…」—— 所以不收「又…又…」。
+const RE_OOC_PARALLEL = /既(?!然)[^。！？\n]{1,10}[，,]?\s*又|与其说[^。！？\n]{1,20}不如说|一方面[^。！？\n]{1,25}另一方面|看似[^。！？\n]{1,20}实则/;
 const RE_OOC_EXCLAIM = /[!！]{3,}/;
 const RE_OOC_LAUGH = /哈{6,}/;
 const RE_OOC_LIST = /(^|\n)\s*[1-3][.、]/;
@@ -496,6 +499,7 @@ function emojiBand(v){
 function oocReasons(text){
   const out = [];
   if(RE_OOC_NEG.test(text)) out.push("不是…而是…这种总结腔");
+  if(RE_OOC_PARALLEL.test(text)) out.push("对偶句式（在组织答案，不是在说话）");
   const tag = OOC_TAGS.find(t => text.includes(t));
   if(tag) out.push("客服套话「" + tag + "」");
   if(text.includes("~") || text.includes("～")) out.push("波浪号（无条件拦）");

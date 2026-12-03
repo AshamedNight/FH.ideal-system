@@ -33,6 +33,12 @@ KT_FILE = os.path.join(
 
 FAIL = []
 
+# 破功检测的正则定义在 ReplyEngine.kt 里（oocOf），不在 VoiceCheck.kt ——
+# voice_profile.py 是运行时从这里抽的，所以对账要拿这一份当基准。
+ENGINE_FILE = os.path.join(
+    ROOT, "app", "src", "main", "java", "com", "autoreply", "app", "core", "llm", "ReplyEngine.kt",
+)
+
 
 def read(path):
     with io.open(path, "r", encoding="utf-8") as f:
@@ -100,6 +106,35 @@ def q_kt(name):
     src = read(KT_FILE)
     m = need(name, r'%s = Regex\(\s*"(.*?)",?\s*\)' % name, src, re.S)
     return unescape_kt(m.group(1))
+
+
+# ---------------------------------------------------------------- 对偶句式正则
+
+def parallel_kt():
+    m = need("PARALLEL_FRAME", r'PARALLEL_FRAME\s*=\s*Regex\("""(.*?)"""\)',
+             read(ENGINE_FILE), re.S)
+    return m.group(1)
+
+
+def parallel_js():
+    m = need("RE_OOC_PARALLEL", r"const RE_OOC_PARALLEL = /(.*?)/;", read(JS_FILE))
+    return m.group(1)
+
+
+# 语义自检：正则对了不等于判得对。这四条一错，要么放走书面腔，要么把
+# 「既然」「又累又饿」这种正常话打回去重写 —— 后者要白花一次调用。
+PARALLEL_MUST_HIT = [
+    "这家店既便宜又好吃",          # 「既」是判据
+    "与其说喜欢不如说习惯了",
+    "一方面想稳定另一方面又想自由",
+    "看似平静实则翻江倒海",
+]
+PARALLEL_MUST_MISS = [
+    # 这条必须带「又」，否则测不出 (?!然) 有没有生效 —— 不带「又」的正则本来就不命中，
+    # 那种反例只能证明"没关系"，证明不了"排除了"。
+    "既然你都这么说了又有什么好争的",
+    "今天又累又饿",                # 真人说「又…又…」，不收
+]
 
 
 # ---------------------------------------------------------------- 表情码位
@@ -173,12 +208,38 @@ def main():
     check("表情码位", e_py, ranges_from(emoji_js()), "voice_profile.py", "persona_studio.html")
     check("表情码位", e_py, ranges_from(emoji_kt()), "voice_profile.py", "VoiceCheck.kt")
 
+    # ---- 对偶句式：三处必须逐字一致，而且真的在拦 ----
+    p_kt = parallel_kt()
+    check("对偶句式正则", p_kt, parallel_js(), "ReplyEngine.kt", "persona_studio.html")
+
+    py_src = read(PY_FILE)
+    # voice_profile 的正则是运行时从 kt 抽的，所以"漂移"只可能发生在两处：
+    # 抽的时候漏了、或者抽到了却没用。两个都是静默失效。
+    if '"parallel": rx("PARALLEL_FRAME")' not in py_src:
+        FAIL.append("voice_profile.py：load_ooc() 没有抽 PARALLEL_FRAME")
+    if 'ooc["parallel"]' not in py_src:
+        FAIL.append("voice_profile.py：抽了 parallel 却没在 ooc_reasons() 里用")
+
+    # 语义自检：比对的是"三份字符串一样"，但一样也可能是三份一起错。
+    try:
+        rx_par = re.compile(p_kt)
+    except re.error as e:
+        FAIL.append("对偶句式正则编译不过：%s" % e)
+        rx_par = None
+    if rx_par is not None:
+        for s in PARALLEL_MUST_HIT:
+            if not rx_par.search(s):
+                FAIL.append("对偶句式该命中却没命中：%s" % s)
+        for s in PARALLEL_MUST_MISS:
+            if rx_par.search(s):
+                FAIL.append("对偶句式误伤：%s" % s)
+
     if FAIL:
         print("声音判据三处不一致（改一处要改三处）：")
         for line in FAIL:
             print("  ✗ " + line)
         return 1
-    print("  声音判据同步：语气词 %d 个 / 问句正则 %d 条 / 表情码位 %d 段，三处一致"
+    print("  声音判据同步：语气词 %d 个 / 问句正则 %d 条 / 表情码位 %d 段 / 对偶句式 1 条，三处一致"
           % (len(w_py), len(Q_PATTERNS), len(e_py)))
     return 0
 
