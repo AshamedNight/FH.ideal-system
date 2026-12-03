@@ -506,6 +506,16 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putBoolean(KEY_CLIPBOARD_AUTO, value).apply()
 
     /**
+     * 早安文案（多行，一行一条）。空则用「早上好」。
+     *
+     * 只用于**填草稿**：第二天早上挑一条填进输入框，发送仍然是人点。
+     * 不做定时群发 —— 那既是风控红线，也违背"永远不代发"这条原则。
+     */
+    var morningLines: String
+        get() = sp.getString(KEY_MORNING_LINES, "早上好") ?: "早上好"
+        set(value) = sp.edit().putString(KEY_MORNING_LINES, value).apply()
+
+    /**
      * 是否把聊天记录落到本机（`filesDir/chatlog/日期.txt`）。
      *
      * **默认关**：聊天内容是明文，落盘就等于在手机上留了一份可被翻到的记录。
@@ -657,6 +667,7 @@ class AppConfig(context: Context) {
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_CLIPBOARD_ONLY = "clipboard_only"
         private const val KEY_CLIPBOARD_AUTO = "clipboard_auto"
+        private const val KEY_MORNING_LINES = "morning_lines"
         private const val KEY_CHAT_LOG = "chat_log_enabled"
         private const val KEY_LAST_CLIP_DRAFT = "last_clip_draft"
         private const val KEY_LLM_CALLS = "llm_calls"

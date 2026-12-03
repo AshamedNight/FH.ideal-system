@@ -770,6 +770,50 @@ object SessionStore {
         }.getOrDefault(emptyList())
     }
 
+    /**
+     * 「昨天聊过、今天还没说话」的人 —— 早安的对象。
+     *
+     * 判据两条：
+     * 1. 会话最后活跃时间落在昨天（[fromMs], [toMs]) 这个区间；
+     * 2. 今天还没有我方发出的记录（`reply_stats.sent_at >= 今天 0 点`）。
+     *
+     * 第 2 条不能省：昨天聊过、今早你已经手动发了一句的人，
+     * 再推一次"早上好"是最像机器人的行为。
+     */
+    fun morningPeers(
+        ctx: Context,
+        fromMs: Long,
+        toMs: Long,
+        todayStartMs: Long,
+    ): List<Session> {
+        if (toMs <= fromMs) return emptyList()
+        val db = open(ctx) ?: return emptyList()
+        return runCatching {
+            val candidates = db.query(
+                "sessions", arrayOf("pkg", "peer", "last_active", "msg_count"),
+                "last_active>=? AND last_active<?",
+                arrayOf(fromMs.toString(), toMs.toString()),
+                null, null, "last_active DESC",
+            ).use { c ->
+                buildList {
+                    while (c.moveToNext()) {
+                        val peer = c.getString(1) ?: continue
+                        if (peer.isBlank()) continue
+                        add(Session(c.getString(0), peer, c.getLong(2), c.getInt(3)))
+                    }
+                }
+            }
+            candidates.filter { s ->
+                val sentToday = db.query(
+                    "reply_stats", arrayOf("id"),
+                    "pkg=? AND peer=? AND sent_at>=?",
+                    arrayOf(s.pkg, s.peer, todayStartMs.toString()), null, null, null,
+                ).use { it.moveToFirst() }
+                !sentToday
+            }
+        }.getOrDefault(emptyList())
+    }
+
     /** 一条"记得的细节"（她说过的具体名词）。 */
     data class Detail(val id: Long, val text: String)
 

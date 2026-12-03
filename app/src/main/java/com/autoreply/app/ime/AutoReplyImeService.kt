@@ -455,6 +455,22 @@ class AutoReplyImeService : InputMethodService() {
         // 卡住的往往不是"不会回"，而是"没话可说"（对方回个「嗯」）。
         // 这一页给的是**能直接发出去的提问**，按类分好；点一下就走 replaceAll，
         // 和常用短语同一套语义（整框替换 + 覆盖前备份）。
+        // ── 早安入口 ──
+        //
+        // 场景：昨天聊过、今天一句话没说。这时候最自然的开场就是早上这一句。
+        // **只填草稿**：我们从不代发，所以这里只挑一句填进输入框。
+        // 名单 = 昨天活跃 + 今天还没有我方记录（见 SessionStore.morningPeers）。
+        addView(
+            TextView(this).apply {
+                text = "早安 · 昨天聊过还没说话的人"
+                textSize = 12f
+                setTextColor(getColor(R.color.ink))
+                setBackgroundResource(R.drawable.bg_input)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setOnClickListener { fillMorning() }
+            }
+        )
+
         var topicCat = TopicBank.CATS.first()
         val topicList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun fillTopics() {
@@ -836,6 +852,65 @@ class AutoReplyImeService : InputMethodService() {
      * 和小格不同 —— 这些是完整句子（十来个字），横排会被截成"平时刷手机都…"，
      * 用户看不出要发什么，所以一列一行，宁可少显示几条。
      */
+    /**
+     * 「早安」：给昨天聊过、今天还没说话的人挑一句填进去。
+     *
+     * 三条刻意设计：
+     * 1. **只填不发** —— 和其余所有入口一致；
+     * 2. 当前会话不在名单里时，只报"昨天聊过 N 人"，让人自己切过去（不猜他想发谁）；
+     * 3. 文案按 peer 哈希 + 当天日期轮换，同一个人隔天收到的不一样，
+     *    但同一天反复点不会换 —— 否则你点两次会看到两条不同的早安，反而不知道该发哪条。
+     */
+    private fun fillMorning() {
+        val svc = com.autoreply.app.capture.CaptureService.instance
+        if (svc == null) {
+            setStatus("读屏服务没开，读不到会话")
+            return
+        }
+        val root = svc.targetRoot()
+        val pkg = root?.packageName?.toString().orEmpty()
+        val profile = if (pkg.isEmpty()) null else com.autoreply.app.platform.Profiles.forPackage(pkg)
+        val peer = if (root != null && profile != null) {
+            com.autoreply.app.platform.NodeQuery.peerName(root, profile)
+        } else {
+            ""
+        }
+
+        val cal = java.util.Calendar.getInstance()
+        val todayStart = (cal.clone() as java.util.Calendar).apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val today = todayStart.timeInMillis
+        val yesterday = today - 86_400_000L
+        val list = com.autoreply.app.core.memory.SessionStore
+            .morningPeers(this, yesterday, today, today)
+
+        val mine = list.firstOrNull { it.peer == peer && (pkg.isEmpty() || it.pkg == pkg) }
+        if (mine == null) {
+            setStatus(
+                when {
+                    list.isEmpty() -> "没有需要早安的人：昨天没聊过，或今天已经说过话"
+                    else -> "昨天聊过 ${list.size} 人还没说话 —— 切到对应会话再点"
+                }
+            )
+            return
+        }
+
+        val cfg = com.autoreply.app.core.AppConfig(this)
+        val lines = cfg.morningLines.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val text = if (lines.isEmpty()) {
+            "早上好"
+        } else {
+            val seed = Math.floorMod(peer.hashCode() + todayStart.get(java.util.Calendar.DAY_OF_YEAR), lines.size)
+            lines[seed]
+        }
+        val ok = replaceAll(text)
+        setStatus(if (ok) "早安已填入：$text（自己点发送）" else "先点一下输入框，再点这里")
+    }
+
     private fun topicRow(text: String): View = TextView(this).apply {
         this.text = text
         textSize = 12f

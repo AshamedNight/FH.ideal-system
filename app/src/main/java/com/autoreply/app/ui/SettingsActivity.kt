@@ -461,6 +461,14 @@ class SettingsActivity : Activity() {
             )
         })
 
+        root.addView(section("早安（第二天主动开口）"))
+        root.addView(note(
+            "输入法「话题」页有一个「早安」入口：名单是**昨天聊过、今天还没说话**的人。\n" +
+                "点一下，从下面这些句子里挑一条填进当前会话 —— 发送仍然是你自己点。\n" +
+                "一行一条。空着就用「早上好」。同一个人同一天反复点，拿到的是同一句。"
+        ))
+        root.addView(multi("morningLines", config.morningLines, 4))
+
         root.addView(section("禁止出现的内容"))
         root.addView(multi("bannedWords", config.bannedWords, 5))
         root.addView(note("一行一个词或短语。命中的草稿会被丢弃并重新生成，两次仍命中的话只显示给你看，不填入。"))
@@ -691,6 +699,7 @@ class SettingsActivity : Activity() {
         // 人设（persona / personaJson）不在这里写了：两个输入框已经挪进「话术管理」，
         // 页面里根本没有这两个 key。硬写会把配置清空 —— textOf 对不存在的输入框返回空串。
         config.bannedWords = textOf("bannedWords")
+        config.morningLines = textOf("morningLines").ifBlank { "早上好" }
         // 常用短语：输入法面板那一排（一行一条，换行分隔）
         config.quickPhrases = textOf("quickPhrases").split('\n')
         config.maxReplyChars = intOf("maxReplyChars", config.maxReplyChars)
