@@ -128,8 +128,9 @@ class PersonaActivity : Activity() {
             note(
                 "一整页看完全部内容：身份锚点 / 生活碎片 / 态度 / 说话方式 / 情绪 / 准则，\n" +
                     "边改边算声音指纹和增量率，比在这一页一条条翻快。\n" +
-                    "改完点右上「下载」存成 JSON，再回到上面「从文件导入 JSON」——" +
-                    "两边是两套存储，工坊不会直接改这一页的内容。"
+                    "第一次打开会带上你**现在用的那份**（之后打开接着上次改的继续）。\n" +
+                    "改完点「下载」存成 JSON，再回到上面「从文件导入 JSON」——" +
+                    "工坊和这一页是两套存储，它不会直接改这里的内容。"
             )
         )
         content.addView(ghostButton("打开人设工坊") { openStudio() })
@@ -559,7 +560,23 @@ class PersonaActivity : Activity() {
      * 所以失败文案要直接说出「重新构建一次」，否则用户只会反复点。
      */
     private fun openStudio() {
-        if (runCatching { startActivity(Intent(this, StudioActivity::class.java)) }.isFailure) {
+        // 带上当前人设的原文：不然工坊打开是内置示例，用户得先导出再导入才改得到自己那份。
+        //
+        // 取的是**预设原文**（config.personaJson，空则 assets/persona.json），
+        // 不是合并后的 Persona —— 后者没有序列化方法，硬拼一份 JSON 反而会漏字段。
+        // 代价：这一页里手改过的样例 / 准则不在里面。工坊那边只在"还没有内容"时
+        // 才用它预填，所以不会盖掉工坊里改到一半的东西。
+        val cfg = com.autoreply.app.core.AppConfig(this)
+        val json = if (cfg.personaJson.isNotEmpty()) {
+            cfg.personaJson
+        } else {
+            runCatching {
+                assets.open("persona.json").bufferedReader().use { it.readText() }
+            }.getOrDefault("")
+        }
+        val intent = Intent(this, StudioActivity::class.java)
+            .putExtra(StudioActivity.EXTRA_PERSONA, json)
+        if (runCatching { startActivity(intent) }.isFailure) {
             Toast.makeText(
                 this,
                 "打不开人设工坊。如果是本地构建的包，重新构建一次（网页在构建时复制进 assets）",

@@ -50,6 +50,14 @@ class StudioActivity : Activity() {
     private val reqSave = 7101
     private val reqPick = 7102
 
+    /**
+     * 人设页递过来的当前人设（预设原文）。
+     *
+     * 没有它，工坊在手机上只是个「改示例」的玩具 —— 用户打开看到的是内置示例，
+     * 想改自己那份得先导出再导入，多两步而且容易选错文件。
+     */
+    private val prefill: String by lazy { intent?.getStringExtra(EXTRA_PERSONA).orEmpty() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -82,7 +90,11 @@ class StudioActivity : Activity() {
 
         // 页面里没有外链，但万一有人贴了一个：必须留在站内，不能把用户甩进浏览器
         // （那样网页里的 localStorage 就换了 origin，改的东西看起来全没了）。
-        web.webViewClient = WebViewClient()
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                injectPrefill()
+            }
+        }
 
         web.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
@@ -152,6 +164,51 @@ class StudioActivity : Activity() {
             // 这个方法跑在 WebView 的 JS 线程上，起 Activity 要回主线程。
             runOnUiThread { startSave() }
         }
+
+        /**
+         * 网页上「载入 App 里正在用的那份」按钮。
+         *
+         * 只在用户明确点了之后才覆盖 —— 工坊里可能存着他改到一半的东西，
+         * 自动覆盖和"打开就重置"没有区别。
+         */
+        @JavascriptInterface
+        fun loadCurrent() {
+            runOnUiThread {
+                if (prefill.isBlank()) {
+                    toast("没有可载入的人设（当前预设是空的）")
+                } else {
+                    injectPrefill(force = true)
+                }
+            }
+        }
+    }
+
+    /**
+     * 把「当前人设」灌进网页，**只在工坊里还没有内容时**。
+     *
+     * 为什么不无条件覆盖：用户可能上次在工坊里改到一半就退出了（内容在
+     * localStorage 里）。每次打开都拿人设原文盖上去，等于把他改的东西扔掉，
+     * 而且没有任何提示 —— 这类静默丢数据最难发现。
+     *
+     * 判断"有没有内容"读的是网页自己的 STORE_KEY。这个名字两边必须一致，
+     * 改了一边就会变成"每次都覆盖"或"永远不预填"，两种都不报错。
+     * `tools/verify_studio_app.py` 会比对这两个字符串。
+     *
+     * 用 [org.json.JSONObject.quote] 转义而不是直接拼：人设里的引号、换行、
+     * 中文书名号都可能把拼出来的 JS 弄断，断了就被外层 try 吞掉、静默不预填。
+     */
+    private fun injectPrefill(force: Boolean = false) {
+        if (prefill.isBlank()) return
+        val arg = org.json.JSONObject.quote(prefill)
+        // force = 用户点了「载入 App 里正在用的那份」，明确要覆盖，不再看有没有草稿
+        val skip = if (force) "" else "if(had)return;"
+        val js = "(function(){try{" +
+            "var had=false;try{had=!!localStorage.getItem(\"persona_studio_v2\");}catch(e){}" +
+            skip +
+            "var d=JSON.parse(${arg});" +
+            "if(window.importPersona)importPersona(d);" +
+            "}catch(e){/* 预填失败就停在原内容上，不要在打开的第一秒弹窗 */}})();"
+        web.evaluateJavascript(js, null)
     }
 
     private fun startSave() {
@@ -214,4 +271,9 @@ class StudioActivity : Activity() {
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+    companion object {
+        /** 人设页递过来的当前人设 JSON（预设原文）。 */
+        const val EXTRA_PERSONA = "persona_json"
+    }
 }

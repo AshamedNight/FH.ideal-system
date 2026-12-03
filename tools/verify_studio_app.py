@@ -62,7 +62,10 @@ gradle = read(GRADLE)
 js_obj = re.findall(r"\.?AndroidStudio\.(\w+)\s*\(", html)
 js_iface = re.findall(r'typeof\s+window\.AndroidStudio\s*&&\s*typeof\s+window\.AndroidStudio\.(\w+)', html)
 kt_iface = re.findall(r'addJavascriptInterface\([^,]+,\s*"(\w+)"\)', act)
-kt_methods = re.findall(r"fun\s+(\w+)\s*\(\s*name\s*:\s*String\?", act)
+# 只认 @JavascriptInterface 标注的方法 —— 它们才是网页能调到的边界。
+# 不用 "fun xxx(name: String?)" 这种按参数匹配：无参方法（loadCurrent）会漏，
+# 而漏掉的表现是"网页调了、原生没有"，正是这条检查要拦的东西。
+kt_methods = re.findall(r'@JavascriptInterface\s*\n\s*fun\s+(\w+)\s*\(', act)
 
 if not kt_iface:
     bad("StudioActivity 里没有 addJavascriptInterface —— 网页拿不到原生桥，点保存没反应")
@@ -72,9 +75,9 @@ else:
     ok('JS 接口名一致：AndroidStudio')
 
 if not kt_methods:
-    bad("Bridge 里找不到 saveText(name, body) —— 网页会调到一个不存在的方法")
+    bad("Bridge 里找不到 @JavascriptInterface 方法 —— 网页会调到一个不存在的方法")
 else:
-    ok("原生方法：saveText")
+    ok("原生方法：%s" % "、".join(kt_methods))
 
 for m in set(js_obj) | set(js_iface):
     if m not in kt_methods:
@@ -128,7 +131,31 @@ for name, hint in [
     else:
         ok("已实现 %s" % name)
 
-# ---- 6. 注册与入口 ----------------------------------------------------------
+# ---- 6. 预填只看「工坊里有没有内容」，键名必须两边一致 ----------------------
+# StudioActivity 里硬编码了网页的 STORE_KEY，用来判断要不要拿当前人设预填。
+# 网页改了键名而 Kotlin 没跟上 → 永远判成"没有内容" → **每次打开都覆盖**
+# 用户改到一半的草稿；反过来则是永远不预填。两种都不报错。
+js_key = re.findall(r'STORE_KEY\s*=\s*"([^"]+)"', html)
+kt_key = re.findall(r'getItem\(\\"(\w+)\\"\)', act)
+if not js_key:
+    bad("网页里找不到 STORE_KEY —— 预填的判据会失效")
+elif not kt_key:
+    bad("StudioActivity 没有读 localStorage 判断有没有草稿 —— 会每次覆盖用户改到一半的内容")
+elif kt_key[0] != js_key[0]:
+    bad("STORE_KEY 不一致：网页是「%s」，StudioActivity 里是「%s」→ 预填会覆盖或永不触发"
+        % (js_key[0], kt_key[0]))
+else:
+    ok("预填判据的 STORE_KEY 一致：%s" % js_key[0])
+
+# 预填只在没有草稿时发生，但用户点「载入当前人设」要能强制覆盖
+if "if(had)return" not in act:
+    bad("预填没有「已有草稿就跳过」的分支 —— 每次打开工坊都会覆盖未保存的编辑")
+elif 'val skip = if (force) ""' not in act:
+    bad("「载入 App 里正在用的那份」没有强制覆盖分支 —— 用户点了也换不掉旧内容")
+else:
+    ok("已有草稿时不预填；用户主动点载入时强制覆盖")
+
+# ---- 7. 注册与入口 ----------------------------------------------------------
 if "StudioActivity" not in manifest:
     bad("AndroidManifest 没注册 .ui.StudioActivity —— startActivity 直接抛异常")
 else:

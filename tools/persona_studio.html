@@ -130,8 +130,7 @@
     <button id="btn_clear">清空重来</button>
     <button class="primary" id="btn_top_dl">下载 persona.json</button>
     <input type="file" id="file" accept=".json,application/json" hidden>
-  </div>
-</header>
+  </div></header>
 
 <div class="wrap">
 <main>
@@ -1112,6 +1111,25 @@ $("file").addEventListener("change", e=>{
   if(!restored){
     loadDemo();
     $("banner").style.display="flex";
+  }
+
+  // 在 App 里（Android WebView）多一个按钮：「载入 App 里正在用的那份」。
+  //
+  // 为什么需要它：工坊打开时只在**本地还没有内容**的情况下才用当前人设预填
+  // （否则每次进来都会盖掉改到一半的草稿）。可一旦这里存了东西，用户后来在
+  // App 里切了预设，再进来看到的还是上一份 —— 而且没有任何提示。
+  // 与其去猜什么时候该覆盖，不如给一个明确的按钮，让用户自己决定。
+  if(window.AndroidStudio && typeof window.AndroidStudio.loadCurrent === "function"){
+    const b=document.createElement("button");
+    b.id="btn_current";
+    b.textContent="载入 App 里正在用的那份";
+    b.addEventListener("click", ()=>{
+      if(confirm("会用 App 里现在生效的那份覆盖这里的全部内容，继续？")){
+        window.AndroidStudio.loadCurrent();
+      }
+    });
+    const bar=document.querySelector(".toolbar");
+    if(bar) bar.insertBefore(b, $("btn_top_dl"));
   }
 })();
 </script>
