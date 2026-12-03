@@ -346,9 +346,18 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 29. 素材→人设 的分类落位 =="
+# persona_forge 的核心是「哪句话该进哪个字段」。判错了不报错，
+# 只是生成一份看着完整、实际把禁令写进好恶、把形容词写进身份的人设。
+if command -v python >/dev/null 2>&1; then
+    python tools/persona_forge.py --selfcheck || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」「开场白续发」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」「开场白续发」「素材落位」，其余类型错误仍只能靠 CI。"
