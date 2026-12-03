@@ -67,6 +67,11 @@ RE_Q_STRONG = re.compile(r"(吗|嘛|么|啥|咋|怎么|怎么样|什么|哪[里�
 RE_Q_END = re.compile(r"[?？]\s*$")
 RE_Q_WEAK = re.compile(r"(呢|吧)\s*[?？]?\s*$")
 
+# App 导出的聊天记录行：`[11:02] 小王 我：你好呀`（格式见 core/log/ChatLogStore.kt）。
+# 与 tools/persona_ratchet.py 用的是同一条正则 —— 改一处要改两处，
+# 因为两边吃的是**同一个文件**：一次导出，质量（棘轮）和声音（这里）都能量。
+RE_LOG_LINE = re.compile(r"^\[\d{1,2}:\d{2}\]\s*(.*?)\s*(对方|我)[：:]\s*(.*)$")
+
 
 def read(path):
     with io.open(path, "r", encoding="utf-8", errors="replace") as f:
@@ -477,8 +482,14 @@ def main(argv):
                 s = s[1:].strip()
                 if s and not s.startswith("我回"):
                     lines.append(RE_INVISIBLE.sub("", s))
+                continue
+            # 也直接吃 App 导出的聊天记录（`[11:02] 小王 我：你好呀`）。
+            # 和 persona_ratchet 同一份文件、同一套口径 —— 导出一次，两个工具都能量。
+            m = RE_LOG_LINE.match(s)
+            if m and m.group(2) == "我" and m.group(3).strip():
+                lines.append(RE_INVISIBLE.sub("", m.group(3).strip()))
         if not lines:
-            raise SystemExit("%s 里没有「< 」开头的我方消息" % path)
+            raise SystemExit("%s 里没有我方消息（< 开头，或 App 导出的「我：」行）" % path)
         d = six_dims(lines)
         print("== %s（真实发出的 %d 条）==" % (os.path.basename(path), d["n"]))
         print("  句长      均 %.1f / 中位 %d / p90 %d"

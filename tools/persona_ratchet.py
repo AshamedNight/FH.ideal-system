@@ -30,7 +30,10 @@
         --active app/src/main/assets/personas/小陈大夫.json \\
         --candidate /tmp/小陈大夫-v2.json --apply
 
-    # ② 没 key：把自己看到的回复粘进来打分（> 对方说的 / < 我回的）
+    # ② 没 key：量「真的发出去的话」
+    #    直接吃 App 导出的聊天记录（设置页 → 导出聊天记录），不用手工排版：
+    python tools/persona_ratchet.py score --text chatlog-2026-12-03.txt
+    #    也接受手写 / 从聊天窗口复制的（> 对方说的 / < 我回的）：
     python tools/persona_ratchet.py score --text chat.txt
 
     # ③ 两批结果对比（比如改之前存一批、改之后存一批）
@@ -355,10 +358,18 @@ def score_rows(rows, cases=None):
 # ---------------------------------------------------------------------------
 
 
+RE_LOG_LINE = re.compile(r"^\[\d{1,2}:\d{2}\]\s*(.*?)\s*(对方|我)[：:]\s*(.*)$")
+RE_LOG_DRAFT = re.compile(r"^\[\d{1,2}:\d{2}\]\s*(.*?)\s*草稿（")
+
+
 def parse_pairs(text):
     """> 对方说的 / < 我回的。从聊天窗口复制出来就能用，不用整理成 JSON。
 
     也接受直接粘贴的 jsonl（每行 {"peer":..,"reply":..}），省得两套格式。
+
+    **也直接吃 App 导出的聊天记录**（设置页「导出聊天记录」→ `[11:02] 小王 对方：你好`）。
+    这一条是为了把「真实测试」的摩擦降到最低：导出、拖进来、一条命令，
+    中间不需要人手工排版 —— 要人手工整理的东西，最后都会没人用。
     """
     stripped = text.strip()
     if stripped.startswith("{"):
@@ -373,15 +384,33 @@ def parse_pairs(text):
 
     cases = []
     peer = None
+    drafts = 0
     for line in text.splitlines():
         s = line.strip()
         if not s or s.startswith("#"):
             continue
-        if s[0] in ">＞" and s[1:].strip():
+        if s[0] in ">＞" and len(s) > 1:
             peer = s[1:].strip()
-        elif s[0] in "<＜":
+            continue
+        if s[0] in "<＜":
             cases.append(({"peer": peer or "", "mood": "", "ask": 0}, s[1:].strip()))
             peer = None
+            continue
+        m = RE_LOG_LINE.match(s)
+        if m:
+            who, body = m.group(2), m.group(3).strip()
+            if who == "我":
+                # 只量**真的发出去**的那句。草稿不算 —— 草稿是模型写的，
+                # 混进来就变成"模型给自己打分"，而且看不出有没有真发出去。
+                if body:
+                    cases.append(({"peer": m.group(1), "mood": "", "ask": 0}, body))
+            else:
+                peer = m.group(1)
+            continue
+        if RE_LOG_DRAFT.match(s):
+            drafts += 1
+    if drafts:
+        print(f"  （日志里有 {drafts} 条「草稿」行，未计入 —— 只量真的发出去的话）")
     return cases
 
 
