@@ -78,3 +78,42 @@
 - 一次开关要能对上"它管哪一半"：`REENGAGE` 只有面板按钮（不是自动回访），
   `DRILL` 只藏面板 chip 不改 drillMode —— 文案承诺自动 = 用户以为关了其实还在跑。
 
+## 多发开场白的状态机（core/guard/GreetingProgress.kt）
+
+- DraftQueue 是**内存态**，跨重启就没了；而重进会话时 `iSaidAlready` 为 true，
+  开场白分支根本不会进。所以"发到第几条"必须单独落盘。
+- 续发判据三条，缺一条就是连发：**上次那条确认发出**（填入原文 vs 最后一条我方消息，
+  字符多重集 Dice ≥0.55）+ **对方没回** + **≥8 分钟且同一天**。
+- **填入即推进**，不等"确认发出"：等确认的话，读屏读不到时同一条会被反复填。
+  推进了但其实没发也不会重发（pending 和 lastSelf 对不上 → 按没发处理）。
+- 刚填不久（<8min）**一律不动**。否则"填完还没点发送"的那次界面变化会让
+  `lastSelf` 还是上一条 → 判"不像" → 游标被自己的填入动作清掉。
+- 只跟**一个**会话（后填的覆盖前一个）。多槽要过期清理，漏清的后果是
+  "回到旧会话它自己补一句"，比少发一条难受。宁可少发。
+- `tools/verify_greeting_resume.py`（precheck 28）：8 处接缝。最容易错的是
+  续发分支被写进 `!iSaidAlready` 门**里面**（等于没做）。
+
+## 人设工具链（构建期，APK 零依赖）
+
+- `tools/persona_forge.py`：素材 → persona.json。**只搬运不改写**，空字段留空（不编），
+  口头禅只报频次不写入（声明了没示范的口癖，模型会去追它）。
+  判据 import `lint_persona_increment` —— 只有一份。
+  **好恶必须先于守则判**：「受不了 X」会被 classify 判成守则（「不」是守则标记），
+  但它既不是命令也不是说话方式，所以有 `opinions` 这个字段。
+- 棘轮考题分 **dev / holdout**（`--split`，默认 dev）。8 条留出集的考点不与 dev 重叠。
+  规矩：**为让 holdout 变好去改它的 forbid，它就不再是 holdout**。
+  技术拦不住，只能写进报告。
+- `tools/verify_refs.py`（precheck 30）：precheck→脚本、Kotlin→assets、HERE 路径、
+  脚本间 import。这类错没有任何症状（脚本改名后那一步静默跳过）。
+
+## verify 脚本的两个通病（都踩过两次以上）
+
+- **读到了注释/文档字符串**：`verify_studio_sync` 读到注释里的常量、
+  `verify_refs` 把文档里的示例 `HERE / "xxx"` 当真引用。
+  → 字符串里的东西是给人看的；要判代码，先剥注释或走 AST。
+- **只查名字存在，不查是不是真的在传值**：`verify_greeting_resume` 第一版查
+  `"greetingPart >= 0"` 字符串，注释里也有，删掉整个分支照样绿。
+  → 查**完整条件**和**赋值链**（`greetingIndex = draftRes.greetingIndex`）。
+  每个新 verify 写完必须做反向验证（至少三向），不做就等于没写。
+
+
