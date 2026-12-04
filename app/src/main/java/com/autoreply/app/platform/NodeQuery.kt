@@ -532,7 +532,55 @@ object NodeQuery {
             // 否则会退回去把「昵称」当成对方说的话。
             return stripQuoteWrapper(childTexts[quoteIdx])
         }
-        return childTexts.first()
+        if (childTexts.size == 1) return childTexts[0]
+        // ---- 多段、但**没有** `[引用…]` 占位符（2026-12-04 第二轮）----
+        //
+        // 引用的是**图片/表情**时，爱聊的引用框里只有昵称（`你`）和一张缩略图，
+        // 没有任何文字占位符 → 上面那条 QUOTE_MARKER 分支根本命中不了，
+        // 于是落到这里；而正文排在引用框**之后**。
+        //
+        // 老写法 `childTexts.first()` 于是拿到「你」两个字：它不是空串、也能过
+        // isRealMessage，就这么成了一条"对方最新一句"。下游要么拿它去生成
+        // （答非所问），要么方向判成我方 → 走到「对方还没回（最后一句是你发的）」
+        // → 真机现象就是**一出现引用框就生成不出回复**。
+        //
+        // 改成从后往前挑，跳过气泡里的装饰（见 isBubbleDecoration）：
+        //   - 时间戳 / 已读未读 / 积分角标 / 小助手来源，这些和正文挤在同一容器；
+        //   - 引用框顶上那行昵称（`你` `对方`）。
+        // 再把"我方回声"排到后面：引用框里装的往往**就是我方刚说过的那句**，
+        // EchoGuard 认得出来。引用的是对方自己的原话时认不出，就退回最后一段 ——
+        // 拿错一段正文也比拿昵称强。
+        val candidates = ArrayList<String>(childTexts.size)
+        for (i in childTexts.indices.reversed()) {
+            if (isBubbleDecoration(childTexts[i])) continue
+            candidates.add(childTexts[i])
+        }
+        if (candidates.isEmpty()) return childTexts.last()
+        return candidates.firstOrNull { !com.autoreply.app.core.guard.EchoGuard.isEcho(it) }
+            ?: candidates.first()
+    }
+
+    /**
+     * 引用框顶上那行"谁说的"：`你` / `我` / `TA` / `对方`，可能带冒号。
+     *
+     * 只认这种**指代**，不按长度一刀切 —— 正文本来就可能是「嗯」「哈哈」
+     * 这种两个字的话，用长度当判据会把正文一起跳掉。
+     */
+    private val QUOTE_NICK = Regex("^(你|我|TA|ta|他|她|对方)\\s*[:：]?$")
+
+    /**
+     * 气泡内部的装饰文字：时间戳、已读未读、积分/金币角标、小助手来源、引用框昵称。
+     * 取"第几段才是正文"时必须先挑掉它们，否则会拿到「已读」或「你」。
+     */
+    private fun isBubbleDecoration(text: String): Boolean {
+        val t = normalizeMessageText(text)
+        if (t.isEmpty()) return true
+        if (TIME_ONLY.matches(t) || DATE_ONLY.matches(t)) return true
+        if (PLUS_POINTS.containsMatchIn(t) || BARE_REWARD.matches(t)) return true
+        if (t == "已读" || t == "未读" || t == "送达" || t == "已送达") return true
+        if (isAssistantAttributionTag(t)) return true
+        if (QUOTE_NICK.matches(t)) return true
+        return false
     }
 
     /**
@@ -1189,6 +1237,56 @@ object NodeQuery {
             (if (id.isEmpty()) "(无 id)" else "#$id") + "「$t」"
         }
         return lines.take(limit).joinToString("\n  ")
+    }
+
+    /**
+     * 把最后几条消息气泡的子树摊平打出来（层级 / id / class / 文本）。
+     *
+     * 用途单一：引用气泡读错时，症状永远是「这条消息不存在」或「对方还没回」——
+     * 光看结论猜不出树长什么样，只能靠人肉截图瞎猜。结构打出来后，
+     * 一眼就能看出引用框、正文、已读标记各在哪一层、挂在哪个 id 上。
+     *
+     * 只在排查路径上调用（试填的 Silent 分支 / 自动回复的 Silent 日志），
+     * 不进正常链路 —— 每层都要打 id 和 class，比读一条消息慢得多。
+     */
+    fun lastBubblesDump(root: AccessibilityNodeInfo, profile: PlatformProfile, limit: Int = 2): String {
+        if (profile.message.isEmpty()) return ""
+        val scope = messageScope(root, profile)
+        var nodes: List<AccessibilityNodeInfo> = emptyList()
+        for (sel in profile.message) {
+            nodes = collect(scope) { sel.matches(it) }
+            if (nodes.isNotEmpty()) break
+        }
+        if (nodes.isEmpty()) return "（一个消息节点都没命中）"
+        val sb = StringBuilder()
+        var first = true
+        for (i in maxOf(0, nodes.size - limit) until nodes.size) {
+            if (!first) sb.append('\n')
+            first = false
+            appendNodeDump(nodes[i], 0, sb)
+        }
+        return sb.toString()
+    }
+
+    /** [lastBubblesDump] 的递归体：每层一行，文本截到 20 字，总长封顶。 */
+    private fun appendNodeDump(
+        node: AccessibilityNodeInfo,
+        depth: Int,
+        sb: StringBuilder,
+        maxDepth: Int = 3,
+    ) {
+        if (sb.length > 900) return
+        val id = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
+        val cls = node.className?.toString()?.substringAfterLast('.').orEmpty()
+        val txt = node.text?.toString()?.trim()?.replace("\n", "⏎")?.take(20).orEmpty()
+        if (depth > 0) sb.append('\n').append("  ".repeat(depth)).append("└ ")
+        sb.append(if (id.isEmpty()) "-" else id).append('/').append(if (cls.isEmpty()) "?" else cls)
+        if (txt.isNotEmpty()) sb.append(" \"").append(txt).append('"')
+        if (depth >= maxDepth) return
+        for (i in 0 until node.childCount) {
+            val c = node.getChild(i) ?: continue
+            appendNodeDump(c, depth + 1, sb, maxDepth)
+        }
     }
 
     /**

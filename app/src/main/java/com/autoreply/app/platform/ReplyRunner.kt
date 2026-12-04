@@ -821,6 +821,14 @@ class ReplyRunner(
                     if (un.isNotEmpty()) {
                         service.logAuto("疑似漏读 · 没被选中的文字：" + un.replace("\n", " / "))
                     }
+                    // 上一条只能看出"有文字没被选中"；引用气泡更常见的是**正文被选中了、
+                    // 但选中的是引用框里那一段**（老写法取第一个子节点），于是消息变成
+                    // 「你」或者我方原话，看起来像"对方没回"。把最后两条的结构摊平，
+                    // 才看得出正文到底在哪一层。
+                    val dump = if (r == null) "" else NodeQuery.lastBubblesDump(r, profile)
+                    if (dump.isNotEmpty()) {
+                        service.logAuto("最后两条消息的结构 · " + dump.replace("\n", " ⏎ "))
+                    }
                 }
                 finish(trace, "", tag + "这条不参与：${outcome.reason}", false, false, onDone)
             }

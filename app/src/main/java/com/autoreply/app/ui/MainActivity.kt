@@ -703,6 +703,16 @@ class MainActivity : Activity() {
                         output.text = buildString {
                             append(head)
                             append("\n这条不参与：").append(outcome.reason)
+                            // 引用气泡读错时，唯一的症状就是这句「对方还没回」——
+                            // 分不清是"真的没回"还是"读错了块"。这里把最后两条消息的
+                            // 子树摊平，引用框/正文/已读各在哪一层一眼可见。
+                            if (outcome.reason.contains("对方还没回")) {
+                                val r = service.targetRoot()
+                                val dump = if (r == null) "" else NodeQuery.lastBubblesDump(r, profile)
+                                if (dump.isNotEmpty()) {
+                                    append("\n\n最后两条消息的结构：\n").append(dump)
+                                }
+                            }
                         }
                     }
 
