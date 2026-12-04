@@ -221,7 +221,9 @@ object NodeQuery {
         for (sel in profile.message) {
             val nodes = collect(scope) { sel.matches(it) }
             for (n in nodes) {
-                val t = normalizeMessageText(textOf(n))
+                val t = stripQuoteWrapper(normalizeMessageText(textOf(n)))
+                // 只有引用壳、对方没写正文 → 这条不是一条可回的消息，丢掉
+                if (t.isEmpty()) continue
                 if (!isRealMessage(t)) continue
                 // 平台的安全提示混在同一个列表里，不排除会被当成"对方说的话"
                 if (profile.exclude.any { t.contains(it) }) continue
@@ -508,12 +510,60 @@ object NodeQuery {
         val own = node.text?.toString()?.trim().orEmpty()
         if (own.isNotEmpty()) return own
         if (depth >= 4) return ""
+        // 引用消息（爱聊 2026-12-04）：容器里**第一个**子节点通常是引用块
+        // （被引用者昵称 + `[引用内容不存在]`），真正的正文排在它后面。
+        // 原来只取第一个非空子树 → 读到的是引用壳，正文被丢掉；
+        // 更糟的是引用壳可能被当成"对方最新一句"，于是看上去「这条消息检测不到」。
+        // 这里先把子文本收齐：只要有 `[引用…]` 标记，就取标记**之后**那段当正文。
+        val childTexts = ArrayList<String>(node.childCount)
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             val t = textOf(child, depth + 1)
-            if (t.isNotEmpty()) return t
+            if (t.isNotEmpty()) childTexts.add(t)
         }
-        return ""
+        if (childTexts.isEmpty()) return ""
+        val quoteIdx = childTexts.indexOfFirst { QUOTE_MARKER.containsMatchIn(it) }
+        if (quoteIdx >= 0) {
+            val body = childTexts.subList(quoteIdx + 1, childTexts.size)
+                .joinToString("\n").trim()
+            if (body.isNotEmpty()) return body
+            // 正文和引用块挤在同一个子节点里（`昵称\n[引用…]\n正文`）→ 就地剥。
+            // 剥完是空串 = 只有引用、对方没打字，返回空让调用方丢掉这条，
+            // 否则会退回去把「昵称」当成对方说的话。
+            return stripQuoteWrapper(childTexts[quoteIdx])
+        }
+        return childTexts.first()
+    }
+
+    /**
+     * 引用消息的标记：`[引用内容不存在]`、`[引用]`、`[引用消息]` 这类方括号短语。
+     *
+     * 只认方括号里的「引用」二字，不认单独的"引用" —— 正文里说"引用一下你的话"
+     * 不该被剥掉半句。
+     */
+    private val QUOTE_MARKER = Regex("""\[引用[^\]]*\]""")
+
+    /**
+     * 剥掉引用外壳，只留真正的回复正文。
+     *
+     * 引用消息在无障碍树里可能被读成一整段多行文本：
+     *
+     *   会飞的咸鱼干
+     *   [引用内容不存在]
+     *   反正他都想要，面子里子
+     *
+     * 如果原样送去生成，模型会去接"引用内容不存在"；而如果这段被当成一条独立消息，
+     * 真正的正文（最后一行）反而被顶掉。所以这里只保留标记之后的内容。
+     *
+     * 标记之后为空 → 这条只有引用、对方没写正文，返回空串让调用方丢弃它。
+     * 没有标记 → 原样返回（普通消息不受影响）。
+     */
+    private fun stripQuoteWrapper(text: String): String {
+        val m = QUOTE_MARKER.find(text) ?: return text
+        val after = text.substring(m.range.last + 1).trim()
+        if (after.isEmpty()) return ""
+        // 标记和正文在同一行（`[引用] 正文`）→ 整段就是正文
+        return after
     }
 
     private val TIME_ONLY =
@@ -1094,6 +1144,52 @@ object NodeQuery {
     /** 回读输入框当前内容，用于填完之后校验。 */
     fun inputText(root: AccessibilityNodeInfo, profile: PlatformProfile): String? =
         firstEditable(root, profile.input)?.text?.toString()
+
+    /**
+     * 消息区里**没被任何消息选择器命中**的文字节点。
+     *
+     * 用途单一：屏幕上明明有一条消息、程序说没读到，就把这里打出来。
+     * 典型场景是"新气泡形态"——爱聊的引用回复，正文可能挂在另一套 id 上
+     * （`xxx_quote` / `xxx_reply` 之类），选择器只认 `left_iv_text`，
+     * 于是这条消息整条消失，看上去就是「检测不到」。
+     *
+     * 判据是**位置**而不是节点身份：只要某个文字节点的中心落在任一命中节点的
+     * 矩形之外，就算"没被覆盖"。用位置是因为 `AccessibilityNodeInfo` 每次遍历
+     * 都是新对象，靠 equals/hashCode 去集合里去重不稳。
+     *
+     * 返回空串 = 消息区里所有文字都被选择器覆盖了（那问题不在选择器上）。
+     */
+    fun unmatchedMessageTexts(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        limit: Int = 8,
+    ): String {
+        if (profile.message.isEmpty()) return ""
+        val scope = messageScope(root, profile)
+        val hit = ArrayList<Rect>()
+        for (sel in profile.message) {
+            for (n in collect(scope) { sel.matches(it) }) {
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0) hit.add(r)
+            }
+        }
+        val lines = collect(scope) { n ->
+            val own = n.text?.toString()?.trim().orEmpty()
+            if (own.isEmpty()) return@collect false
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (r.width() <= 0 || r.height() <= 0) return@collect false
+            val cx = r.centerX()
+            val cy = r.centerY()
+            hit.none { it.contains(cx, cy) }
+        }.map { n ->
+            val id = n.viewIdResourceName?.substringAfterLast('/').orEmpty()
+            val t = n.text?.toString()?.trim()?.replace("\n", " ")?.take(16).orEmpty()
+            (if (id.isEmpty()) "(无 id)" else "#$id") + "「$t」"
+        }
+        return lines.take(limit).joinToString("\n  ")
+    }
 
     /**
      * 当前会话的对方昵称。

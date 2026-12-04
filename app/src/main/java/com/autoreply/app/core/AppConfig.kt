@@ -357,6 +357,24 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putInt(KEY_BURST_MAX, value.coerceIn(2, 3)).apply()
 
     /**
+     * 分条时，发出上一句之后**最快几秒**把下一句填进输入框。
+     *
+     * 为什么这个数要能被用户改：正常路径是「读屏检测到你发了 → 立刻填下一句」，
+     * 但检测会漏（列表刷新慢、切了一下应用、界面没变化就没有事件）。
+     * 漏了只能靠兜底，而兜底原来写死 12 秒、**且取不到界面就直接放弃不重试** ——
+     * 真机上表现为「第二句有时要等两分钟才出来」。
+     *
+     * 现在兜底改成「每 N 秒看一次输入框」：输入框空了（= 上一句发出去了）
+     * 就填下一句，还挂着就继续等。所以 N 设小也不会把还没发出的第一句覆盖掉，
+     * 可以放心调到 2~3 秒。
+     *
+     * 默认 8 秒（比原来的 12 秒快，但还留出了手滑点错、想改字的余地）。范围 2~120。
+     */
+    var burstGapSeconds: Int
+        get() = sp.getInt(KEY_BURST_GAP, 8).coerceIn(2, 120)
+        set(value) = sp.edit().putInt(KEY_BURST_GAP, value.coerceIn(2, 120)).apply()
+
+    /**
      * 回完主动提一个问题。
      *
      * 为什么需要：模型只会接话，不会往下推 —— 对方说「在家待着」，
@@ -663,6 +681,7 @@ class AppConfig(context: Context) {
         private const val KEY_REJOIN_GREETING_CURSOR = "rejoin_greeting_cursor"
         private const val KEY_BURST_CHANCE = "burst_chance"
         private const val KEY_BURST_MAX = "burst_max"
+        private const val KEY_BURST_GAP = "burst_gap_seconds"
 
         // 回完主动提问
         private const val KEY_ASK = "ask_after_reply"

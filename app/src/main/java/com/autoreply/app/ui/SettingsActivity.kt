@@ -603,7 +603,7 @@ class SettingsActivity : Activity() {
                     !config.feature(Feature.BURST) ->
                         "不分条：插件里「分段连发」关着，概率填什么都不生效。" to true
                     config.burstChance <= 0 -> "不分条：概率是 0。" to true
-                    else -> "按概率分条：${config.burstChance}%，最多 ${config.burstMax} 条，一条一条填。" to false
+                    else -> "按概率分条：${config.burstChance}%，最多 ${config.burstMax} 条，每 ${config.burstGapSeconds} 秒查一次是否该填下一句。" to false
                 }
             }
         )
@@ -611,12 +611,17 @@ class SettingsActivity : Activity() {
         val burstBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         burstBox.addView(field("burstChance", "偶尔分条：概率 %（0 = 关闭）", config.burstChance.toString(), InputType.TYPE_CLASS_NUMBER))
         burstBox.addView(field("burstMax", "最多分几条（2~3）", config.burstMax.toString(), InputType.TYPE_CLASS_NUMBER))
+        burstBox.addView(field("burstGap", "发出上一句后，最快几秒填下一句（2~120）", config.burstGapSeconds.toString(), InputType.TYPE_CLASS_NUMBER))
         burstBox.addView(note(
             "真人不是每句一回合 —— 想到一句发一句、再补一句解释都很常见。" +
                 "这里的概率决定「这次生成要不要拆成 2~3 条短消息」，默认 30%。\n" +
-                "拆出来的仍然**一条一条填**：第一条进输入框，你发出去了才填下一条。" +
-                "模型也会判断：一句话能说完就只回一条，不为了凑条数硬拆。" +
-                "设成 0 关掉。"
+                "拆出来的仍然**一条一条填**：第一条进输入框，你发出去了才填下一条。\n\n" +
+                "「最快几秒」管的是**下一句多久出现**：程序每这么多秒看一眼输入框 ——\n" +
+                "　· 输入框还有字 → 你还没发，继续等（不会把没发出的第一句覆盖掉）\n" +
+                "　· 输入框空了 → 上一句已经发出，立刻填下一句\n" +
+                "所以这个数可以调小（比如 3 秒），只影响「多久发现你已发出」，\n" +
+                "不会变成连发。默认 8 秒。\n" +
+                "设成 0 关掉分条。"
         ))
         root.addView(burstBox)
         liveDim(burstBox, Feature.BURST)
@@ -876,6 +881,7 @@ class SettingsActivity : Activity() {
         config.maxReplyChars = intOf("maxReplyChars", config.maxReplyChars)
         config.burstChance = intOf("burstChance", config.burstChance)
         config.burstMax = intOf("burstMax", config.burstMax)
+        config.burstGapSeconds = intOf("burstGap", config.burstGapSeconds)
         // 回完主动提问
         config.askChance = intOf("askChance", config.askChance)
         config.askGapMinutes = intOf("askGapMinutes", config.askGapMinutes)

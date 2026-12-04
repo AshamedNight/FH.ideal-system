@@ -809,6 +809,19 @@ class ReplyRunner(
             }
 
             is ReplyFlow.Outcome.Silent -> {
+                // 「对方还没回」是整套判据里最容易误导人的一句：屏幕上明明多了一条气泡
+                // （最典型就是**引用回复** —— 正文挂在另一套 id 上），读屏没认出来，
+                // 于是程序说"最后一句是你发的"，用户看到的却是「检测不到对方的话」。
+                // 这里顺手把消息区里没被选择器命中的文字写进首页日志，
+                // 引用气泡的真实 id 会在里面露出来 —— 看一眼就能加进 profiles.json。
+                if (outcome.reason.contains("对方还没回")) {
+                    // 这里没有 root：deliver 只拿到 profile，重新取一次窗口就是了
+                    val r = service.targetRoot()
+                    val un = if (r == null) "" else NodeQuery.unmatchedMessageTexts(r, profile)
+                    if (un.isNotEmpty()) {
+                        service.logAuto("疑似漏读 · 没被选中的文字：" + un.replace("\n", " / "))
+                    }
+                }
                 finish(trace, "", tag + "这条不参与：${outcome.reason}", false, false, onDone)
             }
 

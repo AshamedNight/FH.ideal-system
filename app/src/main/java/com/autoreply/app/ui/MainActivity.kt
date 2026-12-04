@@ -949,6 +949,14 @@ class MainActivity : Activity() {
             sb.append('\n')
         }
 
+        // 引用回复这类"新气泡形态"最容易表现为「明明有消息、程序没读到」：
+        // 把消息区里没被选择器命中的文字一并打出来，能直接看出它用的是哪个 id。
+        val unmatched = NodeQuery.unmatchedMessageTexts(root, profile)
+        if (unmatched.isNotEmpty()) {
+            sb.append("\n消息区里没被选择器命中的文字（引用气泡在这里露出真实 id）：\n  ")
+            sb.append(unmatched).append('\n')
+        }
+
         val lastOther = messages.lastOrNull { it.fromOther }
         if (lastOther == null) {
             sb.append("\n最后几条都不是对方发的，不生成草稿。")

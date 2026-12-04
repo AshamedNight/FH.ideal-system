@@ -72,6 +72,25 @@ class CaptureService : AccessibilityService() {
         private const val BATCH_SEND_TIMEOUT_MS = 20_000L
 
         /**
+         * 分条兜底最多盯多久。
+         *
+         * 兜底现在是「每 N 秒看一次输入框」（N = config.burstGapSeconds）。
+         * 一直盯着没有意义：超过这个时长还没等到你发上一段，说明这轮对话早就过去了，
+         * 再补第二段只会突兀 —— 那时该重新生成，而不是把旧队列里的话捡起来发。
+         * 队列本身不清，只是不再自动填。
+         */
+        private const val NEXT_SEGMENT_MAX_WAIT_MS = 5 * 60_000L
+
+        /**
+         * 输入框内容连续读不到多久之后，放弃"盯着输入框"，直接按时间填下一段。
+         *
+         * 留 12 秒 = 改动前那个写死的兜底时长。也就是说：**能读出输入框的平台上，
+         * 分段会明显变快（默认 8 秒，可调到 2~3 秒）；读不出来的平台上，
+         * 行为与改动前完全一致，不会更慢也不会永远卡在第二段。**
+         */
+        private const val BLIND_FILL_AFTER_MS = 12_000L
+
+        /**
          * 一次生成最多等多久。超了就强制复位、继续下一步。
          *
          * 20 秒而不是 40：模型卡住时（网络抖动、中转排队），
@@ -1030,23 +1049,82 @@ class CaptureService : AccessibilityService() {
     private var nextSegmentTask: Runnable? = null
 
     /**
-     * 手动模式下的兜底：填入后 N 秒如果还没检测到发送，也把下一段填上。
+     * 分条兜底：**盯着输入框**，空了就填下一段。
      *
-     * 连点模式有 [armBatchWatchdog] 兜底，但**手动点「生成并填入」时没有** ——
-     * 那时一旦漏检（比如列表刷新慢），第二段就永远不出现，用户只能自己再点一次。
-     * 这里给同样的兜底，只是时间更短（用户正盯着屏幕等）。
+     * 连点模式有 [armBatchWatchdog] 兜底，手动点「生成并填入」时没有 ——
+     * 那时一旦漏检（列表刷新慢、切了一下应用、界面没变化就没有事件），
+     * 第二段就永远不出现，用户只能自己再点一次。
+     *
+     * 早先这里是「12 秒后无条件填下一段」，两个毛病：
+     *   1. 漏检时只能等死 12 秒，用户体感就是「第二句要等很久，有时两分钟」（被别的界面事件叫醒的）；
+     *   2. 12 秒到了不管输入框里还有没有字，直接覆盖 —— 你正在改第一句，它给你换掉。
+     *
+     * 现在改成轮询：每 [AppConfig.burstGapSeconds] 秒看一眼输入框，
+     *   输入框有字 → 你还没发（或正在改），继续等，绝不覆盖；
+     *   输入框空了 → 上一句发出去了，立刻填下一段。
+     * 所以间隔调小也不会变成连发，只是「更快发现你已经发出」。
      */
     fun scheduleNextSegment() {
         if (com.autoreply.app.core.guard.DraftQueue.size() == 0) return
         if (batchActive) return // 连点有自己的看门狗，别重复
         nextSegmentTask?.let { mainHandler.removeCallbacks(it) }
-        val task = Runnable {
-            val root = targetRoot() ?: return@Runnable
-            val profile = Profiles.forPackage(root.packageName?.toString() ?: "") ?: return@Runnable
-            fillNextSegment(root, profile)
+        nextSegmentTask = null
+        // 间隔可调（设置页「发出上一句后，最快几秒填下一句」）。下限 2 秒防 0。
+        val gap = (config?.burstGapSeconds ?: 8).coerceAtLeast(2) * 1000L
+        val deadline = SystemClock.elapsedRealtime() + NEXT_SEGMENT_MAX_WAIT_MS
+        // 输入框连续读不到内容的第一刻（0 = 现在是读得到的）。
+        // 有些平台的编辑器不暴露 text：那种情况下"盯着输入框"这件事本身做不到，
+        // 只能退回老办法（等够时间直接填），否则分段会永远停在第二段。
+        var blindAt = 0L
+        val task = object : Runnable {
+            override fun run() {
+                // 队列被清空（对方插话 / 换会话 / 停止连点）→ 立刻收手。
+                if (com.autoreply.app.core.guard.DraftQueue.size() == 0) {
+                    nextSegmentTask = null
+                    return
+                }
+                val nowEl = SystemClock.elapsedRealtime()
+                if (nowEl > deadline) {
+                    nextSegmentTask = null
+                    logAuto("分条兜底超时，剩下的分段不再自动填（重新生成会更快）")
+                    return
+                }
+                val root = targetRoot()
+                val profile = root?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
+                if (root == null || profile == null) {
+                    // 切走了 / 锁屏 / 目标页还没回来：过一会儿再看，**不要直接放弃**。
+                    // 原来的写法在这里 return，于是"发完第一句顺手切了个应用"就再也等不到
+                    // 第二句 —— 真机上表现为"有时要等两分钟"，其实是被别的界面事件叫醒的。
+                    mainHandler.postDelayed(this, gap)
+                    return
+                }
+                val cur = NodeQuery.inputText(root, profile)
+                if (cur == null) {
+                    // 读不到输入框（编辑节点不在树里 / 页面还没渲染好）。
+                    // 短时间等一等，久了就说明这个平台根本读不出来 —— 见 blindAt。
+                    if (blindAt == 0L) blindAt = nowEl
+                    if (nowEl - blindAt >= BLIND_FILL_AFTER_MS) {
+                        logAuto("输入框内容读不到，按固定时长兜底填下一段")
+                        if (fillNextSegment(root, profile)) return
+                        nextSegmentTask = null
+                        return
+                    }
+                    mainHandler.postDelayed(this, gap)
+                    return
+                }
+                blindAt = 0L
+                // 输入框还有字 → 你还没发（或正在改字），继续等。这就是"绝不连发"的保证。
+                if (cur.isNotEmpty()) {
+                    mainHandler.postDelayed(this, gap)
+                    return
+                }
+                // 输入框空了 → 上一段发出去了（也可能是你删掉了，那种也算这轮结束）。
+                if (fillNextSegment(root, profile)) return
+                nextSegmentTask = null
+            }
         }
         nextSegmentTask = task
-        mainHandler.postDelayed(task, 12_000L)
+        mainHandler.postDelayed(task, gap)
     }
 
     /**
