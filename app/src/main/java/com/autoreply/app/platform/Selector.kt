@@ -108,6 +108,19 @@ data class PlatformProfile(
     val nextUnread: List<Selector> = emptyList(),
 
     /**
+     * 发送按钮。
+     *
+     * **只有演示模式会用它**，别的地方一律不点发送 —— 这是全项目唯一一处
+     * "有对外后果"的点击，所以它和 [nextUnread] 分开一个字段，配置里留空
+     * 就等于这个平台不能被演示模式自动发送（程序会停下来说清楚，而不是乱点）。
+     *
+     * 留空时还有一层语义兜底（见 `NodeQuery.findSendButton`）：按钮文案/描述
+     * 含「发送」或「Send」。纯图标按钮没有这层兜底，只能靠这里填 id ——
+     * 看不到 id 时程序会把输入框旁边所有可点的节点打出来，照抄即可。
+     */
+    val send: List<Selector> = emptyList(),
+
+    /**
      * 对方昵称（聊天页顶栏的标题）。
      *
      * **只用于区分会话，不用于内容判断。** 为什么必须有它：
@@ -209,6 +222,7 @@ object Profiles {
                     pageHint = o.selectors("pageHint"),
                     exclude = o.strings("exclude"),
                     nextUnread = o.selectors("nextUnread"),
+                    send = o.selectors("send"),
                     peerName = o.selectors("peerName"),
                     clipboardPreferred = o.optBoolean("clipboardPreferred", false),
                     readFallback = o.optBoolean("readFallback", false),

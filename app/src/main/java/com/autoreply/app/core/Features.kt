@@ -21,7 +21,10 @@ enum class FeatureGroup(val label: String, val note: String) {
  *    回复照旧生成。像「填进输入框」这种关掉就什么都不剩的，不在这里，它是核心。
  * 2. **用户能感知到差别**。这一项关掉后，首页或输入法面板上会少一个东西、或者
  *    语气会变。感知不到的开关只是给人添负担。
- * 3. **只影响自己**。它不改变"永不代发"这个前提，也不绕过节奏护栏。
+ * 3. **只影响自己**。它不改变"发送由你按"这个前提，也不绕过节奏护栏。
+ *    唯一的例外是 [Feature.DEMO]：它就是为了"替人按发送"而存在的，
+ *    所以它默认关、有独立确认、有写死的条数与时长上限。
+ *    「演示」之外任何一项都不许碰发送 —— 新增功能时先看这一条。
  *
  * [needs] 用来表达"关了 A，B 就无从谈起"。界面上会把 B 一起灰掉，
  * 而不是留一个开着却没反应的开关 —— 后者比没有开关更让人困惑。
@@ -130,6 +133,17 @@ enum class Feature(
         "一轮处理多个会话。每轮之间仍要你回来看一眼。",
         "首页不显示连点按钮。",
     ),
+    DEMO(
+        "demo", FeatureGroup.DEBUG,
+        "全自动演示",
+        "首页多一个「演示」按钮：连着跑多个会话，替你点发送，" +
+            "这个平台没有未读了就自动切到下一个平台。只在演示、录像时开。",
+        "按钮消失，行为回到连点：只写草稿，发送仍然由你按。",
+        // **必须显式写 false。** [onByDefault] 的默认值是 true，
+        // 漏掉这一行等于"装完就是开着的" —— 一个会替你发消息的开关，
+        // 出厂默认开，这比没有这个功能糟糕得多。
+        onByDefault = false,
+    ),
     DUMP(
         "dump", FeatureGroup.DEBUG,
         "抓取调试",
@@ -225,13 +239,16 @@ object Features {
     enum class Preset(val label: String, val note: String) {
         MINIMAL("基础", "只留三样：开场白、主动提问、语音转文字。够回话，不打扰。"),
         DAILY("日常", "默认那一套。工具和调试收起来，回复相关的都开着。"),
-        ALL("全开", "一个不关。调参、试新功能时用。"),
+        ALL("全开", "调参、试新功能时用。**「全自动演示」不会被一起打开** —— 它替你发消息，只能单独开。"),
     }
 
     fun presetOn(p: Preset, f: Feature): Boolean = when (p) {
         Preset.MINIMAL -> f == Feature.GREETING || f == Feature.ASK || f == Feature.VOICE_TEXT
         Preset.DAILY -> f.group != FeatureGroup.DEBUG
-        Preset.ALL -> true
+        // 「全部开启」是"我要把所有能力打开"，不是"我同意让这个 App 替我说话"。
+        // 把它一起开掉，用户点一次预设就多了一个会自己发消息的开关 ——
+        // 这种"顺手打开的危险项"是所有事故里最常见的一种。
+        Preset.ALL -> f != Feature.DEMO
     }
 
     fun applyPreset(ctx: Context, p: Preset) {

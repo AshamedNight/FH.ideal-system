@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""全自动演示：把「替你点发送」这条闭环钉住。
+
+## 这个功能为什么需要单独的校验
+
+它是全项目**唯一会点「发送」**的地方。别的地方错了，最坏是没生成、没填进去；
+这里错了，是**一条不该发的话真的发给了对方**，撤回不了。所以三件事必须有据可查：
+
+  1. 发送按钮找得准 —— 文案判据不能把气泡里的「你发送一下试试」当成按钮；
+  2. 点之前必须确认输入框里有字 —— 空框点发送，有的平台真会发一个空气泡；
+  3. 闭环必须能被收住 —— 条数、时长、失败即停，任何一个失效，
+     它就会在没人看的时候一直说下去。
+
+## 为什么用 Python 而不是 Kotlin 单测
+
+本机没有 JDK（见项目约定），JUnit 跑不了。判据本身是字符串比较，
+可以一比一复刻；并且规则**从 .kt 源码里读**，不手抄 ——
+Kotlin 改了、这里没跟上，会当场报错，而不是两边一起悄悄错。
+
+**边界要说清**：语义用例只覆盖「规则集」（长度、排除词、白名单），
+复刻的是 Python 里的控制流。如果 Kotlin 那边改的是控制流本身
+（比如把"以发送开头"改回"包含发送"），复刻不会跟着变 ——
+所以第 8 节另有两条文本级接缝专门盯控制流。这两层缺一不可。
+
+## 判定
+
+- 语义用例全过 + 接缝齐全 → 0
+- 任何一条不符 → 1
+"""
+
+import io
+import json
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+JAVA = os.path.join(ROOT, "app", "src", "main", "java", "com", "autoreply")
+FEATURES = os.path.join(JAVA, "app", "core", "Features.kt")
+APPCONFIG = os.path.join(JAVA, "app", "core", "AppConfig.kt")
+SELECTOR = os.path.join(JAVA, "app", "platform", "Selector.kt")
+NODE_QUERY = os.path.join(JAVA, "app", "platform", "NodeQuery.kt")
+CAPTURE = os.path.join(JAVA, "app", "capture", "CaptureService.kt")
+MAIN = os.path.join(JAVA, "app", "ui", "MainActivity.kt")
+SETTINGS = os.path.join(JAVA, "app", "ui", "SettingsActivity.kt")
+LAYOUT = os.path.join(ROOT, "app", "src", "main", "res", "layout", "activity_main.xml")
+STRINGS = os.path.join(ROOT, "app", "src", "main", "res", "values", "strings.xml")
+PROFILES = os.path.join(ROOT, "app", "src", "main", "assets", "profiles.json")
+
+
+def read(path):
+    with io.open(path, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def strip_comments(src):
+    """去掉 // 与 /* */（字符串里的不动）。
+
+    这一步不是洁癖：这个仓库里已经两次因为"判据读到了注释里的示例"而假绿 ——
+    注释里写着 `childTexts.first()` 说明"这是老写法"，校验就以为代码还在用它。
+    """
+    out = []
+    i, n = 0, len(src)
+    in_str = False
+    while i < n:
+        c = src[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(src[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        if src[i:i + 2] == "//":
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if src[i:i + 2] == "/*":
+            j = src.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def between(src, start, end, what):
+    """取 start 到 end 之间那段。找不到就抛 —— 函数改名比静悄悄通过好。"""
+    a = src.find(start)
+    if a < 0:
+        raise AssertionError("找不到「%s」（改名了？这条判据要跟着改）" % what)
+    b = src.find(end, a + len(start))
+    if b < 0:
+        raise AssertionError("找不到「%s」后面的锚点「%s」" % (what, end))
+    return src[a:b]
+
+
+# ---------------------------------------------------------------------------
+# 一、发送按钮的文案判据（Python 等价实现，规则从 NodeQuery.kt 读）
+# ---------------------------------------------------------------------------
+
+def load_send_rule(src):
+    """从 looksLikeSendButton 里把四条规则读出来。
+
+    任何一条抽不到就抛 —— 这说明 Kotlin 那边的写法变了，
+    这里继续用旧规则"通过"，比红着更糟。
+    """
+    body = between(src, "private fun looksLikeSendButton", "fun sendCandidatesDump",
+                   "looksLikeSendButton")
+
+    m = re.search(r"if \(packed\.length > (\d+)\) return false", body)
+    if not m:
+        raise AssertionError("找不到长度上限（if (packed.length > N)）")
+    max_len = int(m.group(1))
+
+    m = re.search(r"val negatives = listOf\(([^)]*)\)", body)
+    if not m:
+        raise AssertionError("找不到排除词列表 negatives")
+    negatives = re.findall(r'"([^"]*)"', m.group(1))
+
+    m = re.search(r"if \(lower in setOf\(([^)]*)\)\) return true", body)
+    if not m:
+        raise AssertionError("找不到英文/整体匹配的 setOf(...)")
+    exact = re.findall(r'"([^"]*)"', m.group(1))
+
+    m = re.search(r'if \(rest == "([^"]*)" \|\| rest == "([^"]*)"\) return true', body)
+    if not m:
+        raise AssertionError("找不到「发送+消息/信息」那一条")
+    tail_words = list(m.groups())
+
+    if 'removePrefix("发送")' not in body:
+        raise AssertionError("找不到 rest = packed.removePrefix(\"发送\")")
+    return {
+        "max_len": max_len,
+        "negatives": negatives,
+        "exact": set(exact),
+        "tail_words": set(tail_words),
+    }
+
+
+class SendJudge:
+    """等价于 looksLikeSendButton。位置约束（sameRow）不在这里 —— 那要真实矩形。"""
+
+    def __init__(self, rule):
+        self.r = rule
+
+    def match(self, label):
+        label = (label or "").strip()
+        if not label:
+            return False
+        packed = label.replace(" ", "").replace("\u00a0", "")
+        if len(packed) > self.r["max_len"]:
+            return False
+        lower = packed.lower()
+        if any(x in lower for x in self.r["negatives"]):
+            return False
+        if lower in self.r["exact"]:
+            return True
+        if not packed.startswith("发送"):
+            return False
+        rest = packed[len("发送"):]
+        if rest == "":
+            return True
+        if rest in self.r["tail_words"]:
+            return True
+        return bool(rest) and all(
+            ch.isdigit() or ch in "()（）" for ch in rest
+        )
+
+
+CASES = [
+    # (文案, 期望, 为什么)
+    ("发送", True, "最标准的按钮"),
+    ("发送(1)", True, "带角标的发送键"),
+    ("发送（2）", True, "全角括号角标"),
+    ("发送消息", True, "长一点的写法"),
+    ("发送信息", True, "另一种长写法"),
+    ("送出", True, "少数平台用「送出」"),
+    ("Send", True, "英文全等"),
+    ("send message", True, "英文两词（去掉空格后是 sendmessage）"),
+    ("SEND NOW", True, "大小写不敏感"),
+    ("发送中", False, "不可点的进行态 —— 点它会把上一条再发一遍"),
+    ("发送失败", False, "失败提示是文案，不是按钮"),
+    ("重新发送", False, "重试入口，点下去对方收到两条一样的"),
+    ("重发", False, "同上"),
+    ("你发送一下试试", False,
+     "气泡里的话。原来用 contains(\"发送\") 会命中，点下去是点气泡（打开图片/播放语音）"),
+    ("发送一下试试", False, "同上，没有「你」也不能放过"),
+    ("发送文件", False, "发送的是文件不是消息"),
+    ("sender", False, "英文必须整体匹配，不认前缀"),
+    ("", False, "空文案"),
+    ("表情", False, "输入框右边那个按钮"),
+]
+
+
+def check_semantics(src):
+    bad = 0
+    rule = load_send_rule(src)
+    judge = SendJudge(rule)
+    print("== 1. 发送按钮文案判据（%d 条，规则从 .kt 读） ==" % len(CASES))
+    for label, want, why in CASES:
+        got = judge.match(label)
+        if got == want:
+            print("  ✓ %s「%s」" % ("认得" if want else "不认", label))
+        else:
+            bad += 1
+            print("  ✗ 「%s」期望 %s，实际 %s —— %s"
+                  % (label, "认得" if want else "不认", "认得" if got else "不认", why))
+    return bad
+
+
+# ---------------------------------------------------------------------------
+# 二、闭环接缝（改坏任何一条，闭环就不成立）
+# ---------------------------------------------------------------------------
+
+def check_seams():
+    bad = 0
+
+    def need(cond, msg):
+        nonlocal bad
+        if cond:
+            print("  ✓ " + msg)
+        else:
+            bad += 1
+            print("  ✗ " + msg)
+
+    feats = strip_comments(read(FEATURES))
+    cap = strip_comments(read(CAPTURE))
+    nq = strip_comments(read(NODE_QUERY))
+    sel = strip_comments(read(SELECTOR))
+    cfg = strip_comments(read(APPCONFIG))
+    main = strip_comments(read(MAIN))
+    layout = read(LAYOUT)
+    strings = read(STRINGS)
+
+    print("\n== 2. 出厂默认必须是关的 ==")
+    demo_enum = feats[feats.find('"demo", FeatureGroup.DEBUG'):]
+    demo_enum = demo_enum[:demo_enum.find("),")]
+    need('"demo", FeatureGroup.DEBUG' in feats, "Feature 里注册了 demo（DEBUG 组）")
+    need("onByDefault = false" in demo_enum,
+         "全自动演示显式写了 onByDefault = false"
+         "（默认值是 true，漏了就等于装完就是开的）")
+    need("Preset.ALL -> f != Feature.DEMO" in feats,
+         "「全部开启」把演示排除在外 —— 点一次预设不该顺手打开一个会替你发消息的开关")
+
+    print("\n== 3. 演示的两道闸 ==")
+    need("demoMaxSends" in cfg and "demoMaxMinutes" in cfg,
+         "AppConfig 有 demoMaxSends / demoMaxMinutes")
+    guard = between(cap, "private fun demoGuardOk", "private fun armDemoSend", "demoGuardOk")
+    need("demoSent >= demoLimit" in guard, "闸门一：发出条数到达上限就停")
+    need("demoDeadline" in guard and "demoMaxMinutes" in guard,
+         "闸门二：到时停（卡住时条数永远不涨，只有它能收场）")
+
+    print("\n== 4. 点发送之前必须确认输入框有字 ==")
+    body = between(cap, "private fun demoDoSend", "private fun demoAfterTap", "demoDoSend")
+    i_input = body.find("NodeQuery.inputText")
+    i_find = body.find("NodeQuery.findSendButton")
+    i_tap = body.find("TextWriter.tapNode")
+    need(i_input >= 0, "读了输入框内容（inputText）")
+    need(i_find > i_input, "先确认输入框，再找发送按钮（顺序）")
+    need(i_tap > i_find, "找到按钮之后才点（顺序）")
+    need("draft.isEmpty()" in body and "stopDemo(" in body,
+         "输入框是空的 → 停下来说明，不是硬点")
+    need("sendCandidatesDump" in body,
+         "找不到按钮时把候选节点打出来（否则用户没法补 profiles.json 的 send）")
+    need(body.count("stopDemo(") >= 3,
+         "三条失败路径都是 stopDemo（空框 / 找不到按钮 / 手势没派发）")
+    need("armDemoSend(attempt + 1)" in body, "点空了允许重试一次（动画会吃掉第一下）")
+
+    print("\n== 5. 发送确认：两条判据，只算一次 ==")
+    after = between(cap, "private fun demoAfterTap", "private fun demoConfirmSent", "demoAfterTap")
+    need("tracker.confirmIfSent" in after,
+         "输入框读不到时退回 SentTracker（否则这种平台永远确认不了）")
+    need("draft.isEmpty()" in after, "输入框清空是最快的确认信号")
+    # SentTracker 要求事先钉住待发文本（markPending），演示没有这一步，
+    # 所以光靠它永远是 false —— 必须自己记一个"我方消息条数"的基线。
+    need("ownNow > demoOwnBefore" in after,
+         "读不到输入框时按「我方消息条数变多」确认（SentTracker 在这里永远是 false）")
+    need("demoOwnBefore = if (draft == null)" in body,
+         "点之前先记基线（事后拿绝对条数去比，列表一滚就全乱）")
+    need(cap.count("demoOwnBefore = -1") >= 2, "开始/清理两处各复位一次")
+    confirm = between(cap, "private fun demoConfirmSent", "private fun demoRotatePlatform",
+                      "demoConfirmSent")
+    need("demoPendingSend" in confirm, "确认前先看 demoPendingSend（防两条判据重复计数）")
+    need("demoSent++" in confirm, "唯一计数点就是这里")
+    need(cap.count("demoSent++") == 1, "全文件只允许一处 demoSent++")
+    # 分条：发完第 1 段就去点「下一个未读」的话，切会话会清空 DraftQueue，
+    # 剩下的分段永远发不出去 —— 表现是"演示里每条回复只说半句"。
+    i_q = confirm.find("DraftQueue.size() > 0")
+    i_next = confirm.find("mainHandler.postDelayed({ batchStep() }")
+    need(i_q > 0 and i_next > i_q,
+         "发完先看分条队列：还有下一段就先填，别急着切会话")
+    need("scheduleNextSegment()" in confirm, "分条续填走的是既有的那套轮询")
+    need("if (batchActive && !demoActive) return" in cap,
+         "scheduleNextSegment 对演示放行（原来 batchActive 就直接 return，演示里分段全丢）")
+
+    print("\n== 6. 会话与平台轮转 ==")
+    step = between(cap, "private fun batchStep", "private fun afterBatchFill", "batchStep")
+    need("demoSkip" in step and "peer == demoServedPeer" in step,
+         "同一会话只回一条（否则对方秒回一次就再也切不走）")
+    need("pendingHere && !demoSkip" in step, "上面的跳过真的用在了判断里")
+    # 标记必须早于 runAuto：等"发送确认"再标的话，填入到确认之间
+    # 任何一次界面变化都会再走一遍 batchStep，于是同一个人被回第二条。
+    i_mark = step.find("demoServedPeer = peer")
+    i_run = step.find("runAuto(null, manual = true)")
+    need(i_mark > 0 and i_run > i_mark,
+         "生成前就标记「本会话已服务」（等发送确认再标，中间会重复回一条）")
+    need("demoServedAt = SystemClock.elapsedRealtime()" in step,
+         "读不到昵称的平台要把「刚回过」的时刻记下来")
+    # 只查「赋值存在」是不够的：赋值留着、demoSkip 却只看昵称，脚本照样绿
+    # （实测过）。所以直接盯 demoSkip 这段表达式里有没有用上时间兜底。
+    skip_expr = between(step, "val demoSkip", "if (pendingHere", "demoSkip")
+    need("DEMO_SAME_PEER_GUARD_MS" in skip_expr,
+         "demoSkip 里真的用了时间兜底（不是只把时间记下来没用）")
+    rot = between(cap, "private fun demoRotatePlatform", "fun startBatch", "demoRotatePlatform")
+    need("demoServedAt = 0L" in rot and 'demoServedPeer = ""' in rot,
+         "切平台要清「已服务」记录（两个都没配 peerName 的平台会互相拖累）")
+    need("demoTriedPkgs.clear()" in step, "换了会话就重置「本轮看过哪些平台」")
+    # 「没未读就切平台」必须排在 3 次重试之后
+    i_miss = step.find("nextMiss = 0")
+    i_rot = step.find("demoRotatePlatform(")
+    need(i_rot > i_miss,
+         "切平台排在 3 次重试之后 —— 刚发完按钮还没渲染出来，立刻切就是白切一趟")
+
+    rotate = between(cap, "private fun demoRotatePlatform", "fun startBatch", "demoRotatePlatform")
+    need("all.all { demoTriedPkgs.contains(it) }" in rotate,
+         "所有平台都看过 → 休息，不是立刻再转一圈")
+    need("postDelayed(task, waitMs)" in rotate, "休息是真的等（不是空转）")
+    need("45_000L" in rotate and "nextLong(45_000L)" in rotate,
+         "休息 45~90 秒随机（固定间隔本身就是特征）")
+    need("demoTriedPkgs.add(next)" in rotate, "起不来的平台记下来跳过，不卡死")
+
+    print("\n== 7. 停止一定要停得住 ==")
+    stop = between(cap, "fun stopBatch(", "private fun batchStep", "stopBatch")
+    need("if (demoActive) clearDemoState()" in stop,
+         "面板「停止」走的是 stopBatch —— 不在这里清，点了停止它还会继续跑")
+    start = between(cap, "fun startBatch(", "fun switchToNextPlatform", "startBatch")
+    i_stop = start.find("if (demoActive) stopDemo(")
+    i_ret = start.find("if (batchActive) return")
+    need(i_stop >= 0, "开连点之前先停演示")
+    need(i_stop < i_ret,
+         "停演示必须排在「batchActive 判空」之前 —— 演示期间 batchActive 也是 true，"
+         "放后面会被直接 return，危险的那个还在跑")
+    need("clearDemoState()" in cap, "演示状态有统一的清理函数")
+    clear = between(cap, "private fun clearDemoState", "private fun stopWork", "clearDemoState")
+    need("demoServedAt = 0L" in clear,
+         "清理时连「已服务」时间一起清（残留会让下一场演示开头就跳过人）")
+    need(cap.count("demoServedAt = 0L") >= 3,
+         "三处都要复位：开始 / 清理 / 切平台（漏一处就是一场演示跑歪）")
+
+    print("\n== 8. 读屏层：只在这一处点发送 ==")
+    need("fun findSendButton(" in nq, "NodeQuery.findSendButton 存在")
+    need("fun sameRow(" in nq, "有「同一行」位置约束（挡气泡）")
+    need(nq.count("looksLikeSendButton(") >= 2,
+         "文案判据被用上了（定义 + 调用）")
+    # 上面 19 条语义用例是 Python 复刻，**只管规则集**（长度、排除词、白名单）。
+    # Kotlin 那边如果改的是控制流（比如把"以发送开头"改回"包含发送"），
+    # 复刻的脚本不会有任何反应 —— 那是最典型的假绿。这两条盯的就是控制流本身。
+    send_fn = between(nq, "private fun looksLikeSendButton", "fun sendCandidatesDump",
+                      "looksLikeSendButton")
+    need('removePrefix("发送")' in send_fn,
+         "中文判据是「以发送开头」而不是「包含发送」（气泡里一句话就能骗过包含）")
+    need('if (rest.isEmpty()) return true' in send_fn,
+         "「发送」本身必须被认出来 —— 把这里改成 false，最常见的按钮就没了")
+    need("findSendButton" in cap, "CaptureService 用了它")
+    need(cap.count("findSendButton") == 1,
+         "全项目只有 demoDoSend 一处找发送按钮（有第二处就说明有第二个代发入口）")
+    need("send = o.selectors(\"send\")" in sel, "Profiles 解析了 profiles.json 的 send 字段")
+    need("val send: List<Selector>" in sel, "PlatformProfile 有 send")
+
+    try:
+        with io.open(PROFILES, "r", encoding="utf-8") as f:
+            prof = json.load(f)
+        readme = prof.get("_README", "")
+        need("send" in readme, "profiles.json 的说明里写了 send 怎么填")
+    except Exception as e:                                   # noqa: BLE001
+        need(False, "profiles.json 读不了：%s" % e)
+
+    print("\n== 9. 界面：默认藏起来 + 二次确认 ==")
+    need('android:id="@+id/btn_demo"' in layout, "布局里有 btn_demo")
+    need('android:visibility="gone"' in layout[layout.find('android:id="@+id/btn_demo"'):][:400],
+         "btn_demo 初始是 gone（插件关着时不该露面）")
+    need("findViewById<Button>(R.id.btn_demo).setOnClickListener" in main, "按钮接了点击")
+    need("gate(R.id.btn_demo, com.autoreply.app.core.Feature.DEMO)" in main,
+         "按钮受「全自动演示」开关控制")
+    toggle = between(main, "private fun toggleDemo", "private fun toggleBatch", "toggleDemo")
+    need("AlertDialog.Builder" in toggle,
+         "开启前弹确认 —— 用户点「演示」不等于同意让 App 替他说话")
+    need("setPositiveButton" in toggle and "setNegativeButton" in toggle,
+         "确认框有明确的「开始 / 取消」")
+    need("service.startDemo(" in toggle, "确认之后才真的开始")
+    need("demoActive" in toggle and "stopDemo(" in toggle, "再点一次是停止")
+    need('name="btn_demo"' in strings and 'name="demo_confirm_title"' in strings,
+         "strings 里有按钮与确认框标题")
+    body_s = strings[strings.find('name="demo_confirm_body"'):]
+    body_s = body_s[:body_s.find("</string>")]
+    need("%1$d" in body_s and "%2$d" in body_s,
+         "确认框正文带两个上限数字（不写数字，用户不知道会发多少条）")
+    need('getString(R.string.demo_confirm_body, maxSends, maxMinutes)' in toggle,
+         "两个数字真的传进去了")
+
+    print("\n== 10. 上限能调 ==")
+    sets = strip_comments(read(SETTINGS))
+    need('field("demoMaxSends"' in sets and 'field("demoMaxMinutes"' in sets,
+         "设置页有这两个输入框")
+    need('config.demoMaxSends = intOf("demoMaxSends"' in sets, "保存时写回 demoMaxSends")
+    need('config.demoMaxMinutes = intOf("demoMaxMinutes"' in sets, "保存时写回 demoMaxMinutes")
+
+    return bad
+
+
+def main():
+    src = read(NODE_QUERY)
+    bad = check_semantics(src)
+    bad += check_seams()
+    print()
+    if bad:
+        print("✗ 全自动演示：%d 处不符合 —— 这是会真的发出消息的功能，别凑合" % bad)
+        return 1
+    print("✓ 全自动演示闭环：按钮认得准、点前确认有字、条数时长双闸、"
+          "会话与平台都能轮转、停止停得住")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

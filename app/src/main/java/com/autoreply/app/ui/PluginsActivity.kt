@@ -161,7 +161,9 @@ class PluginsActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "读屏、把话填进输入框、打开目标应用 —— 这三样没有开关。" +
                 "关掉任何一个，这个 App 就不做它该做的事了。\n\n" +
-                "「永不代点发送」也不是开关：所有回复都只是草稿，发不发由你按。"
+                "「发送由你按」是默认行为，不是开关：所有回复都只是草稿。" +
+                "只有上面「全自动演示」这一项会替你点发送 —— 它默认关、" +
+                "开的时候要确认一次，而且有条数和时长上限。"
             setTextAppearance(R.style.TextNote)
             setPadding(0, dp(2), 0, 0)
         })

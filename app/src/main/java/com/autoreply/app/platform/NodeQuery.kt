@@ -1335,6 +1335,164 @@ object NodeQuery {
     }
 
     /**
+     * 找「发送」按钮。**只有演示模式会调用它。**
+     *
+     * 别的地方一律不点发送 —— 这是整套流程里唯一有对外后果、且撤不回来的动作。
+     * 单独写成函数、名字直白，就是为了让"哪里会代发"一眼可见（另一处是
+     * `clickNextUnread`，那个只切会话，不发消息）。
+     *
+     * 查找顺序：
+     *   1. `profiles.json` 的 `send` —— 真机 dump 来的 id，最稳；
+     *   2. 语义兜底：文案或无障碍描述**整个就是**「发送」/「send」。
+     *
+     * **刻意不做"输入框右边那个按钮"这类位置猜测。** 输入框右边通常是表情、加号、
+     * 语音、图片，位置猜错就是给一堆人发一串表情。宁可停下来报"找不到发送按钮"。
+     *
+     * @return 命中的节点；该平台既没配 send 又没有语义线索时返回 null。
+     */
+    fun findSendButton(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+    ): AccessibilityNodeInfo? {
+        if (profile.send.isNotEmpty()) {
+            val hit = firstMatch(root, profile.send)
+            if (hit != null && usableAsButton(hit)) return hit
+        }
+
+        val inputRect = firstEditable(root, profile.input)?.let { node ->
+            Rect().also { node.getBoundsInScreen(it) }
+        }
+        val hits = collect(root) { n ->
+            usableAsButton(n) && looksLikeSendButton(n) &&
+                // 位置约束：发送键一定在输入框那一行（上下各半个输入框高度）。
+                // 这一条是挡气泡的 —— 对方说「发送一下试试」时文本节点也在树里，
+                // 光靠文案会命中，靠"和输入框同一行"就能排除掉。
+                (inputRect == null || sameRow(r(n), inputRect))
+        }
+        if (hits.isEmpty()) return null
+
+        if (inputRect == null) {
+            // 读不到输入框（被无障碍摘掉的平台）→ 退回"最靠右下"，
+            // 那是发送按钮在屏幕上的位置区间。
+            return hits.maxWithOrNull(
+                compareBy<AccessibilityNodeInfo>({ r(it).top }, { r(it).left })
+            )
+        }
+        // 多个候选（「发送」和「发送文件」都在）时挑离输入框最近的那个。
+        val cx = inputRect.exactCenterX().toDouble()
+        val cy = inputRect.exactCenterY().toDouble()
+        return hits.minByOrNull {
+            val b = r(it)
+            kotlin.math.hypot(
+                b.exactCenterX().toDouble() - cx,
+                b.exactCenterY().toDouble() - cy,
+            )
+        }
+    }
+
+    /**
+     * 两个矩形是不是在"同一行"（垂直范围有交集，允许各自上下半个身位）。
+     *
+     * 输入框那种多行编辑框会很高，所以不用"中心点同高"这种硬判据 ——
+     * 用户打了一长段字时输入框会撑到三四行，发送键仍然只对齐最下面那一行。
+     */
+    private fun sameRow(a: Rect, b: Rect): Boolean {
+        val slack = (b.height() / 2).coerceAtLeast(24)
+        return a.bottom >= b.top - slack && a.top <= b.bottom + slack
+    }
+
+    /** 节点的屏幕矩形。每次现算，不缓存 —— 节点在窗口切换后就失效了。 */
+    private fun r(node: AccessibilityNodeInfo): Rect =
+        Rect().also { node.getBoundsInScreen(it) }
+
+    private fun usableAsButton(node: AccessibilityNodeInfo): Boolean {
+        val b = r(node)
+        if (b.width() <= 0 || b.height() <= 0) return false
+        // 完全在屏幕外的不算（列表里滚出去的历史节点还挂在树上，
+        // 它们的 bounds 是负数或者 0 尺寸）
+        return b.bottom > 0 && b.right > 0
+    }
+
+    /**
+     * 这个节点的文案**是不是整个就等于"发送"**。
+     *
+     * 用"整体等于"而不是"包含"，是因为气泡里随便一句话就能坑死演示模式：
+     * 对方说「你发送一下试试」，文本节点里有"发送"两个字，contains 就命中了。
+     * 那一类节点点下去是打开图片、播放语音 —— 而且它正好在消息区、
+     * 不在输入框那一行（位置约束见 [sameRow]）。
+     *
+     * 允许的形态（去掉空格后的整体）：
+     *   发送 / 发送消息 / 发送信息 / 送出 / send / sendmessage / sendnow
+     *   发送(1) —— 平台给未发送数加角标的写法
+     *
+     * 排除「发送中」「发送失败」「重新发送」：前两个点不得，第三个会把上一条
+     * **再发一遍** —— 真机演示里那就是"对方收到两条一模一样的"。
+     */
+    private fun looksLikeSendButton(node: AccessibilityNodeInfo): Boolean {
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        val label = listOf(text, desc).firstOrNull { it.isNotEmpty() } ?: return false
+        // 先去掉空格再判长度：英文按钮常写成 "Send message"（12 字符），
+        // 按原始长度会把它排掉；去空格后是 sendmessage，11 字符。
+        val packed = label.replace(" ", "").replace("\u00A0", "")
+        // 按钮文案不会长；长了就一定是句子。12 是 "sendmessage" 的余量。
+        if (packed.length > 12) return false
+
+        val lower = packed.lowercase()
+        val negatives = listOf("发送中", "发送失败", "重新发送", "重发", "发送不出")
+        if (negatives.any { lower.contains(it) }) return false
+
+        if (lower in setOf("send", "sendmessage", "sendnow", "送出")) return true
+
+        // 中文：必须**以"发送"开头**，后面只能是"消息/信息"，或者纯数字角标
+        val rest = packed.removePrefix("发送")
+        if (rest.isEmpty()) return true
+        if (rest == "消息" || rest == "信息") return true
+        return rest.isNotEmpty() && rest.all {
+            it.isDigit() || it == '(' || it == ')' || it == '（' || it == '）'
+        }
+    }
+
+    /**
+     * 找不到发送按钮时，把候选打出来给人看。
+     *
+     * 只列**有文案或有 id、且有尺寸**的节点，带坐标 —— 用户在日志里一眼就能认出
+     * 哪个是发送键（通常在输入框右边，y 坐标和输入框差不多）。
+     * 拿到 id 之后照抄进 `profiles.json` 的 `send` 就行，下次就不会再找不到了。
+     */
+    fun sendCandidatesDump(root: AccessibilityNodeInfo, profile: PlatformProfile): String {
+        val inputRect = firstEditable(root, profile.input)?.let { r(it) }
+        val rows = ArrayList<String>()
+        collect(root, maxDepth = 40) { n ->
+            if (rows.size >= 24) return@collect false
+            val b = r(n)
+            if (b.width() <= 0 || b.height() <= 0) return@collect false
+            if (inputRect != null) {
+                // 只看输入框上下各两行范围内的：发送键一定在这一带
+                val limit = inputRect.height() * 3
+                if (b.bottom < inputRect.top - limit || b.top > inputRect.bottom + limit) {
+                    return@collect false
+                }
+            }
+            val id = n.viewIdResourceName?.substringAfterLast('/').orEmpty()
+            val cls = n.className?.toString()?.substringAfterLast('.').orEmpty()
+            val txt = n.text?.toString()?.trim()?.replace("\n", "⏎")?.take(12).orEmpty()
+            val desc = n.contentDescription?.toString()?.trim()?.take(12).orEmpty()
+            if (id.isEmpty() && txt.isEmpty() && desc.isEmpty()) return@collect false
+            rows.add(
+                "${if (id.isEmpty()) "-" else id}/${cls.ifEmpty { "?" }}" +
+                    " @${b.left},${b.top}" +
+                    (if (txt.isNotEmpty()) " \"$txt\"" else "") +
+                    (if (desc.isNotEmpty()) " [$desc]" else "") +
+                    (if (n.isClickable) " 可点" else "")
+            )
+            false
+        }
+        if (rows.isEmpty()) return "（输入框附近没有任何带文字的节点）"
+        return rows.take(24).joinToString(" ｜ ")
+    }
+
+    /**
      * 点一下平台自带的「下一个未读」。
      *
      * **这是整个项目里唯一会主动点击业务按钮的方法。** 刻意单独放在这里、

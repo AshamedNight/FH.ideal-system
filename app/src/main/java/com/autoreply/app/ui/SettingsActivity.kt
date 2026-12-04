@@ -158,6 +158,9 @@ class SettingsActivity : Activity() {
         adv.addView(field("cooldownMinutes", "长冷却时长（分钟，≥3）", config.cooldownMinutes.toString(), InputType.TYPE_CLASS_NUMBER))
         adv.addView(field("minGapSeconds", "两条之间最短间隔（秒，≥30）", config.minGapSeconds.toString(), InputType.TYPE_CLASS_NUMBER))
         adv.addView(field("batchSize", "连点一次处理几个（≤20）", config.batchSize.toString(), InputType.TYPE_CLASS_NUMBER))
+        adv.addView(field("demoMaxSends", "演示最多发几条（≤200）", config.demoMaxSends.toString(), InputType.TYPE_CLASS_NUMBER))
+        adv.addView(field("demoMaxMinutes", "演示最长跑几分钟（≤480）", config.demoMaxMinutes.toString(), InputType.TYPE_CLASS_NUMBER))
+        adv.addView(note("「演示」会替你点发送，所以有这两道闸。按发出去了几条算，不是按填了几次草稿 —— 失败几次不会把额度耗光。\n条数管「发了多少」，时长管「卡住了多久」：卡住时条数永远不涨，只有时长能收场。\n任何一步做不到（找不到发送按钮、输入框是空的、填不进去）都会立刻停下，原因写在首页的日志里。"))
         adv.addView(note("实际间隔会在最短值上乘 0.7~1.8 的随机系数，不要设成整齐数字。\n这几个值只在「自动触发」时起作用；手动点「生成并填入」只受每小时上限约束，不会被冷却或精力拦住。\n平台报警后的熔断（30 分钟）任何时候都生效，那才是真正需要等的东西。"))
         root.addView(section("演练模式"))
         // 插件「演练模式」只决定输入法面板上有没有那个 chip，**不决定这里生不生效**。
@@ -877,6 +880,8 @@ class SettingsActivity : Activity() {
         config.cooldownMinutes = intOf("cooldownMinutes", config.cooldownMinutes)
         config.minGapSeconds = intOf("minGapSeconds", config.minGapSeconds)
         config.batchSize = intOf("batchSize", config.batchSize)
+        config.demoMaxSends = intOf("demoMaxSends", config.demoMaxSends)
+        config.demoMaxMinutes = intOf("demoMaxMinutes", config.demoMaxMinutes)
         inputs["energyValue"]?.text?.toString()?.trim()?.toFloatOrNull()?.let {
             config.energyLockedValue = it
         }

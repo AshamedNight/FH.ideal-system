@@ -492,6 +492,69 @@ class CaptureService : AccessibilityService() {
     var batchLeft: Int = 0
         private set
 
+    // ---- 演示：全自动（代发 + 切会话 + 切平台） ----
+    //
+    // 和连点的关系：**同一套心跳（batchStep），多了三个动作** ——
+    //   1. 填完自己点发送；
+    //   2. 一个会话只回一条，回完就走（连点会一直跟同一个人聊）；
+    //   3. 这个平台没未读了，自动切下一个平台（连点刻意不切）。
+    //
+    // 为什么复用而不是另写一套循环：切会话、等渲染、验证"真的换过去了"、
+    // 前台丢失重试 —— 这些坑连点已经踩完了，另写一份只会多一份不一致。
+    // 演示唯一新增的风险是"代发"，所以护栏也集中在代发那一步（见 armDemoSend）。
+
+    @Volatile
+    var demoActive: Boolean = false
+        private set
+
+    /** 演示已经**真正发出去**几条（按平台确认，不按填草稿）。 */
+    @Volatile
+    var demoSent: Int = 0
+        private set
+
+    private var demoLimit = 0
+
+    /** 演示的时长闸门（elapsedRealtime）。到点就停 —— 卡住时条数永远不涨，只有它能收场。 */
+    private var demoDeadline = 0L
+
+    /**
+     * 当前会话是否已经替它回过一条。
+     *
+     * 演示必须"一个会话一条"，否则对方秒回一次就再也切不走 ——
+     * 整场演示会停在一个人身上，看起来像卡死。
+     */
+    private var demoServedPeer = ""
+
+    /**
+     * 上一次替某个会话回过一条的时刻（elapsedRealtime）。
+     *
+     * 只在**读不到昵称**的平台上有用（profiles.json 没配 peerName）：
+     * 那时没有会话指纹可判，退回"5 分钟内不再回"。
+     * 宁可少回一条，也不要对着同一个人连发两句 —— 后者是演示里最难解释的现象。
+     */
+    private var demoServedAt = 0L
+
+    /** 读不到昵称时，同一个平台 5 分钟内只回一条。 */
+    private val DEMO_SAME_PEER_GUARD_MS = 5 * 60_000L
+
+    /** 这一轮已经看过、确实没有未读的平台。全部看过就休息，避免前台疯狂来回切。 */
+    private val demoTriedPkgs = HashSet<String>()
+
+    /** 已经点了发送、还没确认。防两条判据（输入框清空 / 列表出现新气泡）重复计数。 */
+    private var demoPendingSend = false
+
+    /**
+     * 点发送**之前**消息列表里有几条我方消息。-1 = 没记。
+     *
+     * 只给"读不到输入框内容"的平台用（有的平台把输入框整棵摘掉，`inputText` 返回 null）：
+     * 那种平台上"框变空"这条判据根本用不了，只能看"我方消息条数变多了"。
+     * 必须先读一次当基线 —— 事后拿绝对条数去比，列表一滚动就全乱。
+     */
+    private var demoOwnBefore = -1
+
+    private var demoSendTask: Runnable? = null
+    private var demoRestTask: Runnable? = null
+
     /**
      * 最近一次真写进输入框的时刻。
      *
@@ -619,7 +682,349 @@ class CaptureService : AccessibilityService() {
     @Volatile
     private var lastTargetPkg: String? = null
 
+    // ---- 演示模式的入口与刹车 ----
+
+    /**
+     * 开始全自动演示。
+     *
+     * 它会**代替人点发送**，所以三道闸一个都不能少：
+     *   - 条数上限（[AppConfig.demoMaxSends]）
+     *   - 时长上限（[AppConfig.demoMaxMinutes]）
+     *   - 面板上的「停止」（[stopDemo]）
+     *
+     * 界面上还要求二次确认（MainActivity），这里只负责把话说清楚。
+     */
+    fun startDemo(limit: Int = config?.demoMaxSends ?: 30) {
+        if (demoActive) return
+        val cfg = config ?: return
+        // 两个循环共用 batchActive，同时开就是两个 batchStep 抢同一棵节点树 ——
+        // 表现是同一句话被填两遍、发送点两次。先停连点。
+        if (batchActive) stopBatch("切到演示模式，先停掉连点")
+
+        demoActive = true
+        demoSent = 0
+        demoLimit = limit.coerceIn(1, 200)
+        demoDeadline = SystemClock.elapsedRealtime() + cfg.demoMaxMinutes * 60_000L
+        demoServedPeer = ""
+        demoServedAt = 0L
+        demoTriedPkgs.clear()
+        demoPendingSend = false
+        demoOwnBefore = -1
+        demoSendTask?.let { mainHandler.removeCallbacks(it) }
+        demoRestTask?.let { mainHandler.removeCallbacks(it) }
+        demoSendTask = null
+        demoRestTask = null
+
+        // 复用连点的心跳：batchActive 一开，batchStep 就是唯一的主循环。
+        batchActive = true
+        batchLeft = demoLimit
+        batchWaitStart = 0L
+        batchResumeUntil = 0L
+        logAuto(
+            "演示开始：最多 $demoLimit 条 / ${cfg.demoMaxMinutes} 分钟。" +
+                "会替你点发送、自己切会话、没会话了切下一个平台。点「停止」立刻结束"
+        )
+
+        val err = bringTargetToFront()
+        if (err != null) logAuto("切到目标应用失败：$err")
+        mainHandler.postDelayed({ batchStep() }, 1200L)
+    }
+
+    /**
+     * 停止演示。传进来的一句话会显示在首页的状态里（说明"为什么停"）。
+     *
+     * 没在演示时也要能用：界面只认一个「停止」按钮，用户分不清自己开的是
+     * 哪个模式，点下去必须有效（那时它就是停连点）。
+     */
+    fun stopDemo(reason: String) {
+        if (!demoActive) {
+            if (batchActive) stopBatch(reason)
+            return
+        }
+        // 先把自己标成不活跃，再去停连点：反过来的话，stopBatch 之后、
+        // demoActive 还没清的那一瞬间，一个恰好到点的 Runnable 会看到
+        // "演示还在"，又把自己排回去 —— 表现是点了停止，它过几秒又动起来。
+        clearDemoState()
+        // stopBatch 会关掉心跳、清掉没发完的分段、记一行日志
+        stopBatch(reason, watch = false)
+    }
+
+    /**
+     * 把演示相关的定时任务与标记全部清掉。
+     *
+     * 单独抽出来是因为有两个入口：演示自己的 [stopDemo]，
+     * 以及面板上的「停止」直接走 [stopBatch]（演示期间它是同一个心跳）。
+     * 后者如果不经这里，demoActive 会留着 true，下一次 batchStep
+     * 就以"演示还开着"的身份继续跑 —— 点了停止却停不住。
+     */
+    private fun clearDemoState() {
+        demoActive = false
+        demoPendingSend = false
+        demoOwnBefore = -1
+        demoServedPeer = ""
+        demoServedAt = 0L
+        demoTriedPkgs.clear()
+        demoSendTask?.let { mainHandler.removeCallbacks(it) }
+        demoRestTask?.let { mainHandler.removeCallbacks(it) }
+        demoSendTask = null
+        demoRestTask = null
+    }
+
+    /** 停当前正在跑的那个（演示优先）。分不清的时候用它，避免各处写两遍 if。 */
+    private fun stopWork(reason: String) {
+        if (demoActive) stopDemo(reason) else stopBatch(reason)
+    }
+
+    /**
+     * 演示的两道闸门。返回 false 表示已经停了，调用方直接 return。
+     *
+     * 每一步开头都查一次，而不是只在发送后查：卡在"找不到按钮"的那次
+     * 永远不会走到发送后，只有时长能把它收掉。
+     */
+    private fun demoGuardOk(): Boolean {
+        if (!demoActive) return false
+        val cfg = config ?: run { stopDemo("演示停下：配置读不到"); return false }
+        if (demoSent >= demoLimit) {
+            stopDemo("演示结束：已发出 $demoSent 条（上限 $demoLimit）")
+            return false
+        }
+        if (SystemClock.elapsedRealtime() > demoDeadline) {
+            stopDemo("演示结束：到了 ${cfg.demoMaxMinutes} 分钟上限（已发 $demoSent 条）")
+            return false
+        }
+        return true
+    }
+
+    /**
+     * 演示：填完之后替人点发送。
+     *
+     * **这是整个项目里唯一会点「发送」的地方。** 三步必须全过：
+     *
+     *   1. 等 1.2~2 秒 —— 输入框刚被写入，发送按钮常常这时才从禁用变可点，
+     *      立刻点会点在灰按钮上（返回 true，什么也没发生）。
+     *   2. 确认输入框里**确实有字**。没字就点，有的平台弹"不能发送空白内容"，
+     *      有的平台真的发一个空气泡 —— 后者撤不回来。
+     *   3. 找得到发送按钮。找不到就停 —— **绝不按位置猜**，
+     *      输入框右边那个可能是表情、加号、语音、图片。
+     *
+     * @param attempt 0 = 第一次；1 = 点了没反应之后的第二次（只重试一次）
+     */
+    private fun armDemoSend(attempt: Int = 0) {
+        demoSendTask?.let { mainHandler.removeCallbacks(it) }
+        val delay = if (attempt == 0) 1_200L + kotlin.random.Random.nextLong(800L) else 1_500L
+        val task = Runnable { demoDoSend(attempt) }
+        demoSendTask = task
+        mainHandler.postDelayed(task, delay)
+    }
+
+    private fun demoDoSend(attempt: Int) {
+        demoSendTask = null
+        if (!demoGuardOk()) return
+        val root = targetRoot()
+        val profile = root?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
+        if (root == null || profile == null) {
+            if (attempt < 2) {
+                armDemoSend(attempt + 1)
+            } else {
+                stopDemo("演示停下：看不到目标界面，没法点发送")
+            }
+            return
+        }
+
+        // 输入框是空的：要么没填进去，要么已经发出去了。
+        // 分条的情况先补下一段（fillNextSegment 会再排一次发送）；否则不敢点。
+        val draft = NodeQuery.inputText(root, profile)
+        if (draft != null && draft.isEmpty()) {
+            if (fillNextSegment(root, profile)) return
+            stopDemo("演示停下：输入框是空的，没敢点发送（这一条可能没填进去）")
+            return
+        }
+        // draft == null：这个平台把输入框摘掉了，读不到内容。**照点，但记一行** ——
+        // 不点的话这类平台永远演示不了；而"有没有字"事后还能用消息条数补证
+        // （见 demoAfterTap / demoOwnBefore）。
+        if (draft == null) logAuto("输入框读不到内容，按已填入处理（点完用消息条数确认）")
+
+        val btn = NodeQuery.findSendButton(root, profile)
+        if (btn == null) {
+            // 把候选打出来：用户照抄一个 id 进 profiles.json 的 send，下次就不会再停在这
+            logAuto("发送按钮没找到。输入框附近可点的节点：" + NodeQuery.sendCandidatesDump(root, profile))
+            stopDemo(
+                "演示停下：找不到「发送」按钮。上面那行是候选 —— " +
+                    "把其中一个 id 填进 profiles.json 的 send，再开演示"
+            )
+            return
+        }
+        if (!com.autoreply.app.platform.TextWriter.tapNode(this, btn)) {
+            if (attempt < 2) {
+                logAuto("点发送没派发出去，重试一次")
+                armDemoSend(attempt + 1)
+            } else {
+                stopDemo("演示停下：点了发送，但手势没派发出去（检查无障碍的手势权限）")
+            }
+            return
+        }
+
+        demoPendingSend = true
+        demoOwnBefore = if (draft == null) {
+            // 读不到输入框：先数一下现在有几条我方消息。点完再数，
+            // 多一条就是发出去了。不先数基线的话，那条判据永远无从比较 ——
+            // SentTracker 走不通（它要求事先钉住待发文本，演示没有这一步）。
+            NodeQuery.readMessages(root, profile, scrollToBottom = false)
+                .count { !it.fromOther }
+        } else {
+            -1
+        }
+        logAuto("已点发送（第 ${demoSent + 1}/$demoLimit 条），等平台确认…")
+        // 2.5 秒后看输入框：空了就是发出去了。
+        // 不只看 SentTracker：它要等界面事件，而演示不能等着界面自己动。
+        mainHandler.postDelayed({ demoAfterTap(attempt) }, 2_500L)
+    }
+
+    /**
+     * 点了发送之后，确认到底发出去没有。
+     *
+     * 判据是**输入框从有字变成空** —— 比"消息列表里出现新气泡"更快，
+     * 也不受列表滚动影响。平台把输入框摘掉的（读不到）才退回 SentTracker，
+     * 那种情况下多给几秒，再确认不了就停（宁可停，也不要以为发了其实没发）。
+     */
+    private fun demoAfterTap(attempt: Int) {
+        if (!demoActive || !demoPendingSend) return
+        val root = targetRoot()
+        val profile = root?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
+        if (root == null || profile == null) {
+            if (attempt < 3) {
+                mainHandler.postDelayed({ demoAfterTap(attempt + 1) }, 2_000L)
+            } else {
+                demoPendingSend = false
+                stopDemo("演示停下：点完发送以后看不到目标界面，没法确认")
+            }
+            return
+        }
+
+        val draft = NodeQuery.inputText(root, profile)
+        when {
+            draft == null -> {
+                // 读不到输入框：退回"我方消息条数变多"这条判据。
+                // batchStep 也会走同一套，但演示不能等界面事件来叫醒自己 ——
+                // 有些平台发完消息不产生无障碍事件，干等下去就是永远。
+                val peer = NodeQuery.peerName(root, profile)
+                val messages = NodeQuery.readMessages(root, profile)
+                val ownNow = messages.count { !it.fromOther }
+                val tracker = com.autoreply.app.core.guard.SentTracker(this)
+                when {
+                    demoOwnBefore >= 0 && ownNow > demoOwnBefore ->
+                        demoConfirmSent("消息列表里多了一条我方消息")
+                    tracker.confirmIfSent(messages, peer, System.currentTimeMillis()) ->
+                        demoConfirmSent("消息列表出现了我方新气泡")
+                    attempt < 3 ->
+                        mainHandler.postDelayed({ demoAfterTap(attempt + 1) }, 2_000L)
+                    else -> {
+                        demoPendingSend = false
+                        stopDemo("演示停下：输入框读不到内容，也没看到新消息，无法确认这条发出去了")
+                    }
+                }
+            }
+            draft.isEmpty() -> demoConfirmSent("输入框已清空")
+            else -> {
+                // 还有字：要么点在灰按钮上，要么动画中途吃掉了这一下。
+                if (attempt < 1) {
+                    logAuto("点完输入框里还有字，再点一次发送")
+                    demoDoSend(1)
+                } else {
+                    demoPendingSend = false
+                    stopDemo("演示停下：点了两次发送，输入框里还有内容 —— 那个按钮可能不是发送键")
+                }
+            }
+        }
+    }
+
+    /**
+     * 确认一条发出去了：计数、查闸门、推进。
+     *
+     * 两条判据（输入框清空 / 列表出现新气泡）都会走到这里，
+     * 靠 [demoPendingSend] 保证只算一次。
+     */
+    private fun demoConfirmSent(why: String) {
+        if (!demoActive || !demoPendingSend) return
+        demoPendingSend = false
+        demoSent++
+        batchLeft = (demoLimit - demoSent).coerceAtLeast(0)
+        logAuto("演示：已发出 $demoSent/$demoLimit 条（$why）")
+        if (!demoGuardOk()) return
+        // 分条：这条只是第 1/3 段，队列里还有。先把下一段填进去再考虑切会话 ——
+        // 直接走 batchStep 的话，这一步会去点「下一个未读」，而切会话会把
+        // DraftQueue 清空，剩下的分段就永远发不出去了（回复只剩半句）。
+        if (com.autoreply.app.core.guard.DraftQueue.size() > 0) {
+            scheduleNextSegment()
+            return
+        }
+        mainHandler.postDelayed({ batchStep() }, 600L + kotlin.random.Random.nextLong(600L))
+    }
+
+    /**
+     * 演示：这个平台没有未读了 → 按设置里的顺序切下一个平台。
+     *
+     * 和连点那条"绝不自动切平台"是刻意相反的。连点不切是因为"真没有未读"和
+     * "按钮没认出来"在代码里长得一样，判错会当着人来回弹；演示本来就是要
+     * 把整条链路跑给人看，而且有上限、有停止。
+     *
+     * 但**必须记住这一轮看过哪些平台**：全部看过就休息一分钟左右再来。
+     * 不记的话前台会疯狂来回切——一分钟切几十次，既不像人，也把手机电量烧光。
+     */
+    private fun demoRotatePlatform(why: String) {
+        if (!demoActive) return
+        val cfg = config ?: run { stopDemo("演示停下：配置读不到"); return }
+        val all = cfg.targetPackages.filter { it.isNotBlank() }
+        if (all.isEmpty()) {
+            stopDemo("演示停下：设置里没填目标应用（要填包名）")
+            return
+        }
+
+        val here = rootInActiveWindow?.packageName?.toString()?.takeIf { isTarget(it) } ?: lastTargetPkg
+        if (here != null) demoTriedPkgs.add(here)
+
+        if (all.all { demoTriedPkgs.contains(it) }) {
+            demoTriedPkgs.clear()
+            val waitMs = 45_000L + kotlin.random.Random.nextLong(45_000L)
+            logAuto(
+                "演示：${all.size} 个平台都看过了，暂时没有未读会话 —— " +
+                    "等 ${waitMs / 1000} 秒再看（要结束点「停止」）"
+            )
+            demoRestTask?.let { mainHandler.removeCallbacks(it) }
+            val task = Runnable {
+                demoRestTask = null
+                if (demoActive) batchStep()
+            }
+            demoRestTask = task
+            mainHandler.postDelayed(task, waitMs)
+            return
+        }
+
+        val next = all.firstOrNull { !demoTriedPkgs.contains(it) } ?: return
+        val err = bringTargetToFront(next)
+        if (err != null) {
+            // 起不来（没装 / 包名写错）：记下来试下一个，别卡死在这一个上
+            demoTriedPkgs.add(next)
+            logAuto("演示：切到「${labelOf(next)}」失败（$err），跳过这个平台")
+            mainHandler.postDelayed({ if (demoActive) demoRotatePlatform("上一个起不来") }, 400L)
+            return
+        }
+        logAuto("演示：$why → 切到「${labelOf(next)}」")
+        // 换平台了，上一个平台"已服务过谁"的记录一律作废。
+        // 不清 demoServedAt 的话，两个都没配 peerName 的平台会互相拖累：
+        // 在 A 回过一条，切到 B 后 5 分钟内的每一条都会被当成"刚回过"跳过。
+        demoServedPeer = ""
+        demoServedAt = 0L
+        // 给系统 2 秒把新 App 顶上来，再继续主循环
+        mainHandler.postDelayed({ if (demoActive) batchStep() }, 2_000L)
+    }
+
     fun startBatch(count: Int = config?.batchSize ?: 5) {
+        // 演示在自己跑的时候点「连点」：先停演示，再继续开连点。
+        // 这一句**必须放在 batchActive 判空之前** —— 演示期间 batchActive 也是 true，
+        // 放在后面会被直接 return 掉，用户点了按钮什么都没发生，
+        // 而且更危险的那个（代发）还在跑。
+        if (demoActive) stopDemo("切到连点，先停掉演示")
         if (batchActive) return
         batchActive = true
         batchLeft = count
@@ -748,6 +1153,10 @@ class CaptureService : AccessibilityService() {
     }
 
     fun stopBatch(note: String = "连点已停止", watch: Boolean = false) {
+        // 演示跟连点共用 batchActive 这个心跳。从面板「停止」进来的是本函数，
+        // 所以这里必须把演示状态一起清掉（clearDemoState 里已把 demoActive 置 false，
+        // 不会再递归回 stopDemo）。
+        if (demoActive) clearDemoState()
         batchActive = false
         batchLeft = 0
         batchWaitStart = 0L
@@ -769,7 +1178,11 @@ class CaptureService : AccessibilityService() {
     private fun batchStep() {
         if (!batchActive) return
         val cfg = config ?: return
-        if (batchLeft <= 0) {
+        // 演示的闸门在这里查，而不是只在发送后：卡在"找不到发送按钮"的那次
+        // 永远不会走到发送后，只有时长能把这种"看起来在跑、其实没动"收掉。
+        if (demoActive) {
+            if (!demoGuardOk()) return
+        } else if (batchLeft <= 0) {
             stopBatch("连点结束：这一轮处理完了")
             return
         }
@@ -795,7 +1208,10 @@ class CaptureService : AccessibilityService() {
         if (root == null) {
             frontFailCount++
             if (frontFailCount > 25) {
-                stopBatch("连点停止：16 秒内看不到目标界面。请确认目标应用在前台，或检查设置里的包名")
+                stopWork(
+                    if (demoActive) "演示停下：16 秒内看不到目标界面。请确认目标应用在前台，或检查设置里的包名"
+                    else "连点停止：16 秒内看不到目标界面。请确认目标应用在前台，或检查设置里的包名"
+                )
                 return
             }
             if (frontFailCount == 1) {
@@ -818,14 +1234,17 @@ class CaptureService : AccessibilityService() {
         frontFailCount = 0
 
         val profile = Profiles.forPackage(root.packageName?.toString() ?: "") ?: run {
-            stopBatch("连点停止：这个平台没有配置")
+            stopWork("这个平台没有配置（profiles.json 里没有它的包名）")
             return
         }
         // 剪贴板交付靠人粘贴、人点发送，没有"检测到发送 → 自动切下一个"这条链，
         // 连点在这里只会空转。明确停掉并说清该用什么，比让它撞墙好。
+        // 演示模式同理，而且它更没得救：剪贴板模式下草稿根本不在输入框里，
+        // 「输入框有字才点发送」这道闸永远过不去。
         if (cfg.clipboardOnly || profile.clipboardPreferred) {
-            stopBatch(
-                "剪贴板模式不连点：生成后回聊天页长按粘贴、自己点发送，" +
+            stopWork(
+                if (demoActive) "演示停下：这个平台走剪贴板交付，没法代发（草稿不在输入框里）"
+                else "剪贴板模式不连点：生成后回聊天页长按粘贴、自己点发送，" +
                     "要处理下一个会话请手动切过去再点「生成下一条」"
             )
             return
@@ -837,7 +1256,7 @@ class CaptureService : AccessibilityService() {
         // 注意：他趣现在**不再**走上面那条剪贴板分支（读降级、写走输入法），
         // 所以这句话要指向"手动逐个处理"，不能再让人去开剪贴板开关。
         if (profile.message.isEmpty()) {
-            stopBatch("这个平台读不到会话列表（他趣这类），连点用不了 —— 手动点「生成下一条」，发完自己切下一个会话")
+            stopWork("这个平台读不到会话列表（他趣这类），连点和演示都用不了 —— 手动点「生成下一条」，发完自己切下一个会话")
             return
         }
         val dedup = com.autoreply.app.core.guard.ReplyDedup(this)
@@ -860,7 +1279,11 @@ class CaptureService : AccessibilityService() {
         }
         // 每一步都留一行：出问题时能看出"卡在谁身上、还剩几个"，
         // 而不是只看到一句"已写入"反复出现。
-        logAuto("连点：剩 $batchLeft 个 · 「${peer.ifEmpty { "（读不到昵称）" }}」")
+        if (demoActive) {
+            logAuto("演示：已发 $demoSent/$demoLimit · 「${peer.ifEmpty { "（读不到昵称）" }}」")
+        } else {
+            logAuto("连点：剩 $batchLeft 个 · 「${peer.ifEmpty { "（读不到昵称）" }}」")
+        }
 
         val lastOther = messages.lastOrNull { it.fromOther }
         val pendingHere = lastOther != null &&
@@ -869,7 +1292,28 @@ class CaptureService : AccessibilityService() {
                 selfText = messages.lastOrNull { !it.fromOther }?.text.orEmpty(),
             )
 
-        if (pendingHere) {
+        // 演示：一个会话只回一条，回完立刻走。
+        //
+        // 不这么做的话，对方秒回一句就又被当成"还有没接的话"，
+        // 于是整场演示停在这一个人身上，永远轮不到下一个会话 ——
+        // 看起来就是"卡住了"，而这恰恰是演示最不该出现的状态。
+        //
+        // 两条判据：读得到昵称就按昵称认人；读不到（profiles.json 没配 peerName）
+        // 就只能按时间 —— 同一平台 5 分钟内不再回。宁可少回一条，
+        // 也不要对着同一个人连发两句，后者在演示里最难解释。
+        val demoSkip = demoActive && when {
+            peer.isNotEmpty() -> peer == demoServedPeer
+            else -> demoServedAt > 0L &&
+                SystemClock.elapsedRealtime() - demoServedAt < DEMO_SAME_PEER_GUARD_MS
+        }
+
+        if (pendingHere && !demoSkip) {
+            // 在生成前就记下来，而不是等发送确认之后：
+            // 填入即视为"这个会话已经服务过"，下一轮 batchStep 就不会再回它。
+            if (demoActive) {
+                demoServedPeer = peer
+                demoServedAt = SystemClock.elapsedRealtime()
+            }
             runAuto(null, manual = true) { r -> afterBatchFill(r) }
             return
         }
@@ -898,7 +1342,10 @@ class CaptureService : AccessibilityService() {
             val lastIsOther = messages.lastOrNull()?.fromOther == true
             val alreadyHandled = com.autoreply.app.core.guard.DraftQueue.size() > 0 ||
                 SystemClock.elapsedRealtime() - lastFillAt < 60_000L
-            if (lastIsOther && !alreadyHandled && platformWait < 3) {
+            // 演示：这个会话已经回过一条了（走到这里说明 demoSkip 生效），
+            // 对方又说了什么也不再等 —— 「一个会话一条，回完就走」是演示的定义。
+            // 不排除的话，这里会白等 3×3 秒才往下走，日志上看着像卡住。
+            if (lastIsOther && !alreadyHandled && platformWait < 3 && !demoActive) {
                 platformWait++
                 logAuto("当前会话还有没接的话，先不换台（第 $platformWait 次确认）")
                 mainHandler.postDelayed({ batchStep() }, 3000L)
@@ -918,6 +1365,15 @@ class CaptureService : AccessibilityService() {
                 return
             }
             nextMiss = 0
+
+            // 演示：这个平台确实没有下一个未读了 → 切下一个平台。
+            //
+            // 放在 3 次重试**之后**：刚发完消息那一下按钮还没渲染出来，
+            // 立刻切平台会把"还有会话"的平台当成"没有"，白切一趟。
+            if (demoActive) {
+                demoRotatePlatform("当前平台没有下一个未读")
+                return
+            }
 
             // **不再自动换平台。**
             //
@@ -962,6 +1418,15 @@ class CaptureService : AccessibilityService() {
         // 否则会把 A 会话的第二句发给 B
         com.autoreply.app.core.guard.DraftQueue.clear()
 
+        // 演示：换了一个新会话，"这个会话已经回过一条"的标记清零；
+        // 同时清掉"本轮看过哪些平台"—— 这台平台上又有活干了，
+        // 之后再轮转时要重新按顺序看一圈。
+        if (demoActive) {
+            demoServedPeer = ""
+            demoServedAt = 0L
+            demoTriedPkgs.clear()
+        }
+
         // 等会话渲染完再读。太短会读到上一个会话的残留节点，
         // 800~1200ms 是实测能稳定读到新会话内容的区间。
         mainHandler.postDelayed({
@@ -977,7 +1442,11 @@ class CaptureService : AccessibilityService() {
             if (afterPeer.isNotEmpty() && afterPeer == peer) {
                 nextMiss++
                 if (nextMiss > nextMissLimit) {
-                    stopBatch("连点停下：点了「下一个未读」但还停在「$peer」，按钮没反应")
+                    if (demoActive) {
+                        demoRotatePlatform("点了「下一个未读」但会话没换（按钮没反应）")
+                    } else {
+                        stopBatch("连点停下：点了「下一个未读」但还停在「$peer」，按钮没反应")
+                    }
                 } else {
                     logAuto("点了「下一个未读」但会话没换，重试（第 $nextMiss 次）")
                     mainHandler.postDelayed({ batchStep() }, 700L)
@@ -1007,7 +1476,12 @@ class CaptureService : AccessibilityService() {
      */
     private fun afterBatchFill(result: ReplyRunner.Result) {
         if (result.needsIme) {
-            stopBatch("填不进去：默认输入法不是「简输入」—— 回 App 点「切换输入法」选它")
+            stopWork("填不进去：默认输入法不是「简输入」—— 回 App 点「切换输入法」选它")
+            return
+        }
+        // 演示：填完不是等人按，是自己按。护栏全在 armDemoSend 里。
+        if (demoActive) {
+            armDemoSend()
             return
         }
         armBatchWatchdog()
@@ -1037,6 +1511,15 @@ class CaptureService : AccessibilityService() {
     /** 检测到真的发了新消息时推进连点。 */
     private fun onBatchSent() {
         if (!batchActive) return
+        // 演示：这可能是我们刚替人点的那一条。交给 demoConfirmSent 统一计数，
+        // 它和"输入框已清空"是两条判据，靠 demoPendingSend 保证只算一次。
+        //
+        // 不是我们点的那条（demoPendingSend=false）就忽略 —— 演示期间人手动发的
+        // 消息不该让程序以为"该切下一个会话了"，那会把正在等的发送确认搅乱。
+        if (demoActive) {
+            if (demoPendingSend) demoConfirmSent("消息列表出现了我方新气泡")
+            return
+        }
         batchWatchdog?.let { mainHandler.removeCallbacks(it) }
         batchWatchdog = null
         batchLeft--
@@ -1066,7 +1549,11 @@ class CaptureService : AccessibilityService() {
      */
     fun scheduleNextSegment() {
         if (com.autoreply.app.core.guard.DraftQueue.size() == 0) return
-        if (batchActive) return // 连点有自己的看门狗，别重复
+        // 连点有自己的看门狗，别重复。
+        // **但演示要它** —— 演示里 batchActive 也是 true，如果这里一起 return，
+        // 分条的第二段就再也没人填：发送确认之后主循环会切走会话，
+        // 切会话时 DraftQueue 被清掉，表现就是"演示里每条回复只说半句"。
+        if (batchActive && !demoActive) return
         nextSegmentTask?.let { mainHandler.removeCallbacks(it) }
         nextSegmentTask = null
         // 间隔可调（设置页「发出上一句后，最快几秒填下一句」）。下限 2 秒防 0。
@@ -1191,7 +1678,10 @@ class CaptureService : AccessibilityService() {
             }
         )
         // 新的一段等于重新开始等发送，看门狗要重新计时
-        if (batchActive) armBatchWatchdog()
+        if (batchActive) {
+            // 演示：下一段也是自己点发送，不是等人按
+            if (demoActive) armDemoSend() else armBatchWatchdog()
+        }
         // 队列里还有就为它排兜底。
         //
         // 不排的话，第三段只能靠"检测到发送"这一条路 ——

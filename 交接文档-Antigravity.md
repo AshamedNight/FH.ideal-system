@@ -11,8 +11,9 @@
 - **形态**：Android 社交平台自动回复辅助 App（Kotlin，支持心遇 / 同城夜聊 / 爱聊 / 伊对 / 他趣 / 觅友 / 抖音），通过无障碍服务读屏 + 自带极简输入法（`AutoReplyImeService`）写入草稿；他趣/觅友等摘树且 `FLAG_SECURE` 平台走通知 + 复制即触发 + 自记账降级链路。
 - **产品铁律**：
   1. **永远不代点发送文字**（只填草稿，发送由人点）；语音条采用 `dispatchGesture` 长按平台「按住 说话」录用户真声。
+     唯一例外是 2026-12-04 加的「全自动演示」：默认关、开时二次确认、有条数/时长双闸，只在自动演示整条链路时用（见 README「关于全自动演示」）。除此之外任何新增功能都不许碰发送。
   2. **零第三方依赖**：不引 androidx / Material / OkHttp / Gson，网络/JSON/SQLite/UI 全部用 Android 原生 API。
-  3. **本机无 JDK / Android SDK**：无法本地编译，出包走 GitHub Actions；**任何改码后必须跑完所有静态与逻辑预检**（`tools/precheck.sh` 已扩至 **31 步**；Windows 沙箱内 MSYS bash 可能受限，可直接用 `python` 跑全部 `tools/check_*.py`、`tools/verify_*.py`、`voice_profile.py`、`reply_rate.py --selfcheck`、`export_voice_golden.py --check`、`persona_forge.py --selfcheck` 及 dump 校验）。
+  3. **本机无 JDK / Android SDK**：无法本地编译，出包走 GitHub Actions；**任何改码后必须跑完所有静态与逻辑预检**（`tools/precheck.sh` 已扩至 **36 步**；Windows 沙箱内 MSYS bash 可能受限，可直接用 `python` 跑全部 `tools/check_*.py`、`tools/verify_*.py`、`voice_profile.py`、`reply_rate.py --selfcheck`、`export_voice_golden.py --check`、`persona_forge.py --selfcheck` 及 dump 校验）。
   4. **Kotlin 编译期高频踩坑（无本地编译必须人眼核对）**：
      - SQLite `selectionArgs` 中时间戳/数字必须显式 `.toString()`，写库走后台线程；
      - **带尾随 lambda 的函数（如 `runOnce(..., onDone = ...)`）新增默认参数必须放在 lambda 参数之前**，否则所有 `{ r -> ... }` 调用方都会类型不匹配；

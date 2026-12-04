@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.app.Activity
+import android.app.AlertDialog
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
@@ -211,6 +212,7 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btn_next).setOnClickListener { runNextAndFill() }
         findViewById<Button>(R.id.btn_delayed).setOnClickListener { runDelayedFill() }
         findViewById<Button>(R.id.btn_batch).setOnClickListener { toggleBatch() }
+        findViewById<Button>(R.id.btn_demo).setOnClickListener { toggleDemo() }
     }
 
     /**
@@ -749,10 +751,54 @@ class MainActivity : Activity() {
     }
 
     /**
+     * 全自动演示：生成 → 替你点发送 → 切下一个会话 → 这个平台没了切下一个平台。
+     *
+     * 和「连点」唯一的区别就是**发送由谁按**，而那正是整个流程里风险最高的一步：
+     * 内容不合适、认错会话、把第二段发给下一个人 —— 发出去就撤不回来。
+     *
+     * 所以这里必须弹一次确认，把"会发生什么"逐条写出来。不能省成一句 toast：
+     * 用户点的是「演示」，不等于他同意"让这个 App 替我说话"。
+     *
+     * 真正的护栏在服务里（条数 + 时长 + 每步失败就停），这里只负责让人知情。
+     */
+    private fun toggleDemo() {
+        val service = CaptureService.instance
+        if (service == null) {
+            toast("读屏没开")
+            return
+        }
+        if (service.demoActive) {
+            service.stopDemo("演示已手动停止")
+            output.text = "演示已停止。"
+            refresh()
+            return
+        }
+        val maxSends = config.demoMaxSends
+        val maxMinutes = config.demoMaxMinutes
+        AlertDialog.Builder(this)
+            .setTitle(R.string.demo_confirm_title)
+            .setMessage(getString(R.string.demo_confirm_body, maxSends, maxMinutes))
+            .setPositiveButton("开始") { _, _ ->
+                service.startDemo(maxSends)
+                output.text = buildString {
+                    append("演示开始：最多 $maxSends 条 / $maxMinutes 分钟\n\n")
+                    append("流程：当前会话有没回的就回一条 → 替你点发送 → 切下一个会话 → ")
+                    append("这个平台没有未读了就切下一个平台\n")
+                    append("遇到找不到「发送」按钮、输入框是空的、填不进去，都会立刻停下并说明原因。\n")
+                    append("随时点「停止演示」。")
+                }
+                refresh()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /**
      * 连点：切下一个未读 → 填草稿 → 你点发送 → 自动切下一个。
      *
      * **刻意不做成"自动发送"。** 发送是这条链上唯一有对外后果、且不可撤销的动作，
      * 必须留在人手里；连点只自动化"切会话 + 写草稿"这些没有后果的部分。
+     * 需要连发送一起自动化的是「演示」（[toggleDemo]），那是另一个入口、另一套护栏。
      *
      * 也不用定时器：每一步的推进信号是"你真的发出去了"，
      * 间隔来自你的手速，天然不规则 —— 固定间隔的循环是最容易被识别的行为。
@@ -1062,6 +1108,7 @@ class MainActivity : Activity() {
         }
         gate(R.id.btn_ask, com.autoreply.app.core.Feature.DATA_QA)
         gate(R.id.btn_batch, com.autoreply.app.core.Feature.BATCH)
+        gate(R.id.btn_demo, com.autoreply.app.core.Feature.DEMO)
         gate(R.id.btn_dump, com.autoreply.app.core.Feature.DUMP)
         gate(R.id.btn_copy, com.autoreply.app.core.Feature.DUMP)
         gate(R.id.btn_probe, com.autoreply.app.core.Feature.DUMP)
@@ -1215,8 +1262,17 @@ class MainActivity : Activity() {
         val ps = PacerGuard(this, config).status()
         val sendLine = "已发 ${ps.usedThisHour}/${ps.hourlyCap} 条 · 连续 ${ps.burstCount}/${ps.burstLimit}"
 
-        // 连点按钮的文字要跟着服务里的状态走 —— 用户切回来看时得知道还在不在跑
-        val batchActive = CaptureService.instance?.batchActive == true
+        // 连点/演示按钮的文字要跟着服务里的状态走 —— 用户切回来看时得知道还在不在跑。
+        // 演示期间 batchActive 也是 true（共用同一个心跳），所以要先判演示，
+        // 否则两个按钮同时显示"停止"，分不清按下去停的是哪个。
+        val demoActive = CaptureService.instance?.demoActive == true
+        val demoBtn = findViewById<Button>(R.id.btn_demo)
+        demoBtn.text = if (demoActive) {
+            getString(R.string.btn_demo_stop)
+        } else {
+            getString(R.string.btn_demo)
+        }
+        val batchActive = CaptureService.instance?.batchActive == true && !demoActive
         findViewById<Button>(R.id.btn_batch).text = if (batchActive) {
             getString(R.string.btn_batch_stop)
         } else {

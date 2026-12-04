@@ -113,8 +113,36 @@ check(minimal and len(re.findall(r"Feature\.[A-Z_]+", minimal.group(1))) <= 4,
       "「基础」档最多 4 项（再多就不叫基础了）")
 check(daily and "DEBUG" in daily.group(1),
       "「日常」档把调试组排除在外")
-check(allp and allp.group(1).strip().startswith("true"),
-      "「全开」档真的是全开")
+
+# 「全开」原来的判据是"表达式以 true 开头"。加演示模式之后这条不成立了：
+# 演示会**替你点发送**，点一次"全部开启"顺手打开它，等于用一个便利按钮
+# 换掉一个会自己发消息的开关。所以允许豁免，但豁免必须满足三条：
+#   1. 白名单里的（目前只有 DEMO）；
+#   2. 枚举里真的写了 onByDefault = false；
+#   3. 不是"顺手"写错 —— 表达式里出现 `!= Feature.X` 就必须真在枚举里声明关。
+ALLOW_EXEMPT = {"DEMO"}
+
+
+def enum_block(name):
+    m = re.search(r"\n\s+" + name + r"\(\n(.*?)\n\s+\),", src, re.S)
+    return m.group(1) if m else ""
+
+
+all_expr = allp.group(1).strip() if allp else ""
+if all_expr.startswith("true"):
+    check(True, "「全开」档真的是全开")
+else:
+    exempt = re.findall(r"!=\s*Feature\.([A-Z_]+)", all_expr)
+    unknown = [e for e in exempt if e not in ALLOW_EXEMPT]
+    not_off = [e for e in exempt if "onByDefault = false" not in enum_block(e)]
+    if unknown:
+        check(False, f"「全开」档豁免了不该豁免的项：{unknown}")
+    elif not_off:
+        check(False, f"「全开」档豁免了 {not_off}，但它们没有显式 onByDefault = false")
+    elif not exempt:
+        check(False, "「全开」档既不是 true，也没有可识别的豁免项（写法变了？）")
+    else:
+        check(True, "「全开」档只豁免了默认关的危险项：" + "、".join(sorted(exempt)))
 
 # 默认全开其实是对的：老用户升级后行为不变，不能替他把在用的按钮藏起来。
 # 但那样插件页就没有"默认起点"，所以必须有一个真的很少的预设当落点，

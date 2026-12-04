@@ -179,6 +179,32 @@ class AppConfig(context: Context) {
             .apply()
 
     /**
+     * 演示模式一轮最多**发出去**几条。到达就停。
+     *
+     * 这个模式会代替你点发送 —— 全套流程里唯一有对外后果、且撤不回来的动作。
+     * 所以它必须有一个写死的数字上限。这个上限防的不是平台，是"忘了关"：
+     * 演示演示着人走了，剩下的时间它会一直替你说下去。
+     *
+     * 默认 30，范围 1~200。按"发送成功"计数，不是按填草稿计数 ——
+     * 填了没发出去不算，否则失败几次就把额度耗完了。
+     */
+    var demoMaxSends: Int
+        get() = sp.getInt(KEY_DEMO_MAX_SENDS, 30).coerceIn(1, 200)
+        set(value) = sp.edit().putInt(KEY_DEMO_MAX_SENDS, value.coerceIn(1, 200)).apply()
+
+    /**
+     * 演示模式最长跑几分钟。默认 90，范围 5~480。
+     *
+     * 和条数上限是两道独立的闸：卡住不动的时候条数永远不会涨，
+     * 只有时长能把这种"看起来在跑、其实没动"的情况收掉。
+     */
+    var demoMaxMinutes: Int
+        get() = sp.getInt(KEY_DEMO_MAX_MINUTES, 90).coerceIn(5, 480)
+        set(value) = sp.edit()
+            .putInt(KEY_DEMO_MAX_MINUTES, value.coerceIn(5, 480))
+            .apply()
+
+    /**
      * 手动指定「现在是什么时候」。空 = 跟系统时钟。
      *
      * 用途：测试不同时段的说话方式（上午 / 下午 / 晚上 / 深夜），
@@ -689,6 +715,8 @@ class AppConfig(context: Context) {
         private const val KEY_COOLDOWN_MIN = "cooldown_min"
         private const val KEY_GAP_SEC = "gap_sec"
         private const val KEY_BATCH_SIZE = "batch_size"
+        private const val KEY_DEMO_MAX_SENDS = "demo_max_sends"
+        private const val KEY_DEMO_MAX_MINUTES = "demo_max_minutes"
         private const val KEY_DRILL = "drill_mode"
         private const val KEY_DRILL_NUDGE = "drill_nudge"
         private const val KEY_IME_EXPANDED = "ime_expanded"
