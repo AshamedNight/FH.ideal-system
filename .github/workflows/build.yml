@@ -128,14 +128,44 @@ jobs:
         # 只写 Summary 的话用户还得去找那个区块；写到 stdout 后，
         # 日志最后几行直接就是错误，翻都不用翻。
         run: |
+          set +e
+          LOG=/tmp/build.log
+          [ -f "$LOG" ] || LOG=/dev/null
+
           {
             echo '## 构建失败：编译器输出'
             echo ''
             echo '```'
-            grep -E '^e: |^\* What went wrong|^> [A-Z]' /tmp/build.log | head -40 \
+            grep -E '^e: |^\* What went wrong|^> [A-Z]' "$LOG" | head -40 \
               || echo '（没匹配到 e: 行，请展开上面的完整日志）'
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # 再把前几条错误以 annotation 的形式发一遍。
+          #
+          # 为什么非要这么绕：Actions 的完整日志**要登录才看**（页面上那句
+          # "Sign in for the full log view"），而排查的人未必有登录态 ——
+          # 结果就是 run 页面上只剩一句「Process completed with exit code 1」，
+          # 等于什么信息都没有，只能靠猜。annotation 是公开可读的，
+          # 把错误写这里，不用登录也能一眼看到是哪一行。
+          emit() {
+            n=0
+            while IFS= read -r l; do
+              n=$((n + 1))
+              [ "$n" -gt 8 ] && break
+              echo "::error::$l"
+            done
+          }
+          grep -E '^e: |^\* What went wrong|^> [A-Z]' "$LOG" 2>/dev/null | emit
+
+          # 一条 e: 都没有，说明不是 Kotlin 编译失败 —— 多半是 lint（它不给
+          # e: 行）或 Gradle 配置阶段炸了。这时把日志尾部当线索发出去，
+          # 否则又回到"只有 exit code 1"。
+          if ! grep -qE '^e: ' "$LOG" 2>/dev/null; then
+            echo "::error::没有 e: 行 —— 不是 Kotlin 编译失败，可能是 lint 或 Gradle 配置；附日志尾部"
+            tail -15 "$LOG" 2>/dev/null | emit
+          fi
+          exit 0
 
       - uses: actions/upload-artifact@v4
         with:
