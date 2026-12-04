@@ -136,8 +136,8 @@ jobs:
             echo '## 构建失败：编译器输出'
             echo ''
             echo '```'
-            grep -E '^e: |^\* What went wrong|^> [A-Z]' "$LOG" | head -40 \
-              || echo '（没匹配到 e: 行，请展开上面的完整日志）'
+            grep -E '^e: ' "$LOG" | head -40 \
+              || sed -n '/^\* What went wrong/,/^\* Try:/p' "$LOG" | head -40
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -146,8 +146,7 @@ jobs:
           # 为什么非要这么绕：Actions 的完整日志**要登录才看**（页面上那句
           # "Sign in for the full log view"），而排查的人未必有登录态 ——
           # 结果就是 run 页面上只剩一句「Process completed with exit code 1」，
-          # 等于什么信息都没有，只能靠猜。annotation 是公开可读的，
-          # 把错误写这里，不用登录也能一眼看到是哪一行。
+          # 等于什么信息都没有，只能靠猜。annotation 是公开可读的。
           emit() {
             n=0
             while IFS= read -r l; do
@@ -156,14 +155,22 @@ jobs:
               echo "::error::$l"
             done
           }
-          grep -E '^e: |^\* What went wrong|^> [A-Z]' "$LOG" 2>/dev/null | emit
 
-          # 一条 e: 都没有，说明不是 Kotlin 编译失败 —— 多半是 lint（它不给
-          # e: 行）或 Gradle 配置阶段炸了。这时把日志尾部当线索发出去，
-          # 否则又回到"只有 exit code 1"。
+          # 只发 `e: ` 行。
+          #
+          # 上一版把 `^> [A-Z]` 也算进来了，想顺带看看失败在哪个 Task 上，
+          # 结果 Gradle 每执行一个 task 就打一行 `> Task :app:xxx`，8 个名额
+          # 全被它们吃光，真正的 e: 行一行都没露出来 —— 拿到 9 条 annotation
+          # 全是 "> Task :app:preBuild"。**噪声和信号混在同一个 grep 里就是这样**。
+          grep -E '^e: ' "$LOG" 2>/dev/null | emit
+
+          # 一条 e: 都没有 = 不是 Kotlin 编译失败（lint / 配置阶段都不给 e: 行）。
+          # 这时发 Gradle 的失败原因段，再附日志尾部 —— 否则又只剩一个 exit code。
           if ! grep -qE '^e: ' "$LOG" 2>/dev/null; then
-            echo "::error::没有 e: 行 —— 不是 Kotlin 编译失败，可能是 lint 或 Gradle 配置；附日志尾部"
-            tail -15 "$LOG" 2>/dev/null | emit
+            echo "::error::没有 e: 行 —— 不是 Kotlin 编译失败，附 Gradle 失败原因"
+            sed -n '/^\* What went wrong/,/^\* Try:/p' "$LOG" 2>/dev/null | emit
+            echo "::error::--- 日志尾部 ---"
+            tail -6 "$LOG" 2>/dev/null | emit
           fi
           exit 0
 
