@@ -238,8 +238,9 @@ class StudioActivity : Activity() {
             请只根据「我」的真实发言，反推一份用于人设工坊的 JSON，严格遵守以下规则：
             1. 绝不编造聊天记录里没提过的事实（年龄、城市、职业、宠物、经历）。没有提到就留空数组 [] 或不写该锚点。
             2. 严禁写「开朗、温柔、松弛、自然、接地气、幽默风趣」这类空泛形容词；每条都必须是具体事实、具体态度或「遇到 X 就 Y」的行为守则。
-            3. few_shot 里的回答必须保留「我」原本的口语习惯、字数和标点，不要改写成书面语或客服话术，挑 10~20 组覆盖不同情绪和场景的代表性问答。
-            4. 严格只输出一个合法 JSON 对象，不要附加任何解释或 Markdown 标题，字段结构如下：
+            3. few_shot 里的回答必须保留「我」原本的口语习惯、字数和标点，不要改写成书面语或客服话术，挑 8~14 组覆盖不同情绪和场景的代表性问答（别贪多，太多了 JSON 会写不完被截断）。
+            4. 每一条都要短：stories / opinions / humor / rules 各不超过 8 条，每条不超过 40 字。宁可少而准，不要为了填满字段凑字数。
+            5. 严格只输出一个合法 JSON 对象，不要附加任何解释或 Markdown 标题，字段结构如下：
             {
               "anchors": [{"k": "称呼", "v": "..."}, {"k": "常驻", "v": "..."}],
               "stories": ["具体生活碎片..."],
@@ -271,14 +272,20 @@ class StudioActivity : Activity() {
                     proxyUrl = cfg.llmProxy,
                     timeoutMs = 60_000,
                 )
-                val res = client.chat(
-                    messages = listOf(
-                        LlmClient.Message("system", systemPrompt),
-                        LlmClient.Message("user", userPrompt),
-                    ),
-                    maxTokens = 2200,
-                    temperature = 0.35,
+                val messages = listOf(
+                    LlmClient.Message("system", systemPrompt),
+                    LlmClient.Message("user", userPrompt),
                 )
+                // 3200 是一份「8~14 组问答 + 各段若干条」的中文 JSON 大概需要的量。
+                // 之前 2200 经常不够 —— 表现就是"模型没有返回合法 JSON"，其实是写不完。
+                var maxTokens = 3200
+                var res = client.chat(messages = messages, maxTokens = maxTokens, temperature = 0.35)
+                // 有些中转/小模型 max_tokens 上限只有 2048，超了直接 400 而不是截断。
+                // 这种情况不该让用户去猜设置 —— 降一档再试一次。
+                if (res is LlmClient.Result.Err && looksLikeTokenLimit(res.reason)) {
+                    maxTokens = 1600
+                    res = client.chat(messages = messages, maxTokens = maxTokens, temperature = 0.35)
+                }
                 when (res) {
                     is LlmClient.Result.Err -> postExtractResult(false, res.reason)
                     is LlmClient.Result.Ok -> {
@@ -287,7 +294,7 @@ class StudioActivity : Activity() {
                         }
                         val jsonStr = extractJsonObject(res.text)
                         if (jsonStr == null) {
-                            postExtractResult(false, "模型没有返回合法 JSON（片段：${res.text.take(60)}）")
+                            postExtractResult(false, explainExtractFailure(res, maxTokens))
                         } else {
                             postExtractResult(true, jsonStr)
                         }
@@ -301,14 +308,159 @@ class StudioActivity : Activity() {
         }.start()
     }
 
-    /** 从模型输出里剥掉代码围栏，抠出最外层合法 JSON 对象。 */
+    /** 服务端因为 max_tokens 太大而拒了这次请求（而不是因为 Key / 地址）。 */
+    private fun looksLikeTokenLimit(reason: String): Boolean {
+        val r = reason.lowercase()
+        return r.contains("max_tokens") ||
+            r.contains("too many tokens") ||
+            r.contains("maximum context")
+    }
+
+    /**
+     * 把「抠不出 JSON」翻译成能动手改的话。
+     *
+     * 原来只有一句「模型没有返回合法 JSON（片段：前 60 字）」。那句话里的片段
+     * **永远是 JSON 的开头**，看一百遍也看不出是"字数用完了"。而三种原因的
+     * 修法完全相反，必须分清。
+     */
+    private fun explainExtractFailure(res: LlmClient.Result.Ok, maxTokens: Int): String {
+        val n = res.text.length
+        val tail = res.text.takeLast(36).replace('\n', ' ').trim()
+        return when {
+            res.truncated ->
+                "模型写到 $maxTokens tokens 的上限就断了（只写了 $n 字），JSON 没写完。" +
+                    "换一段更短的聊天记录再试，或换一个输出更长的模型 —— 这一点不是设置里能调的。"
+            n < 120 ->
+                "模型只回了 $n 字：「${res.text.replace('\n', ' ')}」。" +
+                    "它多半不肯按这个格式答。先点「纯本地填入工坊」拿到规则版，再决定要不要换模型。"
+            else ->
+                "模型写了 $n 字，但不是合法 JSON（末尾：「$tail」）。" +
+                    "先点「纯本地填入工坊」拿基础结果，再手工补几条，通常比反复重试划算。"
+        }
+    }
+
+    /**
+     * 从模型输出里抠出最外层 JSON 对象。**被截断也要能救回来**。
+     *
+     * 三件事按顺序做：
+     * 1. 去掉 Markdown 围栏和前后废话，从第一个 `{` 开始；
+     * 2. 直接解析（顺手清掉全角引号）—— 大多数情况到这就成功；
+     * 3. 失败就当它被截断：从后往前找**元素边界**（字符串外的 `}` `]` `,`），
+     *    截到那里再补全括号。丢掉的是最后半条不完整内容，前面都留着，
+     *    而不是整份作废。
+     *
+     * 为什么值得这么费劲：提炼一次要等十几秒、还要花钱。只因为最后一个
+     * 数组没闭合就把整份扔掉，等于白花 —— 而且用户完全不知道发生了什么。
+     */
     private fun extractJsonObject(raw: String): String? {
-        val trimmed = raw.trim()
-        val start = trimmed.indexOf('{')
-        val end = trimmed.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        val sub = trimmed.substring(start, end + 1)
-        return runCatching { JSONObject(sub).toString() }.getOrNull()
+        val s = raw.trim()
+        val start = s.indexOf('{')
+        if (start < 0) return null
+        val body = s.substring(start)
+            .replace("```json", "")
+            .replace("```JSON", "")
+            .replace("```", "")
+            // 模型偶尔把键值里的引号写成全角，JSONObject 会直接抛
+            .replace('\u201c', '"')
+            .replace('\u201d', '"')
+
+        normalizeJson(body)?.let { return it }
+        normalizeJson(body.trimEnd().trimEnd(','))?.let { return it }
+
+        // 按 cutPoints 给的顺序试：元素边界优先，同组内从后往前（保留尽可能多的内容）。
+        for (cut in cutPoints(body)) {
+            val fixed = closeJson(body.substring(0, cut)) ?: continue
+            normalizeJson(fixed)?.let { return it }
+        }
+        return null
+    }
+
+    /** 解析成功且至少有一个字段才算数（`{}` 语法合法但没意义）。 */
+    private fun normalizeJson(text: String): String? {
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        if (o.length() == 0) return null
+        return o.toString()
+    }
+
+    /**
+     * 可以安全截断的位置，**元素边界优先**。
+     *
+     * 先给 `}` `]` 之后（那之前的内容是完整的），再给 `,` 之后。两组各自
+     * 从后往前 —— 尽量多留内容。
+     *
+     * 为什么不混在一起按位置排：`{"k":"年龄","v":"2` 这类截断，位置最靠后的
+     * 候选是"年龄"后面那个逗号，混排会先命中它，于是救出一条**只有 key
+     * 没有值**的锚点。JSON 是合法的，数据是脏的 —— 这种比直接失败更难发现。
+     *
+     * 只认字符串外部的位置：`"a,b"` 里的逗号不能当截断点，所以要先跟一遍
+     * 引号状态，不能直接 `indexOf`。
+     */
+    private fun cutPoints(s: String): List<Int> {
+        val boundary = ArrayList<Int>()
+        val comma = ArrayList<Int>()
+        var inStr = false
+        var esc = false
+        for (i in s.indices) {
+            val c = s[i]
+            if (inStr) {
+                when {
+                    esc -> esc = false
+                    c == '\\' -> esc = true
+                    c == '"' -> inStr = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inStr = true
+                    '}', ']' -> boundary.add(i + 1)
+                    ',' -> comma.add(i + 1)
+                }
+            }
+        }
+        return boundary.asReversed() + comma.asReversed()
+    }
+
+    /**
+     * 给一段被截断的 JSON 补齐闭合符。
+     *
+     * 扫一遍就知道缺什么：`{` `[` 入栈，`}` `]` 出栈，最后把栈里的反向补上。
+     * 括号对不上（比如多了一个 `}`）就返回 null，交给下一个候选点 —— 硬补
+     * 出来的东西解析会失败，白算。
+     */
+    private fun closeJson(prefix: String): String? {
+        val stack = ArrayDeque<Char>()
+        var inStr = false
+        var esc = false
+        for (c in prefix) {
+            if (inStr) {
+                when {
+                    esc -> esc = false
+                    c == '\\' -> esc = true
+                    c == '"' -> inStr = false
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inStr = true
+                '{' -> stack.addLast('}')
+                '[' -> stack.addLast(']')
+                '}', ']' -> {
+                    if (stack.isEmpty()) return null
+                    if (stack.removeLast() != c) return null
+                }
+            }
+        }
+        val sb = StringBuilder(prefix)
+        if (inStr) sb.append('"')
+        while (stack.isNotEmpty()) {
+            val close = stack.removeLast()
+            // 补之前先吃掉结尾的逗号：`[1,2,` 要补成 `[1,2]`，
+            // 补成 `[1,2,]` 是非法 JSON —— 这一条是最容易漏的。
+            while (sb.isNotEmpty() && (sb.last() == ',' || sb.last().isWhitespace())) {
+                sb.deleteCharAt(sb.length - 1)
+            }
+            sb.append(close)
+        }
+        return sb.toString()
     }
 
     private fun postExtractResult(ok: Boolean, payload: String) {

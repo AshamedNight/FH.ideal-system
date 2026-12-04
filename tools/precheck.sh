@@ -383,9 +383,20 @@ else
     say "  （没有 node，跳过）"
 fi
 
+say "== 33. 工坊模型提炼的 JSON 修复 =="
+# 用户报的「模型没有返回合法 JSON」多半是 max_tokens 撞顶被截断，
+# 而报错里那段"片段"永远是 JSON 开头，看不出真原因。
+# 这一步跑 11 个语义用例（截断在数组中间 / 字符串中间 / 只剩开头），
+# 再查 Kotlin 侧的调用顺序与 finish_reason 透传 —— 只查名字会假绿。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_json_repair.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」「开场白续发」「素材落位」「引用完整性」「预设档案柜」「工坊字段归属」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」「开场白续发」「素材落位」「引用完整性」「预设档案柜」「工坊字段归属」「提炼 JSON 修复」，其余类型错误仍只能靠 CI。"

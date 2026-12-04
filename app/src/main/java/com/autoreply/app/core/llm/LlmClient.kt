@@ -35,8 +35,24 @@ class LlmClient(
 ) {
 
     sealed class Result {
-        /** [inputTokens]/[outputTokens] 来自服务端返回的 usage，网关不返回时为 0。 */
-        data class Ok(val text: String, val inputTokens: Int = 0, val outputTokens: Int = 0) : Result()
+        /**
+         * [inputTokens]/[outputTokens] 来自服务端返回的 usage，网关不返回时为 0。
+         *
+         * [finishReason] 是服务端的 `finish_reason`，`length` 表示**撞上 max_tokens
+         * 被截断**。这个字段存在的唯一理由是让调用方能分清"模型不听话"和
+         * "我给的额度不够"——两者的修法完全相反，而原来这两种情况在
+         * 上层看到的都是"内容不完整"，只能靠猜。
+         */
+        data class Ok(
+            val text: String,
+            val inputTokens: Int = 0,
+            val outputTokens: Int = 0,
+            val finishReason: String = "",
+        ) : Result() {
+            /** 输出撞上 max_tokens 被截断（内容不完整，不是模型写错）。 */
+            val truncated: Boolean get() = finishReason.equals("length", true)
+        }
+
         data class Err(val reason: String) : Result()
     }
 
@@ -156,13 +172,14 @@ class LlmClient(
             }
 
             val json = JSONObject(raw)
-            val text = json
-                .optJSONArray("choices")
-                ?.optJSONObject(0)
+            val choice = json.optJSONArray("choices")?.optJSONObject(0)
+            val text = choice
                 ?.optJSONObject("message")
                 ?.optString("content")
                 ?.trim()
                 .orEmpty()
+            // stop / length / content_filter。取不到就是空串，不编。
+            val finish = choice?.optString("finish_reason").orEmpty()
 
             // 用量。OpenAI 兼容接口都会带 usage，带上它才能回答
             // "这么测下去要花多少钱" —— 靠估算永远不如看真实数字。
@@ -171,7 +188,7 @@ class LlmClient(
             val inTok = usage?.optInt("prompt_tokens", 0) ?: 0
             val outTok = usage?.optInt("completion_tokens", 0) ?: 0
 
-            if (text.isEmpty()) Result.Err("返回里没有 content") else Result.Ok(text, inTok, outTok)
+            if (text.isEmpty()) Result.Err("返回里没有 content") else Result.Ok(text, inTok, outTok, finish)
         } catch (e: Exception) {
             Result.Err("请求失败：${explain(e)}")
         } finally {

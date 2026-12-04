@@ -30,6 +30,7 @@ AppConfig.kt:484:1 Unclosed comment
 只做这三件事，不做 Kotlin 语法分析（那件事用 Python 做不可靠，会淹没在误报里）。
 """
 import os
+import re
 import sys
 
 ROOTS = ["app/src/main"]
@@ -151,6 +152,90 @@ def scan_continuation(raw):
     return problems
 
 
+def scan_unclosed_strings(raw):
+    """报「行末还停在普通字符串里」的行号。
+
+    原来用的是"这行双引号个数是奇数"，两个反例都能让它错：
+    - 字符字面量 `'"'`（写 JSON 修复时满地都是）→ 假红
+    - `append(" a=\\"").append('"')`（转义 + 字符字面量混写）→ 假绿
+
+    靠运气的判据最后总会假绿或假红一次。这里按 Kotlin 的词法逐字符走一遍：
+    普通字符串 / 三引号原始字符串 / 字符字面量 / 行注释 / 可嵌套块注释，
+    只报"换行时还停在普通字符串里"——那才是 `Expecting '"'` 的真成因。
+    """
+    problems = []
+    i, n, line = 0, len(raw), 1
+    in_str = in_raw = in_char = in_line = False
+    block = 0
+    while i < n:
+        c = raw[i]
+        nxt = raw[i + 1] if i + 1 < n else ""
+        if c == "\n":
+            if in_str or in_char:
+                problems.append(line)
+            in_str = in_char = in_line = False
+            line += 1
+            i += 1
+            continue
+        if in_line:
+            i += 1
+            continue
+        if block > 0:
+            if c == "/" and nxt == "*":
+                block += 1
+                i += 2
+                continue
+            if c == "*" and nxt == "/":
+                block -= 1
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_str:
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            i += 1
+            continue
+        if in_raw:
+            if raw[i:i + 3] == '"""':
+                in_raw = False
+                i += 3
+                continue
+            i += 1
+            continue
+        if in_char:
+            if c == "\\":
+                i += 2
+                continue
+            if c == "'":
+                in_char = False
+            i += 1
+            continue
+        if c == "/" and nxt == "/":
+            in_line = True
+            i += 2
+            continue
+        if c == "/" and nxt == "*":
+            block = 1
+            i += 2
+            continue
+        if raw[i:i + 3] == '"""':
+            in_raw = True
+            i += 3
+            continue
+        if c == '"':
+            in_str = True
+        elif c == "'":
+            in_char = True
+        i += 1
+    if in_str or in_char:
+        problems.append(line)
+    return problems
+
+
 def main() -> int:
     bad_chars = []
     bad_strings = []
@@ -175,15 +260,10 @@ def main() -> int:
                     bad_comments.append(f"{path}:{msg}")
                 for msg in scan_continuation(raw):
                     bad_lines.append(f"{path}:{msg}")
-                # 引号数奇数的行 = 这行字符串没闭合（跳过注释和 KDoc 起始行）
-                for i, ln in enumerate(raw.split("\n"), 1):
-                    st = ln.strip()
-                    if st.startswith("//") or st.startswith("*") or st.startswith("/*"):
-                        continue
-                    if '"""' in ln:
-                        continue
-                    if ln.count('"') % 2 == 1:
-                        bad_strings.append(f"{path}:{i} 这行引号没闭合 → {st[:70]}")
+                lines = raw.split("\n")
+                for no in scan_unclosed_strings(raw):
+                    st = lines[no - 1].strip() if 0 < no <= len(lines) else ""
+                    bad_strings.append(f"{path}:{no} 这行引号没闭合 → {st[:70]}")
 
     ok = True
     if bad_chars:
