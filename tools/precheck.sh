@@ -394,9 +394,19 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 34. 问答助手的接线 =="
+# 三处"两边各写一份字符串"的地方：跳转段名、EXTRA_FOCUS、入口三件套。
+# 错了都不报错 —— 点了没反应 / 按钮不出现。段名集合直接从 SettingsActivity
+# 的 section("…") 里读，两边改一边就红。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_help_wiring.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」「开场白续发」「素材落位」「引用完整性」「预设档案柜」「工坊字段归属」「提炼 JSON 修复」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」「开场白续发」「素材落位」「引用完整性」「预设档案柜」「工坊字段归属」「提炼 JSON 修复」「助手接线」，其余类型错误仍只能靠 CI。"

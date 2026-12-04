@@ -503,6 +503,33 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putString(KEY_LLM_PROXY, value.trim()).apply()
 
     /**
+     * 「问答助手」单独用的接口地址 / Key / 模型。
+     *
+     * 为什么要能分开：助手是**纯消耗**（问一次就是一次完整的正文 + 两三千字知识源），
+     * 而生成回复是有产出的。混用一个 Key 时，助手多吃几口额度，回复就会开始报
+     * 「被限流」，用户会以为是回复功能坏了 —— 这条链上隔了三层，很难查。
+     * 留空则回退到上面那一套，不强迫任何人配两份。
+     */
+    var helpBaseUrl: String
+        get() = sp.getString(KEY_HELP_URL, "") ?: ""
+        set(value) = sp.edit().putString(KEY_HELP_URL, value.trim()).apply()
+
+    var helpApiKey: String
+        get() = sp.getString(KEY_HELP_KEY, "") ?: ""
+        set(value) = sp.edit().putString(KEY_HELP_KEY, value.trim()).apply()
+
+    var helpModel: String
+        get() = sp.getString(KEY_HELP_MODEL, "") ?: ""
+        set(value) = sp.edit().putString(KEY_HELP_MODEL, value.trim()).apply()
+
+    /** 实际用哪个接口地址：单独配了就用单独的。 */
+    val helpEffectiveBaseUrl: String get() = helpBaseUrl.ifBlank { llmBaseUrl }
+
+    val helpEffectiveKey: String get() = helpApiKey.ifBlank { llmApiKey }
+
+    val helpEffectiveModel: String get() = helpModel.ifBlank { llmModel }
+
+    /**
      * 剪贴板交付模式：生成结果**只**放进剪贴板，绝不尝试写输入框。
      *
      * 用于输入框对无障碍/输入法都不可见的平台（爱聊这类）。用户多一步
@@ -697,6 +724,9 @@ class AppConfig(context: Context) {
         private const val KEY_LLM_KEY = "llm_key"
         private const val KEY_LLM_MODEL = "llm_model"
         private const val KEY_LLM_PROXY = "llm_proxy"
+        private const val KEY_HELP_URL = "help_url"
+        private const val KEY_HELP_KEY = "help_key"
+        private const val KEY_HELP_MODEL = "help_model"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_CLIPBOARD_ONLY = "clipboard_only"
         private const val KEY_CLIPBOARD_AUTO = "clipboard_auto"

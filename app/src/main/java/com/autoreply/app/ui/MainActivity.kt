@@ -153,6 +153,12 @@ class MainActivity : Activity() {
             startActivity(Intent(this, PluginsActivity::class.java))
         }
 
+        // 问答助手：教人怎么调。和插件同一类入口 —— 偶尔进去一次，所以是小方块。
+        // 它自己也**没有闸门**：唯一用途就是把不会用的人教会，关掉它等于把说明书藏起来。
+        findViewById<Button>(R.id.btn_help).setOnClickListener {
+            startActivity(Intent(this, HelpActivity::class.java))
+        }
+
         // 同城 / 他趣 的输入框对无障碍不可见，只能靠「简输入」这条通道写入。
         // 而大多数人的默认输入法是搜狗/百度 —— 填不进去时最费解的一句话就是
         // 「无障碍填不进去」，其实就是没切输入法。

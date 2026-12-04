@@ -120,6 +120,21 @@ class SettingsActivity : Activity() {
             root.addView(field("llmModel", "模型名", config.llmModel, InputType.TYPE_CLASS_TEXT))
         }
 
+        // 问答助手单独配（可选）。放在模型段后面而不是页尾：用户是从助手的
+        // "还没配模型"那句话被引过来的，他会在这一带找，不会滑到底。
+        if (!config.distributionEnabled) {
+            root.addView(section("问答助手（可选）"))
+            root.addView(note(
+                "首页「问助手」用的模型。三项都留空 = 复用上面那一套，什么都不用填。\n" +
+                    "为什么值得单独配一个 Key：助手每问一次都会带上几千字说明书，是真的吃额度；" +
+                    "和生成回复共用一个 Key 时，问多了会先让回复那边报「被限流」，" +
+                    "而这条链隔着三层，很难想到是助手吃掉的。"
+            ))
+            root.addView(field("helpBaseUrl", "接口地址（留空=复用）", config.helpBaseUrl, InputType.TYPE_TEXT_VARIATION_URI))
+            root.addView(field("helpApiKey", "API Key（留空=复用）", config.helpApiKey, InputType.TYPE_TEXT_VARIATION_PASSWORD))
+            root.addView(field("helpModel", "模型名（留空=复用）", config.helpModel, InputType.TYPE_CLASS_TEXT))
+        }
+
         root.addView(section("风险档位"))
         root.addView(note("档位决定程序能自动做到哪一步。发送永远由你点，任何档位都不会替你发。"))
 
@@ -751,6 +766,20 @@ class SettingsActivity : Activity() {
         }
         pageScroll = scroll
         setContentView(scroll)
+
+        // 从问答助手点「看设置」跳过来时，滚到对应段落。
+        //
+        // 为什么要 post：`scrollToSection` 读的是 `target.top`，那是布局结果。
+        // 刚 setContentView 时还没量过，读到的是 0，于是"跳了但停在顶上" ——
+        // 看起来像跳转没生效，其实只是早了半帧。
+        (intent.getStringExtra(EXTRA_FOCUS) ?: "").takeIf { it.isNotBlank() }?.let { want ->
+            // 「节奏护栏」在默认收起的高级区里。不先展开，滚过去是一片空白。
+            if (findSection(adv, want) != null) {
+                adv.visibility = View.VISIBLE
+                advToggle.text = "收起高级"
+            }
+            scroll.post { scrollToSection(root, want) }
+        }
     }
 
     /** 设置页的滚动容器，导航跳转要用。 */
@@ -871,6 +900,10 @@ class SettingsActivity : Activity() {
             // 这三个输入框在分发模式下根本没建，textOf 会返回空串 ——
             // 无条件写回去等于把配置清空。所以整段一起跳过。
             config.llmModel = textOf("llmModel")
+            // 同上：这三个框也只在非分发版里建
+            config.helpBaseUrl = textOf("helpBaseUrl")
+            config.helpApiKey = textOf("helpApiKey")
+            config.helpModel = textOf("helpModel")
         }
         // 人设（persona / personaJson）不在这里写了：两个输入框已经挪进「话术管理」，
         // 页面里根本没有这两个 key。硬写会把配置清空 —— textOf 对不存在的输入框返回空串。
@@ -1443,4 +1476,15 @@ class SettingsActivity : Activity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    companion object {
+        /**
+         * 「滚到哪一段」的 extra，值是 [section] 的标题原文（如 "节奏护栏"）。
+         *
+         * 用标题而不是新建一套 id：这一页的段是代码里现搭的，没有稳定的 view id，
+         * 而 `findSection` 本来就按标题找（navRow 用的也是它）。多一套映射就多一处
+         * 改段名时忘了同步 —— 那种错不会报错，只会"跳转点了没反应"。
+         */
+        const val EXTRA_FOCUS = "focus_section"
+    }
 }

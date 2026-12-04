@@ -59,4 +59,6 @@
     <string name="btn_ask">问一句</string>
     <string name="btn_plugins">插件</string>
     <string name="title_plugins">插件</string>
+    <string name="btn_help">问助手</string>
+    <string name="title_help">问答助手</string>
 </resources>

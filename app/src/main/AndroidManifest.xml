@@ -92,6 +92,13 @@
             android:name=".ui.AskActivity"
             android:exported="false"
             android:label="@string/title_ask" />
+        <!-- 问答助手：讲怎么调设置、怎么改人设。放在 App 内而不是外链文档 ——
+             文档会跟代码漂，而它的知识源是直接从 Feature / AppConfig 现取的。 -->
+        <activity
+            android:name=".ui.HelpActivity"
+            android:exported="false"
+            android:label="@string/title_help"
+            android:windowSoftInputMode="adjustResize" />
 
         <!--
           读屏服务。eventTypes 只订阅窗口变化，不订阅 typeViewClicked ——

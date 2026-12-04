@@ -164,7 +164,7 @@
     <textarea id="chat_raw" rows="6" placeholder="点上面按钮选 .txt 文件，或者直接把聊天记录粘贴到这里…"></textarea>
     <div class="chatmeta" id="chat_meta" style="display:none"></div>
     <div class="chatacts">
-      <label class="chk"><input type="checkbox" id="chat_merge"> 追加到当前内容（不勾选则覆盖）</label>
+      <label class="chk" title="勾上：现在填的内容留着，只把新提炼的加进去（重复的合并）。不勾：先清空再填。"><input type="checkbox" id="chat_merge"> 保留现在填的内容，只往里加（不勾 = 先清空再加）</label>
       <button id="btn_chat_local" class="primary">纯本地填入工坊（零费用）</button>
       <button id="btn_chat_llm">用已配模型深度提炼（按需）</button>
     </div>

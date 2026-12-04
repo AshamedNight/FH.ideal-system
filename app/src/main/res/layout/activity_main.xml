@@ -350,6 +350,19 @@
                 android:paddingStart="18dp"
                 android:paddingEnd="18dp"
                 android:text="@string/btn_plugins" />
+
+            <!-- 问答助手：「这个数该调多少」「为什么没人回」。它和插件是同一类 ——
+                 装完之后偶尔进一次，不该占整行。 -->
+            <Button
+                android:id="@+id/btn_help"
+                style="@style/OutlineButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:minWidth="0dp"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:text="@string/btn_help" />
         </LinearLayout>
 
         <!-- 「更多」默认收起：调试按钮和运行日志平时用不到，展开会白占一屏。
