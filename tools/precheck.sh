@@ -372,9 +372,20 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 32. 工坊「追加 / 覆盖」的字段归属 =="
+# 行为验证，不是查字符串：把 applyExtractedPersona 的原文抽出来在 node 里跑。
+# 它踩过 —— 不勾「追加」时 `state.extra = {}` 顺手清掉了 boundaries / taboo_words
+# （这两个字段本页不编辑、只负责原样带出去），导出的 json 静默缺两块，
+# 界面上没有任何提示。改成查字符串的话，换个写法就漏，所以这里真跑一遍。
+if command -v node >/dev/null 2>&1; then
+    node tools/verify_studio_merge.js || fail=1
+else
+    say "  （没有 node，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"
     exit 1
 fi
-say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」「开场白续发」「素材落位」「引用完整性」，其余类型错误仍只能靠 CI。"
+say "自检全部通过。注意：只覆盖「必现失败」「漏 import」「缺构造函数」「重复声明」「记忆接缝」「事实抽取」「平台类 import」「心遇抽取」「selectionArgs 类型」「棘轮词表」「插件注册表」「声音指纹」「Kotlin 语法陷阱」「网页判据同步」「声音基线」「工坊接线」「凭据与路径」「开场白续发」「素材落位」「引用完整性」「预设档案柜」「工坊字段归属」，其余类型错误仍只能靠 CI。"

@@ -1280,7 +1280,15 @@ function dedupeFew(arr){
 
 function applyExtractedPersona(data, merge){
   if(!merge){
-    state.extra = {};
+    // 只重置**这次提炼自己产出的那几类**。
+    // 原来这里是 state.extra = {}，把 dialogues / knowledge 一起清是对的（它们会被重填），
+    // 但顺手也清掉了 boundaries / taboo_words —— 这两个字段本页不编辑、只负责原样带出去，
+    // 于是"不勾追加"变成"我手写的禁忌词和边界全没了"，导出的 persona.json 直接缺两块。
+    const keep = {};
+    for(const k of Object.keys(state.extra || {})){
+      if(k !== "dialogues" && k !== "knowledge") keep[k] = state.extra[k];
+    }
+    state.extra = keep;
     state.anchors = [];
     state.stories = [];
     state.opinions = [];
