@@ -480,11 +480,18 @@ class HelpActivity : Activity() {
     ) = Knob(
         key, label, "开/关", why, section,
         now = { if (read(config)) "开" else "关" },
-        exec = { cfg, raw ->
+        exec = mk@{ cfg, raw ->
             val v = when (raw.trim().lowercase()) {
                 "1", "true", "开", "on", "yes" -> true
                 "0", "false", "关", "off", "no" -> false
-                else -> return@boolKnob "「$raw」不是开或关"
+                // 必须用**显式标签**。原来写的是 `return@boolKnob`，想当然地
+                // 以为"传给 boolKnob 的 lambda 就归它管"—— 但这个 lambda 是
+                // 传给 `Knob(...)` 的 exec 参数的，根本不存在名为 boolKnob 的
+                // 标签，于是被当成"从 boolKnob 函数返回"，而它返回 Knob、
+                // 这里给的是 String，CI 报两条：
+                //   'return' is not allowed here
+                //   inferred type is HelpActivity.Knob but String was expected
+                else -> return@mk "「$raw」不是开或关"
             }
             write(cfg, v)
             null
