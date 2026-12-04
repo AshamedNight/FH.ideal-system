@@ -25,7 +25,17 @@ jobs:
     # 预装的 Android SDK 版本不确定。构建机不该跟着镜像走。
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      # 三个 action 停在 v5：v4 跑在 Node 20 上，GitHub 已经强制把它拉到
+      # Node 24，并每次打一条 deprecation annotation —— 那条 annotation
+      # 会把「失败时把 e: 行写进 annotation」挤下去，等于用一条没用的警告
+      # 换掉最有用的信息。
+      #
+      # 为什么不直接上最新大版（checkout / upload-artifact 已到 v7、
+      # download-artifact 已到 v8）：v5 只是换 Node 运行版本，输入参数一个
+      # 没变，跨过去不会动构建行为；再往上可能悄悄换了默认值（压缩方式、
+      # 子目录处理、artifact 合并规则），而那几处一改，出包照样"成功"、
+      # 产物却不完整 —— 不值得为一条警告冒这个险。
+      - uses: actions/checkout@v5
 
       - uses: actions/setup-java@v5
         with:
@@ -174,7 +184,7 @@ jobs:
           fi
           exit 0
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: autoreply-apk
           path: app/build/outputs/apk/release/*.apk
@@ -186,9 +196,9 @@ jobs:
     needs: [android]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: dist
           merge-multiple: true
