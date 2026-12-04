@@ -184,13 +184,17 @@ object Features {
 
     fun set(ctx: Context, f: Feature, on: Boolean) {
         val sp = ctx.applicationContext.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE)
-        sp.edit().putBoolean(f.id, on).apply()
+        val editor = sp.edit().putBoolean(f.id, on)
         // 关掉 A 时把依赖 A 的也一起关掉：留着"开着但没反应"的开关比没有更糟。
+        // 必须同步落盘，不能只改内存缓存 —— 否则重启 App 后依赖项会悄悄变回开启。
         val next = (cache ?: load(ctx).also { cache = it }).copyOf()
         next[f.ordinal] = on
         if (!on) {
             Feature.values().forEach { other ->
-                if (other.needs == f) next[other.ordinal] = false
+                if (other.needs == f) {
+                    next[other.ordinal] = false
+                    editor.putBoolean(other.id, false)
+                }
             }
         }
         // 反过来：要开 B 而它依赖的 A 关着，就把 A 一起打开。
@@ -200,8 +204,9 @@ object Features {
         val need = f.needs
         if (on && need != null && !next[need.ordinal]) {
             next[need.ordinal] = true
-            sp.edit().putBoolean(need.id, true).apply()
+            editor.putBoolean(need.id, true)
         }
+        editor.apply()
         cache = next
     }
 

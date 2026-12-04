@@ -42,10 +42,12 @@ check("删的正好是生效那份时回落", "fallback" in src and 'o.put("acti
 check("快照包含身份与话术两部分", src.count("bodyOf(") >= 3, f"bodyOf 出现 {src.count('bodyOf(')} 次")
 
 print("\n【2】谁在什么时候落盘")
-check("保存话术页 → 存进当前预设", "PersonaPresets.snapshotActive(this)" in PERSONA_UI.read_text(encoding="utf-8"))
-check("保存设置页 → 也存进当前预设（身份改了不能丢）",
-      "PersonaPresets.snapshotActive(this)" in SETTINGS_UI.read_text(encoding="utf-8"))
 ui = PERSONA_UI.read_text(encoding="utf-8")
+settings_src = SETTINGS_UI.read_text(encoding="utf-8")
+check("保存话术页 → 存进当前预设", "PersonaPresets.snapshotActive(this)" in ui)
+# 2026-11-26 起人设编辑已统一迁入 PersonaActivity，SettingsActivity 不再改写 personaJson
+check("设置页不再覆写 personaJson（人设唯一入口在话术管理页）",
+      "config.personaJson =" not in settings_src and "PersonaActivity::class.java" in settings_src)
 for fn in ("activate(", "createFromCurrent(", "rename(", "remove("):
     check(f"界面调用 {fn}…", f"PersonaPresets.{fn}" in ui)
 

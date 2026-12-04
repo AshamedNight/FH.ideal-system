@@ -1318,11 +1318,13 @@ class CaptureService : AccessibilityService() {
 
         val lastSelf = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
         val progress = com.autoreply.app.core.guard.GreetingProgress(this)
+        // 必须在 resumeIndex 之前取原因：resumeIndex 判定不通过时会先 clear() 清掉游标，
+        // 之后再调 whyNot 只会读到 null，导致被拒原因永远打不进日志。
+        val why = progress.whyNot(sessionKey, lastSelf, now)
         val idx = progress.resumeIndex(sessionKey, lastSelf, now)
         if (idx < 0) {
             // 只在"已经有结论"时写一句，且 60 秒内不重复 ——
             // 界面每 900ms 变一次，每次都写会把有用的日志淹掉。
-            val why = progress.whyNot(sessionKey, lastSelf, now)
             if (why != null && now - lastGreetNoteAt > 60_000L) {
                 lastGreetNoteAt = now
                 logAuto("开场白续发：$why")

@@ -435,13 +435,17 @@ class MainActivity : Activity() {
                 com.autoreply.app.core.persona.PersonaLoader
                     .resolve(this@MainActivity, config).persona.identity
             }.getOrDefault("")
+            // 关系时间线必须在 observe 之前读：observe 会把 last_active 覆写成 now
+            val recap = com.autoreply.app.core.memory.SessionStore
+                .recapLine(this@MainActivity, pkg, peer)
             // 先 observe 再 digest，与 ReplyRunner 对齐：本轮刚抽到的事实立刻进提示词
             com.autoreply.app.core.memory.SessionStore
                 .observe(this@MainActivity, pkg, peer, turns, selfIdentity = identity)
             val facts = com.autoreply.app.core.memory.SessionStore
                 .digest(this@MainActivity, pkg, peer)
-            val dueFollowup = com.autoreply.app.core.memory.SessionStore
-                .dueFollowup(this@MainActivity, pkg, peer)
+            val dueFollowup = if (config.feature(com.autoreply.app.core.Feature.FOLLOWUP)) {
+                com.autoreply.app.core.memory.SessionStore.dueFollowup(this@MainActivity, pkg, peer)
+            } else null
             val goodReplies = com.autoreply.app.core.memory.SessionStore
                 .goodReplies(this@MainActivity, pkg)
             // 与 ReplyRunner 对齐：30% 概率触发细节回访，避免首页手动试填 100% 消耗
@@ -465,6 +469,7 @@ class MainActivity : Activity() {
                 followup = dueFollowup?.text.orEmpty(),
                 goodReplies = goodReplies,
                 detail = detail?.text.orEmpty(),
+                recap = recap,
             )
             // 真生成了才标"问过"，否则一次闸门拦截就把这机会用光了
             if (outcome is ReplyFlow.Outcome.Fill && dueFollowup != null) {

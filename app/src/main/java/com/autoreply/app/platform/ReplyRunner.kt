@@ -455,6 +455,9 @@ class ReplyRunner(
                     com.autoreply.app.core.persona.PersonaLoader.resolve(service, config)
                         .persona.identity
                 }.getOrDefault("")
+                // 「你们不是第一次聊」必须在 observe 之前读：observe 会把 sessions.last_active
+                // 刷新成 now，放在后面读会让 daysLast 恒为 0、永远返回空串。
+                val recap = SessionStore.recapLine(service, pkg, peer)
                 // 先 observe 再 digest：本轮刚抽到的事实要能马上进提示词和统计，
                 // 反过来读的是上一轮的状态，新信息会晚一轮才生效。
                 SessionStore.observe(service, pkg, peer, turns, selfIdentity = identity)
@@ -470,9 +473,6 @@ class ReplyRunner(
                     SessionStore.dueFollowup(service, pkg, peer)
                 } else null
                 val goodReplies = SessionStore.goodReplies(service, pkg)
-                // 「你们不是第一次聊」。空串 = 今天刚认识，不提。
-                // 放在 digest 之后：同一轮 observe 刚写进去的会话要能马上读到。
-                val recap = SessionStore.recapLine(service, pkg, peer)
                 // 细节回访：30% 概率挑一条（她 6 小时前说的），挑了就一定用
                 val detail = if (java.util.Random().nextInt(100) < 30) {
                     SessionStore.takeDetail(service, pkg, peer)

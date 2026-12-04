@@ -108,6 +108,16 @@
   .vchk.warn{color:#8a5c10}
   .vchk.bad{color:var(--bad)}
   .vsub{font-size:10.5px;color:var(--mute);margin-top:10px}
+  .chatbox{background:#fbfaf7;border:1px solid #cfe2d8;border-radius:12px;padding:16px 18px;margin-bottom:16px;display:none}
+  .chatbox.open{display:block}
+  .chatbox h2{margin-bottom:6px}
+  .chatmeta{font-size:12px;color:var(--accent);background:var(--accent-soft);border-radius:7px;padding:7px 10px;margin:10px 0;line-height:1.6}
+  .chatmeta.warn{color:var(--warn);background:var(--warn-soft)}
+  .chatacts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+  .chatacts label.chk{display:inline-flex;align-items:center;gap:5px;margin:0 6px 0 0;font-size:12px;color:var(--ink);cursor:pointer}
+  .chatstatus{font-size:12px;color:var(--mute);margin-top:8px;line-height:1.6}
+  .chatstatus.err{color:var(--bad)}
+  .chatstatus.ok{color:var(--accent)}
   @media(max-width:560px){
     header,.wrap{padding-left:14px;padding-right:14px}
     section{padding:14px}
@@ -127,9 +137,11 @@
   <div class="toolbar">
     <button id="btn_demo">载入示例（小陈大夫）</button>
     <button id="btn_import">导入已有的 persona.json</button>
+    <button id="btn_chat_panel">从聊天记录导入</button>
     <button id="btn_clear">清空重来</button>
     <button class="primary" id="btn_top_dl">下载 persona.json</button>
     <input type="file" id="file" accept=".json,application/json" hidden>
+    <input type="file" id="chat_file" multiple accept=".txt,.log,text/plain" hidden>
   </div></header>
 
 <div class="wrap">
@@ -140,6 +152,24 @@
       不确定某条该怎么写，就看它的徽章：<b>有锚点</b>才是有效的，<b>空泛</b>会被模型当没看见。</div>
     <button id="btn_close_banner">知道了</button>
   </div>
+
+  <section class="chatbox" id="chatbox">
+    <h2>从聊天记录反推人设<span>支持 App 导出的聊天记录 .txt（可多选），也支持直接粘贴</span></h2>
+    <p class="hint">格式兼容 <code>[11:02] 昵称 对方：… / 我：…</code> 以及简单的 <code>对方：… / 我：…</code>（自动跳过「草稿」行，按不同对象自动隔离）。建议选 <b>5～15 份</b>有来有回的真聊天。</p>
+    <div class="chatacts" style="margin-top:0;margin-bottom:8px">
+      <button id="btn_pick_chat">选择聊天记录文件（可多选 .txt）</button>
+      <button id="btn_clear_chat" class="mini">清空待导入记录</button>
+      <button id="btn_close_chat" class="mini" style="margin-left:auto">收起</button>
+    </div>
+    <textarea id="chat_raw" rows="6" placeholder="点上面按钮选 .txt 文件，或者直接把聊天记录粘贴到这里…"></textarea>
+    <div class="chatmeta" id="chat_meta" style="display:none"></div>
+    <div class="chatacts">
+      <label class="chk"><input type="checkbox" id="chat_merge"> 追加到当前内容（不勾选则覆盖）</label>
+      <button id="btn_chat_local" class="primary">纯本地填入工坊（零费用）</button>
+      <button id="btn_chat_llm">用已配模型深度提炼（按需）</button>
+    </div>
+    <div class="chatstatus" id="chat_status"></div>
+  </section>
 
   <section>
     <h2>1 · 身份锚点<span>决定「她是谁」，每条都要能证伪</span></h2>
@@ -722,10 +752,12 @@ function renderVoice(){
 // ---------------------------------------------------------------------------
 const SPLIT = /[。；\n]/;
 
-function score(){
+function score(skipSave){
   // 先存再算：保存失败（无痕模式）要在同一帧的 legend 里提示出来，
   // 放在末尾的话第一次失败不会显示，用户就看不到警告了。
-  save();
+  // 首次启动展示默认示例时 skipSave=true，避免在 StudioActivity.onPageFinished
+  // 预填当前人设之前就把 localStorage 占满，导致首次预填永远不触发。
+  if(!skipSave) save();
   const items=[];
   const {head} = identityText();
   head.split(SPLIT).map(s=>s.trim()).filter(s=>s.length>=4)
@@ -828,6 +860,7 @@ function snapshot(){
     anchors:state.anchors,
     lists:{stories:state.stories,opinions:state.opinions,humor:state.humor,
            never:state.never,rules:state.rules,few:state.few},
+    extra:state.extra||{},
     tone:{formal:$("f_formal").value,length:$("f_length").value,
           emoji:$("f_emoji").value,emotion:$("f_emotion").value,
           catch:$("f_catch").value}
@@ -847,6 +880,7 @@ function applySnapshot(d){
   if(Array.isArray(d.anchors)) state.anchors = d.anchors.map(a=>({k:a.k||"",v:a.v||""}));
   if(d.lists) for(const k of Object.keys(LISTS)) state[k] = Array.isArray(d.lists[k])?d.lists[k]:[];
   if(d.lists&&Array.isArray(d.lists.few)&&d.lists.few.length) state.few=d.lists.few;
+  state.extra = (d.extra && typeof d.extra === "object" && !Array.isArray(d.extra)) ? d.extra : {};
   if(d.tone){
     if(d.tone.formal!=null) $("f_formal").value=d.tone.formal;
     if(d.tone.length!=null) $("f_length").value=d.tone.length;
@@ -996,7 +1030,8 @@ const DEMO = {
   tone:{formal:15,length:22,emoji:18,emotion:70,catch:"是这样的,好家伙哈,好好好,话说,你呢"}
 };
 
-function loadDemo(){
+function loadDemo(shouldSave){
+  state.extra = {};
   state.anchors = DEMO.anchors.map(x=>({...x}));
   state.stories = [...DEMO.stories];
   state.opinions = [...DEMO.opinions];
@@ -1009,11 +1044,12 @@ function loadDemo(){
   $("f_emoji").value=DEMO.tone.emoji;
   $("f_emotion").value=DEMO.tone.emotion;
   $("f_catch").value=DEMO.tone.catch;
-  renderAll(); score();
+  renderAll(); score(shouldSave === false);
 }
 
 function clearAll(){
   if(!confirm("清空所有内容？这一步不能撤销（下载一份 JSON 就能留底）。")) return;
+  state.extra = {};
   state.anchors=[{k:"称呼",v:""},{k:"年龄",v:""},{k:"常驻",v:""},{k:"职业",v:""}];
   for(const k of Object.keys(LISTS)) state[k]=[];
   state.few=[{q:"",a:""}];
@@ -1023,11 +1059,456 @@ function clearAll(){
 }
 
 // ---------------------------------------------------------------------------
+// 聊天记录反推人设：纯本地解析 + 按需调用模型提炼
+// ---------------------------------------------------------------------------
+const CHAT_CATCH = ["真的假的","不是吧","好家伙","行吧","对呀","可以的","话说","嗯嗯",
+  "是吗","得嘞","咋","啥","唉","呀","呢","吧","嘛","呗","哈哈","笑死","我靠"];
+const RE_CHAT_APP = /^(?:\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*)?(?:(.+?)\s+)?(我|自己|对方|她|他)[：:]\s*(.+)$/;
+const RE_CHAT_DT = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?\s+(?:(.+?)\s+)?(我|自己|对方|她|他)[：:]\s*(.+)$/;
+const RE_URL_OR_DIGITS = /^(https?:\/\/|\d{7,}|\[?(图片|语音|表情|视频|红包)\]?$)/i;
+
+let chatParsed = null;
+let chatLlmBusy = false;
+
+function parseChatLogs(rawText){
+  const sessions = new Map();
+  let curFile = "会话";
+  const lines = String(rawText || "").split(/\r?\n/);
+  for(const raw of lines){
+    const line = raw.trim();
+    if(!line) continue;
+    if(line.startsWith("# ---- 文件：")){
+      curFile = line.replace(/^#\s*-+\s*文件：/, "").replace(/-+\s*$/, "").trim() || "会话";
+      continue;
+    }
+    if(line.startsWith("#") || line.startsWith("===")) continue;
+    if(line.includes("草稿（") || line.includes("草稿(") || /草稿[：:]/.test(line)) continue;
+    const m = line.match(RE_CHAT_DT) || line.match(RE_CHAT_APP);
+    if(!m) continue;
+    const peer = (m[1] || curFile).trim();
+    const roleRaw = m[2];
+    const body = (m[3] || "").trim();
+    if(!body || RE_URL_OR_DIGITS.test(body)) continue;
+    const role = (roleRaw === "我" || roleRaw === "自己") ? "self" : "other";
+    const key = curFile + "|" + peer;
+    if(!sessions.has(key)) sessions.set(key, {peer, turns:[]});
+    sessions.get(key).turns.push({role, text:body});
+  }
+
+  // 合并同向连续气泡，抽问答对与多轮切片
+  const pairs = [];
+  const selfLines = [];
+  const otherLines = [];
+  const dialogues = [];
+  let sessionCount = 0;
+
+  for(const [, s] of sessions){
+    if(!s.turns.length) continue;
+    const hasSelf = s.turns.some(t => t.role === "self");
+    if(hasSelf) sessionCount++;
+    for(const t of s.turns){
+      if(t.role === "self") selfLines.push(t.text);
+      else otherLines.push(t.text);
+    }
+
+    // 抽问答对：合并连续的对方话 -> 接我方第一条（若连续两条都很短也合并）
+    let pendingQ = [];
+    for(let i = 0; i < s.turns.length; i++){
+      const t = s.turns[i];
+      if(t.role === "other"){
+        pendingQ.push(t.text);
+      } else {
+        if(pendingQ.length){
+          const q = pendingQ.join(" ").trim();
+          const a = t.text.trim();
+          if(q.length >= 2 && q.length <= 80 && a.length >= 2 && a.length <= 55){
+            pairs.push({q, a, mood:moodOf(q), peer:s.peer});
+          }
+          pendingQ = [];
+        }
+      }
+    }
+
+    // 多轮切片：保留真实连发节奏，挑 4~8 轮有来有回的片段
+    if(s.turns.length >= 6 && hasSelf && s.turns.some(t => t.role === "other")){
+      const slice = s.turns.slice(0, 8);
+      if(slice.some(t => t.role === "self") && slice.some(t => t.role === "other")){
+        dialogues.push({
+          scene: "真实对话（" + s.peer.slice(0, 10) + "）",
+          turns: slice.map(t => ({role: t.role, text: t.text}))
+        });
+      }
+    }
+  }
+
+  return {sessionCount, totalSessions:sessions.size, selfLines, otherLines, pairs, dialogues};
+}
+
+function selectBalancedFewShot(pairs, maxCount){
+  const seenA = new Set();
+  const seenQA = new Set();
+  const clean = [];
+  for(const p of pairs){
+    if(oocReasons(p.a).length) continue;
+    const qaKey = p.q + "\u241F" + p.a;
+    if(seenQA.has(qaKey)) continue;
+    seenQA.add(qaKey);
+    clean.push(p);
+  }
+  const picked = [];
+  const take = p => {
+    if(picked.length >= maxCount) return false;
+    if(seenA.has(p.a)) return false;
+    seenA.add(p.a);
+    picked.push({q:p.q, a:p.a});
+    return true;
+  };
+  // 先按情绪桶均衡各挑最多 3 组，让声音体检的情绪覆盖尽可能亮灯
+  const buckets = ["TIRED","ANNOYED","SAD","HAPPY","COLD"];
+  for(const b of buckets){
+    let got = 0;
+    for(const p of clean){
+      if(p.mood !== b) continue;
+      if(take(p)){ got++; if(got >= 3) break; }
+    }
+  }
+  // 再补常规问答（优先字数适中、有内容、不是纯「嗯/好的」的）
+  const rest = clean.filter(p => !seenA.has(p.a))
+    .sort((x, y) => {
+      const scoreX = (x.a.length >= 5 && x.a.length <= 28 ? 2 : 0) + (x.q.length >= 4 ? 1 : 0);
+      const scoreY = (y.a.length >= 5 && y.a.length <= 28 ? 2 : 0) + (y.q.length >= 4 ? 1 : 0);
+      return scoreY - scoreX;
+    });
+  for(const p of rest){
+    if(!take(p) && picked.length >= maxCount) break;
+  }
+  return picked;
+}
+
+function localExtractFromParsed(p){
+  const dims = sixDims(p.selfLines);
+  const few = selectBalancedFewShot(p.pairs, 24);
+  const dialogues = p.dialogues.slice(0, 4);
+
+  // 从真实我方原话反推语气数值
+  const emojiVal = !dims ? 10
+    : dims.emojiPct <= 0.5 ? 0
+    : dims.emojiPct <= 12 ? 15
+    : dims.emojiPct <= 30 ? 30 : 55;
+  const exclaimRate = dims ? dims.exclaimPct : 0;
+  const emotionVal = !dims ? 65
+    : Math.min(85, Math.max(25, Math.round(35 + exclaimRate * 1.2 + dims.moodPer100 * 3)));
+  const formalVal = !dims ? 25
+    : Math.min(65, Math.max(10, Math.round(15 + dims.periodPct * 0.5 - dims.moodPer100 * 1.5)));
+
+  // 只挑语料里真实出现 >= 2 次的口头禅
+  const catchHits = [];
+  for(const w of CHAT_CATCH){
+    const hit = p.selfLines.filter(s => s.includes(w)).length;
+    if(hit >= 2 && hit / Math.max(1, p.selfLines.length) >= 0.04){
+      catchHits.push([w, hit]);
+    }
+  }
+  catchHits.sort((a, b) => b[1] - a[1]);
+  const catchphrases = catchHits.slice(0, 5).map(x => x[0]);
+
+  // 保守粗筛：只从我方原话里挑有明确锚点/好恶的句子，绝不编造
+  const opinions = [];
+  const stories = [];
+  const anchors = [];
+  const seen = new Set();
+  for(const raw of p.selfLines){
+    const s = raw.trim();
+    if(s.length < 7 || s.length > 55) continue;
+    const key = s.replace(/\s+/g, "");
+    if(seen.has(key)) continue;
+    seen.add(key);
+    if(/(不喜欢|受不了|讨厌|烦死|最怕|最爱吃|特别喜欢|不太信)/.test(s) && opinions.length < 6){
+      opinions.push(s);
+      continue;
+    }
+    const cls = classify(s);
+    if(cls.k === "solid"){
+      if(/(我在|我住|我老家|我今年|我是做|我干|我上班|我下班|我一般|点睡)/.test(s) && anchors.length < 5){
+        anchors.push({k:"", v:s});
+      } else if(/(我|家里|养了|上周|昨天|每次|平时)/.test(s) && stories.length < 6){
+        stories.push(s);
+      }
+    }
+  }
+
+  return {
+    anchors,
+    stories,
+    opinions,
+    humor: [],
+    never_say: [],
+    rules: [],
+    few_shot: few,
+    dialogues,
+    tone: {formal:formalVal, emoji:emojiVal, emotion:emotionVal, catchphrases},
+    dims
+  };
+}
+
+function dedupeStrings(arr){
+  const seen = new Set(), out = [];
+  for(const x of arr){
+    const s = String(x || "").trim();
+    if(!s) continue;
+    const k = s.replace(/\s+/g, "");
+    if(seen.has(k)) continue;
+    seen.add(k);
+    out.push(s);
+  }
+  return out;
+}
+
+function dedupeFew(arr){
+  const seen = new Set(), out = [];
+  for(const f of arr){
+    const q = String(f && f.q || "").trim();
+    const a = String(f && f.a || "").trim();
+    if(!q || !a) continue;
+    const k = q + "\u241F" + a;
+    if(seen.has(k)) continue;
+    seen.add(k);
+    out.push({q, a});
+  }
+  return out;
+}
+
+function applyExtractedPersona(data, merge){
+  if(!merge){
+    state.extra = {};
+    state.anchors = [];
+    state.stories = [];
+    state.opinions = [];
+    state.humor = [];
+    state.never = [];
+    state.rules = [];
+    state.few = [];
+  }
+  if(Array.isArray(data.anchors) && data.anchors.length){
+    const incoming = data.anchors.map(a => ({k:String(a.k||"").trim(), v:String(a.v||"").trim()}))
+      .filter(a => a.v);
+    if(merge){
+      const existingV = new Set(state.anchors.map(a => a.v.replace(/\s+/g, "")));
+      for(const a of incoming){
+        if(!existingV.has(a.v.replace(/\s+/g, ""))) state.anchors.push(a);
+      }
+    } else {
+      state.anchors = incoming;
+    }
+  } else if(!merge && !state.anchors.length){
+    state.anchors = [{k:"称呼",v:""},{k:"年龄",v:""},{k:"常驻",v:""},{k:"职业",v:""}];
+  }
+
+  const mergeList = (cur, add) => merge ? dedupeStrings(cur.concat(add || [])) : dedupeStrings(add || []);
+  state.stories = mergeList(state.stories, data.stories);
+  state.opinions = mergeList(state.opinions, data.opinions);
+  state.humor = mergeList(state.humor, data.humor);
+  state.never = mergeList(state.never, data.never_say);
+  state.rules = mergeList(state.rules, data.rules);
+
+  const fewIn = Array.isArray(data.few_shot) ? data.few_shot : [];
+  const mergedFew = merge ? dedupeFew(state.few.concat(fewIn)) : dedupeFew(fewIn);
+  state.few = mergedFew.length ? mergedFew : [{q:"",a:""}];
+
+  if(Array.isArray(data.dialogues) && data.dialogues.length){
+    state.extra.dialogues = merge && Array.isArray(state.extra.dialogues)
+      ? state.extra.dialogues.concat(data.dialogues).slice(0, 6)
+      : data.dialogues.slice(0, 6);
+  }
+  if(Array.isArray(data.knowledge) && data.knowledge.length){
+    const cleanK = data.knowledge
+      .map(x => ({topic:String(x.topic||"").trim(), answer:String(x.answer||"").trim()}))
+      .filter(x => x.topic && x.answer);
+    if(cleanK.length){
+      const curK = merge && Array.isArray(state.extra.knowledge) ? state.extra.knowledge : [];
+      const seenT = new Set(curK.map(x => x.topic));
+      state.extra.knowledge = curK.concat(cleanK.filter(x => !seenT.has(x.topic)));
+    }
+  }
+  if(data.tone){
+    if(data.tone.formal != null) $("f_formal").value = data.tone.formal;
+    if(data.tone.emoji != null) $("f_emoji").value = data.tone.emoji;
+    if(data.tone.emotion != null) $("f_emotion").value = data.tone.emotion;
+    if(Array.isArray(data.tone.catchphrases) && data.tone.catchphrases.length){
+      const curC = merge ? $("f_catch").value.split(/[,，]/).map(s=>s.trim()).filter(Boolean) : [];
+      $("f_catch").value = dedupeStrings(curC.concat(data.tone.catchphrases)).join(",");
+    }
+  }
+
+  $("banner").style.display = "none";
+  renderAll();
+  score();
+}
+
+function updateChatPreview(){
+  const raw = $("chat_raw").value;
+  const meta = $("chat_meta");
+  if(!raw.trim()){
+    chatParsed = null;
+    meta.style.display = "none";
+    return;
+  }
+  chatParsed = parseChatLogs(raw);
+  meta.style.display = "block";
+  const sc = chatParsed.sessionCount;
+  const warn = sc < 3 || chatParsed.selfLines.length < 15;
+  meta.className = "chatmeta" + (warn ? " warn" : "");
+  const tip = sc === 0
+    ? "没认出「我：/对方：」格式，请确认聊天记录格式。"
+    : sc < 3
+      ? "目前只有 " + sc + " 份对话，能先抽基础样例；想反推完整性格建议导入 5～15 份不同对象的真聊天。"
+      : sc < 5
+        ? "已达最低起步门槛（" + sc + " 份），补到 8 份以上效果会更稳。"
+        : "样本充足（" + sc + " 份对话），可以直接本地填入或走模型深度提炼。";
+  meta.textContent = "已解析：" + sc + " 份对话 · 我方 " + chatParsed.selfLines.length
+    + " 句 · 对方 " + chatParsed.otherLines.length + " 句 · 有效问答对 " + chatParsed.pairs.length
+    + " 组 · 多轮切片 " + chatParsed.dialogues.length + " 段。 " + tip;
+}
+
+function buildCompactChatForLlm(rawText, localRes){
+  // 清洗草稿行并压到 16000 字以内，保证模型上下文够用且不超时
+  const out = [];
+  let len = 0;
+  for(const raw of String(rawText || "").split(/\r?\n/)){
+    const line = raw.trim();
+    if(!line || line.startsWith("# ---- 人设") || line.includes("草稿（") || line.includes("草稿(")) continue;
+    if(len + line.length + 1 > 16000) break;
+    out.push(line);
+    len += line.length + 1;
+  }
+  const dims = localRes.dims;
+  const stats = dims
+    ? ("实测声音统计（我方共 " + dims.n + " 句）：均长 " + N1(dims.lenMean)
+      + " 字，p90 " + dims.lenP90 + " 字，表情率 " + P1(dims.emojiPct)
+      + "，叹号率 " + P1(dims.exclaimPct) + "，句末句号率 " + P1(dims.periodPct)
+      + "，高频口头禅：" + (localRes.tone.catchphrases.join("、") || "无"))
+    : "";
+  return {transcript: out.join("\n"), stats};
+}
+
+function setChatStatus(msg, cls){
+  const el = $("chat_status");
+  el.textContent = msg || "";
+  el.className = "chatstatus" + (cls ? " " + cls : "");
+}
+
+function runChatLocal(){
+  updateChatPreview();
+  if(!chatParsed || !chatParsed.selfLines.length){
+    setChatStatus("没有解析到我方发言，请先选文件或粘贴带「我：/对方：」的聊天记录。", "err");
+    return;
+  }
+  const merge = $("chat_merge").checked;
+  const res = localExtractFromParsed(chatParsed);
+  applyExtractedPersona(res, merge);
+  setChatStatus(
+    "纯本地填入完成：问答样例 " + res.few_shot.length + " 组 · 多轮切片 " + res.dialogues.length
+    + " 段 · 身份/碎片/态度候选 " + (res.anchors.length + res.stories.length + res.opinions.length)
+    + " 条 · 语气参数已按实测回填。你可以直接在下面微调，或点「用已配模型深度提炼」补全隐性规则与幽默手法。",
+    "ok"
+  );
+}
+
+function runChatLlm(){
+  if(chatLlmBusy) return;
+  updateChatPreview();
+  if(!chatParsed || !chatParsed.selfLines.length){
+    setChatStatus("没有解析到我方发言，请先选文件或粘贴聊天记录。", "err");
+    return;
+  }
+  const localRes = localExtractFromParsed(chatParsed);
+  const packed = buildCompactChatForLlm($("chat_raw").value, localRes);
+
+  if(typeof window.AndroidStudio !== "undefined" && typeof window.AndroidStudio.extractFromChat === "function"){
+    chatLlmBusy = true;
+    $("btn_chat_llm").disabled = true;
+    $("btn_chat_llm").textContent = "模型提炼中…";
+    setChatStatus("正在调用 App 里已配置的模型深度提炼（约 10～30 秒，请勿退出页面）…", "");
+    try{
+      window.AndroidStudio.extractFromChat(JSON.stringify(packed));
+    }catch(e){
+      chatLlmBusy = false;
+      $("btn_chat_llm").disabled = false;
+      $("btn_chat_llm").textContent = "用已配模型深度提炼（按需）";
+      setChatStatus("调用原生模型失败：" + e.message, "err");
+    }
+    return;
+  }
+
+  // 电脑浏览器端没有 App 原生密钥：一键复制现成提示词+聊天记录，发给任意大模型后导入 JSON
+  const prompt = [
+    "请根据下面这些真实聊天记录，反推一份人设 JSON（只提炼「我」这个人的特征，绝不编造聊天记录里没提过的事实，没有就留空数组 []，不要写「开朗/温柔/接地气」这类空泛形容词）。",
+    "严格只输出合法 JSON，结构如下：",
+    '{"anchors":[{"k":"称呼","v":""},{"k":"年龄","v":""},{"k":"常驻","v":""},{"k":"职业","v":""}],"stories":[],"opinions":[],"humor":[],"never_say":[],"rules":[],"knowledge":[{"topic":"","answer":""}],"few_shot":[{"q":"","a":""}],"tone":{"formal":20,"emoji":15,"emotion":65,"catchphrases":[]}}',
+    packed.stats,
+    "--- 聊天记录 ---",
+    packed.transcript
+  ].join("\n\n");
+  const done = () => setChatStatus(
+    "电脑端无法直接读手机里的 API Key：已为你复制「提炼提示词 + 清洗后的聊天记录」，贴给任意大模型得到 JSON 后，点顶部「导入已有的 persona.json」即可；在手机 App 内打开本页可直接一键提炼。",
+    "ok"
+  );
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(prompt).then(done).catch(()=>fallbackCopy(prompt, done));
+  } else fallbackCopy(prompt, done);
+}
+
+// App 原生线程回调：回填模型提炼结果（并与本地真实 dialogues/tone 做兜底合并）
+window.onChatExtractResult = function(ok, payload){
+  chatLlmBusy = false;
+  $("btn_chat_llm").disabled = false;
+  $("btn_chat_llm").textContent = "用已配模型深度提炼（按需）";
+  if(!ok){
+    setChatStatus("模型提炼失败：" + String(payload || "未知错误"), "err");
+    return;
+  }
+  try{
+    const llm = JSON.parse(String(payload || "{}"));
+    const localRes = chatParsed ? localExtractFromParsed(chatParsed) : null;
+    const merge = $("chat_merge").checked;
+    // 如果模型返回的是 identity 字符串而不是 anchors 数组，也兼容拆分
+    if((!Array.isArray(llm.anchors) || !llm.anchors.length) && typeof llm.identity === "string" && llm.identity.trim()){
+      const parts = llm.identity.match(/[^。！？\n]*[。！？\n]|[^。！？\n]+$/g) || [];
+      llm.anchors = parts.map(s=>s.trim()).filter(Boolean).map(s=>({k:"", v:s}));
+    }
+    if(localRes){
+      if(!Array.isArray(llm.few_shot) || llm.few_shot.length < 4){
+        llm.few_shot = dedupeFew((llm.few_shot || []).concat(localRes.few_shot)).slice(0, 24);
+      }
+      if(!Array.isArray(llm.dialogues) || !llm.dialogues.length){
+        llm.dialogues = localRes.dialogues;
+      }
+      // 语气数值用本地实测兜底（模型有时不填或乱填数字）
+      llm.tone = Object.assign({}, localRes.tone, llm.tone || {});
+    }
+    applyExtractedPersona(llm, merge);
+    const aN = Array.isArray(llm.anchors) ? llm.anchors.length : 0;
+    const sN = Array.isArray(llm.stories) ? llm.stories.length : 0;
+    const oN = Array.isArray(llm.opinions) ? llm.opinions.length : 0;
+    const rN = Array.isArray(llm.rules) ? llm.rules.length : 0;
+    const fN = Array.isArray(llm.few_shot) ? llm.few_shot.length : 0;
+    setChatStatus(
+      "模型深度提炼已填入：身份 " + aN + " 条 · 生活碎片 " + sN + " 条 · 态度 " + oN
+      + " 条 · 守则 " + rN + " 条 · 样例 " + fN + " 组。请对照右侧实时体检微调后再点「下载 persona.json」。",
+      "ok"
+    );
+  }catch(e){
+    setChatStatus("模型返回的内容不是合法 JSON：" + e.message, "err");
+  }
+};
+
+// ---------------------------------------------------------------------------
 // 事件
 // ---------------------------------------------------------------------------
 let timer=null;
 document.addEventListener("input", e=>{
   const t=e.target;
+  if(t.id==="chat_raw" || t.id==="chat_merge") return;
   if(t.dataset.anchor){
     const i=+t.dataset.i;
     if(!state.anchors[i]) return;
@@ -1085,10 +1566,52 @@ document.addEventListener("click", e=>{
   }
   if(t.id==="btn_clear") clearAll();
   if(t.id==="btn_import") $("file").click();
+  if(t.id==="btn_chat_panel"){
+    $("chatbox").classList.toggle("open");
+    return;
+  }
+  if(t.id==="btn_close_chat"){ $("chatbox").classList.remove("open"); return; }
+  if(t.id==="btn_pick_chat"){ $("chat_file").click(); return; }
+  if(t.id==="btn_clear_chat"){
+    $("chat_raw").value = "";
+    updateChatPreview();
+    setChatStatus("", "");
+    return;
+  }
+  if(t.id==="btn_chat_local"){ runChatLocal(); return; }
+  if(t.id==="btn_chat_llm"){ runChatLlm(); return; }
   if(t.id==="btn_close_banner"){
     $("banner").style.display="none";
     try{ localStorage.setItem("persona_studio_banner","off"); }catch(e){}
   }
+});
+
+$("chat_raw").addEventListener("input", () => updateChatPreview());
+
+$("chat_file").addEventListener("change", e => {
+  const files = Array.from(e.target.files || []);
+  if(!files.length) return;
+  const parts = [];
+  let left = files.length;
+  files.forEach((f, idx) => {
+    const r = new FileReader();
+    r.onload = () => {
+      parts[idx] = "# ---- 文件：" + f.name + " ----\n" + String(r.result || "");
+      left--;
+      if(left === 0){
+        const cur = $("chat_raw").value.trim();
+        $("chat_raw").value = (cur ? cur + "\n\n" : "") + parts.join("\n\n");
+        updateChatPreview();
+        setChatStatus("已载入 " + files.length + " 个文件，可点「纯本地填入工坊」或「用已配模型深度提炼」。", "ok");
+      }
+    };
+    r.onerror = () => {
+      left--;
+      setChatStatus("读取文件失败：" + f.name, "err");
+    };
+    r.readAsText(f, "utf-8");
+  });
+  e.target.value = "";
 });
 
 $("file").addEventListener("change", e=>{
@@ -1113,7 +1636,8 @@ $("file").addEventListener("change", e=>{
   }catch(e){}
   restored = loadLocal();
   if(!restored){
-    loadDemo();
+    // 传 false：只渲染示例不写 localStorage，避免抢在 App 预填当前人设前占位
+    loadDemo(false);
     $("banner").style.display="flex";
   }
 

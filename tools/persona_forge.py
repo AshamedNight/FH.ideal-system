@@ -48,10 +48,13 @@ from collections import Counter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lint_persona_increment as lint  # noqa: E402  判据只有一份
 
-# 聊天日志里我方那一行。和 tools/reply_rate.py、voice_profile.py 同源，
-# 都是 ChatLogStore 写出来的格式：[11:02] 小王 我：你好呀
-RE_MY_LINE = re.compile(r"\[?\d{1,2}:\d{2}\]?\s*(?P<who>[^\s：:]{0,12})\s*我[：:]\s*(?P<text>.+)$")
-RE_OTHER_LINE = re.compile(r"\[?\d{1,2}:\d{2}\]?\s*(?P<who>[^\s：:]{0,12})\s*[^\s：:]{0,12}[：:]\s*(?P<text>.+)$")
+# 聊天日志里我方 / 对方行。兼容 ChatLogStore 写出来的格式：
+#   [11:02] 小王 对方：你好呀
+#   [11:02] 小王 我：你好呀
+# 也兼容无时间戳/无昵称的简化格式（对方：… / 我：…），支持昵称含空格或长昵称。
+RE_CHAT_LINE = re.compile(
+    r"^(?:\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*)?(?:(?P<who>.+?)\s+)?(?P<role>我|对方|她|他)[：:]\s*(?P<text>.+)$"
+)
 
 # 只做**提示**，不写进 JSON —— 所以不怕和 App 里那份语气词表漂。
 CATCH_CANDIDATES = [
@@ -88,25 +91,36 @@ def sentences(text):
 
 
 def parse_chat(text):
-    """从聊天日志里抽 (对方上一句, 我方这一句)。草稿行不算 —— 那是模型写的。"""
+    """从聊天日志里抽 (对方上一句, 我方这一句)。
+
+    - 按对方昵称隔离上下文，避免 A 说的话串给回 B 的那句；
+    - 连续多条「对方：」合并为一句问话（斜杠/空格拼），免得只留最后半句；
+    - 草稿行不算（那是模型写的）；
+    - 没有对应对方问句的我方消息（如我方连续第二句、主动起头）不编造 q="你好"，直接跳过。
+    """
     pairs = []
-    prev_other = ""
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
+    prev_other_by_peer = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("==="):
             continue
         if "草稿" in line:
             continue
-        m = RE_MY_LINE.search(line)
-        if m:
-            a = m.group("text").strip()
-            if 3 <= len(a) <= 60:
-                pairs.append((prev_other, a))
-            prev_other = ""
+        m = RE_CHAT_LINE.match(line)
+        if not m:
             continue
-        m2 = RE_OTHER_LINE.search(line)
-        if m2:
-            prev_other = m2.group("text").strip()
+        who = (m.group("who") or "__default__").strip()
+        role = m.group("role")
+        body = m.group("text").strip()
+        if not body:
+            continue
+        if role == "我":
+            q = prev_other_by_peer.pop(who, "").strip()
+            if q and 3 <= len(body) <= 60:
+                pairs.append((q, body))
+        else:
+            prev = prev_other_by_peer.get(who, "")
+            prev_other_by_peer[who] = (prev + " " + body).strip() if prev else body
     return pairs
 
 
@@ -169,8 +183,10 @@ def forge(name, desc, text, chat_text):
     counter = Counter(a for _, a in pairs)
     few = []
     for a, _n in counter.most_common():
-        q = next((qq for qq, aa in pairs if aa == a), "")
-        few.append({"q": q or "你好", "a": a})
+        q = next((qq for qq, aa in pairs if aa == a and qq), "")
+        if not q:
+            continue
+        few.append({"q": q, "a": a})
         if len(few) >= MAX_FEWSHOT:
             break
 
@@ -275,22 +291,24 @@ def selfcheck():
         print("  %s %-6s %s" % (flag, str(got), s))
 
     # 真实格式来自 ChatLogStore.record：`[11:02] 小王 对方：你好呀` / `... 我：你好呀`
+    # 同时验证：① 多会话交错不串话；② 昵称含空格可匹配；③ 我方连发第二句不编造 q="你好"
     chat = "\n".join([
         "[11:01] 小王 对方：你好呀",
-        "[11:02] 小王 我：在吗，今天上班累不累呀",
-        "[11:03] 小李 对方：你好",
-        "[11:04] 小李 我：在吗，今天上班累不累呀",
-        "[11:05] 小张 草稿（已填入）：这句是模型写的，不能算",
+        "[11:02] 小李 同学 对方：今天好累啊",
+        "[11:03] 小王 我：在吗，今天上班累不累呀",
+        "[11:04] 小王 我：刚忙完这阵儿",
+        "[11:05] 小李 同学 我：这么惨，先别硬撑了",
+        "[11:06] 小张 草稿（已填入）：这句是模型写的，不能算",
     ])
     pairs = parse_chat(chat)
     if len(pairs) != 2:
-        print("  FAIL 聊天解析应得 2 对，实得 %d" % len(pairs))
+        print("  FAIL 聊天解析应得 2 对，实得 %d（%r）" % (len(pairs), pairs))
         bad += 1
-    elif pairs[0][0] != "你好呀":
-        print("  FAIL 对方的上一句没接上（拿到 %r），few_shot 的 q 会全是「你好」" % pairs[0][0])
+    elif pairs[0] != ("你好呀", "在吗，今天上班累不累呀") or pairs[1] != ("今天好累啊", "这么惨，先别硬撑了"):
+        print("  FAIL 多会话隔离或配对不对（拿到 %r）" % (pairs,))
         bad += 1
     else:
-        print("  ok   聊天解析 %d 对（草稿行已排除，对方原话接上了）" % len(pairs))
+        print("  ok   聊天解析 %d 对（多会话隔离、带空格昵称、草稿与连发处理均正确）" % len(pairs))
 
     if bad:
         print("\n  persona_forge 自检 %d 处不对" % bad)

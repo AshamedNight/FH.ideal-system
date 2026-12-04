@@ -365,6 +365,13 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 31. 人设预设档案柜不变量 =="
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_presets.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"

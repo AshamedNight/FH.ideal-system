@@ -124,17 +124,25 @@ class AutoReplyImeService : InputMethodService() {
      * 否则只会觉得键盘坏了。
      */
     override fun onCreateInputView(): View {
-        phraseSig = AppConfig(this).quickPhrases.joinToString("\u241F")
+        phraseSig = panelSig()
         return buildPanel()
     }
 
     /**
-     * 上一次建面板时用的是哪一组常用短语。
+     * 上一次建面板时的状态签名（常用短语 + 插件开关）。
      *
-     * 面板是建一次反复用的，不像 Activity 会重建 —— 用户在设置里加了短语，
-     * 不重建的话要等系统把输入法杀掉才看得到，表现为"改了没生效"。
+     * 面板是建一次反复用的，不像 Activity 会重建 —— 用户在设置里改了短语，
+     * 或在插件页开关了「早安 / 破冰 / 语音条 / 演练」后，不重建就要等系统杀掉
+     * 输入法才看得到，表现为"改了没生效"。
      */
     private var phraseSig: String = ""
+
+    private fun panelSig(): String {
+        val phrases = AppConfig(this).quickPhrases.joinToString("\u241F")
+        val feats = com.autoreply.app.core.Feature.values()
+            .joinToString("") { if (com.autoreply.app.core.Features.isOn(this, it)) "1" else "0" }
+        return "$phrases\u241E$feats"
+    }
 
     /**
      * 输入法面板。
@@ -1430,8 +1438,8 @@ class AutoReplyImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         // 先记下"现在连的是哪个 App 的输入框"，commit 前要拿它做校验
         boundPkg = info?.packageName?.toString().orEmpty()
-        // 设置里改过常用短语 → 重建面板，否则要等输入法被系统重启才看得到
-        val sig = AppConfig(this).quickPhrases.joinToString("\u241F")
+        // 设置里改过常用短语或插件页改过开关 → 重建面板，否则要等输入法被系统重启才看得到
+        val sig = panelSig()
         if (sig != phraseSig) {
             phraseSig = sig
             runCatching { setInputView(buildPanel()) }

@@ -13,6 +13,9 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import com.autoreply.app.core.AppConfig
+import com.autoreply.app.core.llm.LlmClient
+import org.json.JSONObject
 
 /**
  * 人设工坊（网页版）的容器。
@@ -49,6 +52,10 @@ class StudioActivity : Activity() {
 
     private val reqSave = 7101
     private val reqPick = 7102
+
+    /** 防止重复点击「用已配模型深度提炼」并发起多个请求。 */
+    @Volatile
+    private var extracting = false
 
     /**
      * 人设页递过来的当前人设（预设原文）。
@@ -107,11 +114,14 @@ class StudioActivity : Activity() {
                 return runCatching {
                     // 不用 application/json 过滤：不少 ROM 把 .json 报成
                     // application/octet-stream，一过滤文件就灰着选不了。
+                    val allowMulti = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
                     val i = Intent(Intent.ACTION_GET_CONTENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "*/*"
+                        if (allowMulti) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
-                    startActivityForResult(Intent.createChooser(i, "选择人设 JSON"), reqPick)
+                    val title = if (allowMulti) "选择聊天记录（可多选 .txt）" else "选择人设 JSON"
+                    startActivityForResult(Intent.createChooser(i, title), reqPick)
                     true
                 }.getOrElse {
                     fileCb = null
@@ -158,11 +168,15 @@ class StudioActivity : Activity() {
     private inner class Bridge {
         @JavascriptInterface
         fun saveText(name: String?, body: String?) {
-            pendingName = (name ?: "").substringAfterLast('/').substringAfterLast('\\')
+            val safeName = (name ?: "").substringAfterLast('/').substringAfterLast('\\')
                 .ifBlank { "persona.json" }
-            pendingBody = body.orEmpty()
-            // 这个方法跑在 WebView 的 JS 线程上，起 Activity 要回主线程。
-            runOnUiThread { startSave() }
+            val safeBody = body.orEmpty()
+            // 这个方法跑在 WebView 的 JS 线程上，改状态和起 Activity 都回主线程。
+            runOnUiThread {
+                pendingName = safeName
+                pendingBody = safeBody
+                startSave()
+            }
         }
 
         /**
@@ -180,6 +194,130 @@ class StudioActivity : Activity() {
                     injectPrefill(force = true)
                 }
             }
+        }
+
+        /**
+         * 按需调用 App 已配置的模型，从清洗后的聊天记录深度反推人设 JSON。
+         *
+         * 只在用户明确点了「用已配模型深度提炼」时触发，不自动消耗 token。
+         */
+        @JavascriptInterface
+        fun extractFromChat(payload: String?) {
+            val raw = payload.orEmpty()
+            runOnUiThread { runChatExtract(raw) }
+        }
+    }
+
+    private fun runChatExtract(payloadJson: String) {
+        if (extracting) {
+            postExtractResult(false, "上一次提炼还在进行中，请稍候")
+            return
+        }
+        val parsed = runCatching { JSONObject(payloadJson) }.getOrNull()
+        val transcript = parsed?.optString("transcript", "").orEmpty().trim()
+        val stats = parsed?.optString("stats", "").orEmpty().trim()
+        if (transcript.isEmpty()) {
+            postExtractResult(false, "聊天记录为空，无法提炼")
+            return
+        }
+        val cfg = AppConfig(this)
+        val baseUrl = cfg.llmBaseUrl.trim()
+        val apiKey = cfg.llmApiKey.trim()
+        if (baseUrl.equals("mock", ignoreCase = true)) {
+            postExtractResult(false, "当前模型地址是 mock（演练模式），请先在「设置」里填真实模型地址，或点「纯本地填入工坊」")
+            return
+        }
+        if (baseUrl.isEmpty() || apiKey.isEmpty()) {
+            postExtractResult(false, "请先在「设置」里填好模型地址和 API Key，或先点「纯本地填入工坊」")
+            return
+        }
+
+        extracting = true
+        val systemPrompt = """
+            你是人设提炼助手。用户会给你多份真实聊天记录，里面标注为「我」的是目标人物，标注为「对方/她/他」的是聊天对象。
+            请只根据「我」的真实发言，反推一份用于人设工坊的 JSON，严格遵守以下规则：
+            1. 绝不编造聊天记录里没提过的事实（年龄、城市、职业、宠物、经历）。没有提到就留空数组 [] 或不写该锚点。
+            2. 严禁写「开朗、温柔、松弛、自然、接地气、幽默风趣」这类空泛形容词；每条都必须是具体事实、具体态度或「遇到 X 就 Y」的行为守则。
+            3. few_shot 里的回答必须保留「我」原本的口语习惯、字数和标点，不要改写成书面语或客服话术，挑 10~20 组覆盖不同情绪和场景的代表性问答。
+            4. 严格只输出一个合法 JSON 对象，不要附加任何解释或 Markdown 标题，字段结构如下：
+            {
+              "anchors": [{"k": "称呼", "v": "..."}, {"k": "常驻", "v": "..."}],
+              "stories": ["具体生活碎片..."],
+              "opinions": ["明确好恶或态度..."],
+              "humor": ["怎么开玩笑/调侃的手法..."],
+              "never_say": ["明显回避或绝不用的表达..."],
+              "rules": ["遇到某类情况时的具体应对方式..."],
+              "knowledge": [{"topic": "话题名", "answer": "可说的真实情况"}],
+              "few_shot": [{"q": "对方原话", "a": "我方原话"}],
+              "tone": {"formal": 20, "emoji": 15, "emotion": 65, "catchphrases": ["口头禅1"]}
+            }
+        """.trimIndent()
+
+        val userPrompt = buildString {
+            if (stats.isNotEmpty()) {
+                appendLine(stats)
+                appendLine()
+            }
+            appendLine("以下是聊天记录（只分析「我」这个人）：")
+            append(transcript.take(16_000))
+        }
+
+        Thread {
+            try {
+                val client = LlmClient(
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    model = cfg.llmModel,
+                    proxyUrl = cfg.llmProxy,
+                    timeoutMs = 60_000,
+                )
+                val res = client.chat(
+                    messages = listOf(
+                        LlmClient.Message("system", systemPrompt),
+                        LlmClient.Message("user", userPrompt),
+                    ),
+                    maxTokens = 2200,
+                    temperature = 0.35,
+                )
+                when (res) {
+                    is LlmClient.Result.Err -> postExtractResult(false, res.reason)
+                    is LlmClient.Result.Ok -> {
+                        if (!client.isMock) {
+                            cfg.recordUsage(res.inputTokens, res.outputTokens)
+                        }
+                        val jsonStr = extractJsonObject(res.text)
+                        if (jsonStr == null) {
+                            postExtractResult(false, "模型没有返回合法 JSON（片段：${res.text.take(60)}）")
+                        } else {
+                            postExtractResult(true, jsonStr)
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                postExtractResult(false, e.message ?: e.javaClass.simpleName)
+            } finally {
+                extracting = false
+            }
+        }.start()
+    }
+
+    /** 从模型输出里剥掉代码围栏，抠出最外层合法 JSON 对象。 */
+    private fun extractJsonObject(raw: String): String? {
+        val trimmed = raw.trim()
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        val sub = trimmed.substring(start, end + 1)
+        return runCatching { JSONObject(sub).toString() }.getOrNull()
+    }
+
+    private fun postExtractResult(ok: Boolean, payload: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            val arg = org.json.JSONObject.quote(payload)
+            val okFlag = if (ok) "true" else "false"
+            val js = "(function(){try{if(window.onChatExtractResult)window.onChatExtractResult($okFlag,$arg);}catch(e){}})();"
+            web.evaluateJavascript(js, null)
         }
     }
 
@@ -206,7 +344,7 @@ class StudioActivity : Activity() {
             "var had=false;try{had=!!localStorage.getItem(\"persona_studio_v2\");}catch(e){}" +
             skip +
             "var d=JSON.parse(${arg});" +
-            "if(window.importPersona)importPersona(d);" +
+            "if(window.importPersona){importPersona(d);var bn=document.getElementById(\"banner\");if(bn)bn.style.display=\"none\";}" +
             "}catch(e){/* 预填失败就停在原内容上，不要在打开的第一秒弹窗 */}})();"
         web.evaluateJavascript(js, null)
     }
@@ -232,9 +370,22 @@ class StudioActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
             reqPick -> {
-                val uri = data?.data
-                // 取消时必须回 null，否则网页的 file input 会一直"卡在等待"
-                fileCb?.onReceiveValue(if (resultCode == RESULT_OK && uri != null) arrayOf(uri) else null)
+                // 取消时必须回 null，否则网页的 file input 会一直"卡在等待"；
+                // 支持多选（导入多份聊天记录 .txt）时从 clipData 取全部 Uri。
+                val uris: Array<Uri>? = if (resultCode == RESULT_OK && data != null) {
+                    val clip = data.clipData
+                    if (clip != null && clip.itemCount > 0) {
+                        (0 until clip.itemCount)
+                            .mapNotNull { idx -> clip.getItemAt(idx).uri }
+                            .toTypedArray()
+                            .takeIf { it.isNotEmpty() }
+                    } else {
+                        data.data?.let { arrayOf(it) }
+                    }
+                } else {
+                    null
+                }
+                fileCb?.onReceiveValue(uris)
                 fileCb = null
             }
             reqSave -> {
