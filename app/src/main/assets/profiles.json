@@ -468,5 +468,92 @@
         "value": "android.widget.EditText"
       }
     ]
+  },
+  "com.mock.chat.a": {
+    "_note": "沙盒假平台 A（mockplatform 的 chatA）。**唯一不来自真机 dump 的两个 profile**：id 是本仓库自己定的（mockplatform/src/main/res/values/ids.xml），结构由 MainActivity 画出来。存在的理由：演示模式会代点发送，拿真号去调这个动作等于用会被风控的行为做调试。它验不了真平台的结构漂移和风控，只验我们自己的链路（读屏取正文 / 填入 / 发送确认 / 切会话 / 切平台）。",
+    "label": "假平台A",
+    "messageList": [
+      {
+        "by": "viewId",
+        "value": "ll_messages"
+      }
+    ],
+    "message": [
+      {
+        "by": "viewIdEnds",
+        "value": "_bubble"
+      }
+    ],
+    "input": [
+      {
+        "by": "viewId",
+        "value": "et_input"
+      }
+    ],
+    "pageHint": [
+      {
+        "by": "viewId",
+        "value": "et_input"
+      }
+    ],
+    "nextUnread": [
+      {
+        "by": "viewId",
+        "value": "tv_next"
+      }
+    ],
+    "send": [
+      {
+        "by": "viewId",
+        "value": "btn_send"
+      }
+    ],
+    "peerName": [
+      {
+        "by": "viewId",
+        "value": "tv_title"
+      }
+    ]
+  },
+  "com.mock.chat.b": {
+    "_note": "沙盒假平台 B（mockplatform 的 chatB）。A 验的是「选择器都配对了」，B 验的是「没配对也认得出来」：send **刻意留空**，靠 findSendButton 的文案兜底（按钮是「发送(1)」）；nextUnread 不给 id，只给 contentDescription。这两条兜底一旦被改坏，真平台上就是「找不到发送键」而不是编译错误。",
+    "label": "假平台B",
+    "messageList": [
+      {
+        "by": "viewId",
+        "value": "msg_list"
+      }
+    ],
+    "message": [
+      {
+        "by": "viewIdEnds",
+        "value": "_msg_bubble"
+      }
+    ],
+    "input": [
+      {
+        "by": "viewId",
+        "value": "input_box"
+      }
+    ],
+    "pageHint": [
+      {
+        "by": "viewId",
+        "value": "input_box"
+      }
+    ],
+    "nextUnread": [
+      {
+        "by": "contentDescContains",
+        "value": "下一个未读"
+      }
+    ],
+    "send": [],
+    "peerName": [
+      {
+        "by": "viewId",
+        "value": "title_name"
+      }
+    ]
   }
 }

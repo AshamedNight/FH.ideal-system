@@ -128,7 +128,7 @@ jobs:
         # tee 存一份日志，供失败时提取错误；pipefail 保证 gradle 退出码不被管道吞掉。
         run: |
           set -o pipefail
-          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee /tmp/build.log
+          gradle :app:assembleRelease :mockplatform:assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/build.log
 
       # 把编译器真正的错误（e: 开头那几行）提到页面顶部。
       # 不加这一步，失败时要在几千行日志里往上翻，而且很容易翻错段落 ——
@@ -191,6 +191,15 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
+      # 沙盒假平台：两个 flavor 各一个 APK，少一个就测不了「切平台」。
+      # 只出 debug —— 它永远不进分发，用自动生成的 debug 签名就够，
+      # 也不必让主 App 那把固定密钥多签一个包。
+      - uses: actions/upload-artifact@v6
+        with:
+          name: mock-platform-apk
+          path: mockplatform/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
   release:
     name: Attach to GitHub Release
     if: always() && startsWith(github.ref, 'refs/tags/v') && needs.android.result == 'success'
@@ -201,8 +210,10 @@ jobs:
 
       - uses: actions/download-artifact@v7
         with:
+          # 必须点名只取主 App 那个 —— 不写 name 会把 sandbox 的 APK 一起下载，
+          # 然后一起挂到 Release 页面上。沙盒是测试工具，不该出现在分发列表里。
+          name: autoreply-apk
           path: dist
-          merge-multiple: true
 
       - uses: softprops/action-gh-release@v2
         with:

@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""沙盒假平台（mockplatform）与主 App 之间的接缝。
+
+## 为什么需要它
+
+沙盒的全部价值在于「它的节点结构，主 App 真的能按 profiles.json 读出来」。
+这一点没法在编译期验证，而坏掉的症状又全都长得一样：
+
+    演示开了，日志说"没读到消息" / "找不到发送按钮" / "原地不动"
+
+三种症状对应三个完全不同的原因（id 拼错、后缀对不上、按钮文案被改了），
+但界面上看不出区别，而且 precheck 现有任何一步都查不到 —— 沙盒的代码
+在 `mockplatform/` 下，`app/src/main/java` 之外的检查一律不扫。
+
+## 查什么
+
+1. settings 里有没有 include 这个模块（没有的话 CI 少出一个产物，构建全绿）
+2. 两个 applicationId 和 profiles.json 里的 key 是否**逐字**一致
+3. profiles 里写的每个 viewId，ids.xml 里有没有定义（拼错 = 静默 null）
+4. A 用 send 选择器、B 靠文案兜底 —— 这个分工被"顺手补齐"就丢了覆盖
+5. 气泡 id 的名字和 message 选择器后缀对不对得上
+6. 「发送必失败」那条分支必须 return 在清空输入框之前（顺序错了主 App 会误判成功）
+7. 发送成功必须清空输入框（主 App 的唯一确认判据）
+8. 「下一个未读」必须跟着未读数显隐（恒显示 = 永远切不到下一个平台）
+9. CI 两个产物都在，且 Release 只挂主 App 那个
+
+用法：
+    python tools/verify_mock_platform.py
+"""
+import io
+import json
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MOCK = os.path.join(ROOT, "mockplatform")
+IDS = os.path.join(MOCK, "src", "main", "res", "values", "ids.xml")
+MAIN_KT = os.path.join(MOCK, "src", "main", "java", "com", "mock", "chat", "MainActivity.kt")
+GRADLE = os.path.join(MOCK, "build.gradle.kts")
+PROFILES = os.path.join(ROOT, "app", "src", "main", "assets", "profiles.json")
+SETTINGS = os.path.join(ROOT, "settings.gradle.kts")
+WORKFLOW = os.path.join(ROOT, ".github", "workflows", "build.yml")
+
+fail = 0
+n_pass = 0
+
+
+def read(path):
+    if not os.path.exists(path):
+        return ""
+    return io.open(path, encoding="utf-8", errors="replace").read()
+
+
+def strip_comments(text):
+    """判代码之前先剥注释。
+
+    踩过：接缝在注释里也写了一遍（"必须 return 在清空之前"这种说明），
+    于是"删掉代码只留注释"照样绿。
+    """
+    text = re.sub(r"/\*[\s\S]*?\*/", "", text)
+    text = re.sub(r"<!--[\s\S]*?-->", "", text)
+    text = re.sub(r"(?m)//.*$", "", text)
+    return text
+
+
+def strip_hash_comments(text):
+    """YAML 的注释是 `#` 打头。只剥整行注释 —— 行尾 `#` 可能出现在 URL 里。"""
+    return "\n".join(
+        ln for ln in text.splitlines() if not ln.lstrip().startswith("#")
+    )
+
+
+def ok(msg):
+    global n_pass
+    n_pass += 1
+    print("  ✓ " + msg)
+
+
+def bad(msg):
+    global fail
+    fail += 1
+    print("  FAIL " + msg)
+
+
+def block_of(text, header):
+    """取 `header` 后面那个花括号块的**内容**（不含最外层括号）。
+
+    只用来读"这个分支里做了什么"，不做语法分析。找不到返回 ""。
+    """
+    i = text.find(header)
+    if i < 0:
+        return ""
+    j = text.find("{", i)
+    if j < 0:
+        return ""
+    depth = 0
+    for k in range(j, len(text)):
+        if text[k] == "{":
+            depth += 1
+        elif text[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[j + 1:k]
+    return ""
+
+
+def skin_of(flavor):
+    return read(os.path.join(MOCK, "src", flavor, "java", "com", "mock", "chat", "Skin.kt"))
+
+
+def skin_id(skin_text, symbol):
+    """从 Skin.kt 里取 `val inputId = R.id.et_input` 的 `et_input`。"""
+    m = re.search(r"val\s+%s\s*=\s*R\.id\.([A-Za-z_]\w*)" % symbol, skin_text)
+    return m.group(1) if m else ""
+
+
+def main():
+    ids_text = read(IDS)
+    main_kt = strip_comments(read(MAIN_KT))
+    gradle = strip_comments(read(GRADLE))
+    workflow = strip_hash_comments(read(WORKFLOW))
+
+    # 1. 模块有没有被 include
+    #    先剥注释：`// include(":mockplatform")` 这种"注释掉"的写法，
+    #    正则照样能匹配上 —— 而 CI 里那个模块其实已经被摘掉了。踩过。
+    if re.search(r"include\s*\(\s*[\"']:mockplatform[\"']\s*\)", strip_comments(read(SETTINGS))):
+        ok("settings 里 include 了 :mockplatform")
+    else:
+        bad("settings.gradle.kts 没有 include(\":mockplatform\") —— CI 会照样全绿，只是没有沙盒产物")
+
+    # 2. applicationId ↔ profiles key
+    flavor_pkgs = dict(
+        re.findall(r'create\(\s*"(\w+)"\s*\)\s*\{[^}]*?applicationId\s*=\s*"([^"]+)"',
+                   gradle, re.S)
+    )
+    if len(flavor_pkgs) >= 2:
+        ok("两个 flavor 都有 applicationId：" + "、".join(sorted(flavor_pkgs.values())))
+    else:
+        bad("mockplatform/build.gradle.kts 里找不到两个 flavor 的 applicationId（实际 %d 个）"
+            % len(flavor_pkgs))
+
+    try:
+        profiles = json.loads(read(PROFILES))
+    except Exception as e:
+        bad("profiles.json 解析失败：%s" % e)
+        profiles = {}
+
+    for pkg in sorted(flavor_pkgs.values()):
+        if pkg in profiles:
+            ok("profiles.json 里有 %s" % pkg)
+        else:
+            bad("profiles.json 里缺 %s —— App 认不出这个平台，表现是「读不到任何消息」" % pkg)
+
+    # 3. profiles 里的 viewId 值必须在 ids.xml 里有定义
+    ids_defined = set(re.findall(r'<item\s+name="([A-Za-z_]\w*)"\s+type="id"', ids_text))
+    if not ids_defined:
+        bad("ids.xml 里一个 id 都没有 —— 源码里 R.id.xxx 会编译失败，但先记一条")
+    for pkg in sorted(flavor_pkgs.values()):
+        prof = profiles.get(pkg) or {}
+        for field in ("messageList", "input", "pageHint", "nextUnread", "send", "peerName"):
+            for sel in prof.get(field) or []:
+                if sel.get("by") != "viewId":
+                    continue
+                v = sel.get("value", "")
+                if v not in ids_defined:
+                    bad("%s.%s 引用了 viewId=%s，但 ids.xml 里没定义（静默 null，不报错）"
+                        % (pkg, field, v))
+    if not fail:
+        ok("profiles.json 引用的 viewId 全部在 ids.xml 里有定义")
+
+    # 每段都必须有 nextUnread：没有它演示只能在同一个会话里打转
+    for pkg in sorted(flavor_pkgs.values()):
+        if not (profiles.get(pkg) or {}).get("nextUnread"):
+            bad("%s 没有 nextUnread —— 演示永远切不到下一个会话" % pkg)
+
+    # 4. A 用选择器、B 靠文案兜底
+    pa = profiles.get("com.mock.chat.a") or {}
+    pb = profiles.get("com.mock.chat.b") or {}
+    if pa.get("send"):
+        ok("假平台A 用 send 选择器（测「配对了就认得」）")
+    else:
+        bad("假平台A 的 send 是空的 —— 它应当配一个显式选择器")
+    if pb.get("send"):
+        bad("假平台B 的 send 不该有值：它存在的意义是压 findSendButton 的文案兜底")
+    else:
+        ok("假平台B 的 send 刻意留空（测「没配对也认得」）")
+
+    # B 的按钮文案必须满足主 App 的兜底规则：以「发送」开头、长度 ≤ 8
+    send_text = re.search(r'const\s+val\s+SEND_TEXT\s*=\s*"([^"]*)"', skin_of("chatB"))
+    if send_text:
+        t = send_text.group(1)
+        if t.startswith("发送") and len(t) <= 8:
+            ok("假平台B 的按钮文案「%s」在兜底规则内（前缀发送 / 长度≤8）" % t)
+        else:
+            bad("假平台B 的按钮文案「%s」不在兜底规则内 —— 演示会停在「找不到发送按钮」" % t)
+    else:
+        bad("读不到 chatB 的 SEND_TEXT")
+
+    # 5. 气泡 id 与 message 选择器后缀
+    for flavor, pkg in (("chatA", "com.mock.chat.a"), ("chatB", "com.mock.chat.b")):
+        skin = skin_of(flavor)
+        left = skin_id(skin, "bubbleLeftId")
+        right = skin_id(skin, "bubbleRightId")
+        msg = ((profiles.get(pkg) or {}).get("message") or [{}])[0]
+        value = msg.get("value", "")
+        if not left or not right:
+            bad("%s 的 Skin.kt 里读不到 bubbleLeftId/bubbleRightId" % flavor)
+            continue
+        # 方向判定靠 id 前缀，读正文靠 message 选择器命中容器 —— 两者必须都成立
+        if not (left.startswith("left_") and right.startswith("right_")):
+            bad("%s 的气泡 id 没有 left_/right_ 前缀（%s / %s）—— 方向判定会掉到位置那几档"
+                % (flavor, left, right))
+        if msg.get("by") == "viewIdEnds" and value and left.endswith(value) and right.endswith(value):
+            ok("%s 的 message 后缀「%s」同时命中左右两个气泡" % (flavor, value))
+        else:
+            bad("%s 的 message 选择器（%s=%s）命中不了气泡容器"
+                % (flavor, msg.get("by"), value))
+
+    # 6. 「发送必失败」分支：return 在清空之前，且块内不动输入框
+    fail_block = block_of(main_kt, "if (failNext)")
+    if not fail_block:
+        bad("MainActivity 里找不到 if (failNext) 分支 —— 沙盒就没有「发送失败」这个负样本")
+    else:
+        if "return" in fail_block and "clear(" not in fail_block and "commitSend" not in fail_block:
+            ok("「发送必失败」分支只提示、不碰输入框就返回（主 App 才能识别出没发出去）")
+        else:
+            bad("「发送必失败」分支里清空或上屏了 —— 主 App 会把它当成发出去了，演示计数虚高")
+
+    # 7. 发送成功要清空输入框
+    commit = block_of(main_kt, "private fun commitSend")
+    if "clear()" in commit and "msgs.add" in commit:
+        ok("发送成功：先清空输入框，再把消息上屏")
+    else:
+        bad("commitSend 里没有清空输入框 —— 主 App 的唯一确认判据（输入框变空）永远不成立")
+
+    # 8. 「下一个未读」跟着未读数显隐
+    if re.search(r"nextBtn\.visibility\s*=\s*if\s*\(\s*convs\.any\s*\{[^}]*unread\s*>\s*0", main_kt):
+        ok("「下一个未读」只在有未读时出现（没未读 = 告诉主 App 该切平台了）")
+    else:
+        bad("「下一个未读」的显隐不再依赖未读数 —— 演示会以为永远还有会话，切不到下一个平台")
+
+    # 9. CI：两个产物都在，Release 只挂主 App
+    if "mock-platform-apk" in workflow and "autoreply-apk" in workflow:
+        ok("CI 同时上传主 App 与沙盒两个产物")
+    else:
+        bad("CI 少了沙盒产物（mock-platform-apk）—— 手机会装不到假平台")
+    if re.search(r"download-artifact@v\d+[\s\S]{0,200}?name:\s*autoreply-apk", workflow):
+        ok("Release 只下载主 App 那个产物")
+    else:
+        bad("Release 的 download-artifact 没点名 autoreply-apk —— 沙盒 APK 会跟着挂到 Release 页面上")
+
+    if fail:
+        print()
+        print("沙盒接缝有 %d 处对不上。" % fail)
+        return 1
+    print("  沙盒接缝：%d 项全过" % n_pass)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,620 @@
+package com.mock.chat
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 假平台：一个只画界面的聊天 App，给主 App 当沙盒。
+ *
+ * ## 它为什么存在
+ *
+ * 主 App 的链路（读屏 → 生成 → 填入 → 演示代发 → 切会话 → 切平台）没法在
+ * 电脑上验：它依赖真实的无障碍节点树。而拿真号去跑演示，等于用会被风控的动作
+ * 去调试一个还没调通的程序。所以造一个**完全可控的对面**：
+ *
+ *   - 节点结构完全按 profiles.json 里登记的样子长（id 名、层级、文案）
+ *   - 「发送」成功就清空输入框并把消息上屏 —— 这正是主 App 用来确认发出的判据
+ *   - 可以随时切到「发送必失败」「被禁言」「发送中…」这些真平台偶发、但极难复现的状态
+ *
+ * ## 它刻意不像的地方
+ *
+ * 不连网、不发通知、不读通讯录。它只是一个带对话状态的界面，
+ * 所以主 App 的「通知兜底」「剪贴板兜底」在这里验不到 —— 那两条仍要真机。
+ *
+ * ## 怎么用
+ *
+ *   1. 装 chatA / chatB 两个包（CI 产物 mock-platform-apk）
+ *   2. 主 App 设置 → 目标应用填 `com.mock.chat.a,com.mock.chat.b`
+ *   3. 首页点「演示」，条数 3、时长 5 分钟
+ *   4. 长按顶栏标题 → 沙盒控制台，注入「对方回一句」「发送必失败」等
+ */
+class MainActivity : Activity() {
+
+    private data class Msg(val mine: Boolean, val text: String, val quote: String?)
+
+    private class Conv(val name: String, val msgs: MutableList<Msg>, var unread: Int)
+
+    private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+    private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+
+    private val main = Handler(Looper.getMainLooper())
+    private val convs = ArrayList<Conv>()
+    private var openIndex = -1
+
+    // ---- 可注入的状态（沙盒控制台里切） ----
+    private var failNext = false
+    private var muted = false
+    private var slow = false
+    private var autoReply = false
+    private var sending = false
+
+    private lateinit var title: TextView
+    private lateinit var listHolder: LinearLayout
+    private lateinit var chatHolder: LinearLayout
+    private lateinit var listScroll: ScrollView
+    private lateinit var chatScroll: ScrollView
+    private lateinit var inputRow: LinearLayout
+    private lateinit var input: EditText
+    private lateinit var sendBtn: TextView
+    private lateinit var muteBar: TextView
+    private lateinit var nextBtn: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(buildUi())
+        load()
+        if (convs.isEmpty()) seed()
+        if (openIndex !in convs.indices) openIndex = -1
+        renderAll()
+        if (openIndex >= 0) openChat(openIndex) else openList()
+    }
+
+    override fun onPause() {
+        save()
+        super.onPause()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (openIndex >= 0) openList() else super.onBackPressed()
+    }
+
+    // ------------------------------------------------------------------
+    // 界面。全部用代码搭：这个项目不引 androidx，也不引 RecyclerView，
+    // 一个 ScrollView + LinearLayout 足够画对话。
+    // ------------------------------------------------------------------
+
+    private fun buildUi(): View {
+        val root = FrameLayout(this)
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        root.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        // 顶栏：左边「‹ 会话」，中间标题（长按出控制台）
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.setPadding(dp(10), dp(10), dp(10), dp(10))
+        header.setBackgroundColor(Color.parseColor("#F1F1F1"))
+
+        val back = TextView(this)
+        back.text = "‹ 会话"
+        back.textSize = 15f
+        back.setPadding(dp(6), dp(4), dp(10), dp(4))
+        back.setOnClickListener { openList() }
+        header.addView(back, LinearLayout.LayoutParams(WRAP, WRAP))
+
+        title = TextView(this)
+        title.id = Skin.titleId
+        title.textSize = 17f
+        title.typeface = Typeface.DEFAULT_BOLD
+        title.isSingleLine = true
+        // 控制台挂在长按上，页面上就不必放一个「这是假的」的大按钮 ——
+        // 界面越像真平台，越能发现"我们以为能读到的其实是猜的"。
+        title.setOnLongClickListener { showConsole(); true }
+        header.addView(title, LinearLayout.LayoutParams(0, WRAP, 1f))
+        col.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        val body = FrameLayout(this)
+        col.addView(body, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        listHolder = LinearLayout(this)
+        listHolder.orientation = LinearLayout.VERTICAL
+        listScroll = ScrollView(this)
+        listScroll.isFillViewport = true
+        listScroll.addView(listHolder, ViewGroup.LayoutParams(MATCH, WRAP))
+        body.addView(listScroll, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        // 消息列表的 id 打在 **ScrollView** 上而不是里面的 LinearLayout：
+        // 主 App 读消息前会 performAction(ACTION_SCROLL_FORWARD) 把列表滚到底，
+        // 打在不可滚动的 LinearLayout 上，那个动作恒为 false，滚动这条路就永远没被验过。
+        chatHolder = LinearLayout(this)
+        chatHolder.orientation = LinearLayout.VERTICAL
+        chatHolder.setPadding(dp(10), dp(10), dp(10), dp(10))
+        chatScroll = ScrollView(this)
+        chatScroll.id = Skin.listId
+        chatScroll.isFillViewport = true
+        chatScroll.addView(chatHolder, ViewGroup.LayoutParams(MATCH, WRAP))
+        body.addView(chatScroll, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        muteBar = TextView(this)
+        muteBar.text = "你已被禁言，暂时不能发言"
+        muteBar.textSize = 13f
+        muteBar.setTextColor(Color.parseColor("#B00020"))
+        muteBar.setPadding(dp(12), dp(8), dp(12), dp(8))
+        muteBar.visibility = View.GONE
+        col.addView(muteBar, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        inputRow = LinearLayout(this)
+        inputRow.orientation = LinearLayout.HORIZONTAL
+        inputRow.gravity = Gravity.CENTER_VERTICAL
+        inputRow.setPadding(dp(10), dp(8), dp(10), dp(8))
+        inputRow.setBackgroundColor(Color.parseColor("#FAFAFA"))
+
+        input = EditText(this)
+        input.id = Skin.inputId
+        input.hint = Skin.INPUT_HINT
+        input.textSize = 15f
+        input.maxLines = 3
+        inputRow.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
+
+        sendBtn = TextView(this)
+        sendBtn.id = Skin.sendId
+        sendBtn.text = Skin.SEND_TEXT
+        sendBtn.textSize = 15f
+        sendBtn.gravity = Gravity.CENTER
+        sendBtn.setTextColor(Color.WHITE)
+        sendBtn.setBackgroundColor(Color.parseColor("#FF6B81"))
+        sendBtn.setPadding(dp(16), dp(10), dp(16), dp(10))
+        sendBtn.isClickable = true
+        sendBtn.isFocusable = true
+        sendBtn.setOnClickListener { doSend() }
+        inputRow.addView(sendBtn, LinearLayout.LayoutParams(WRAP, WRAP))
+        col.addView(inputRow, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        // 悬浮的「下一个未读」。真平台本来就有这个入口（同城 #tv_next），
+        // 主 App 的会话轮转**只会**点它 —— 没有它，演示只能在一个会话里打转。
+        nextBtn = TextView(this)
+        nextBtn.id = Skin.nextId
+        nextBtn.text = Skin.NEXT_TEXT
+        nextBtn.contentDescription = Skin.NEXT_DESC
+        nextBtn.textSize = 13f
+        nextBtn.setTextColor(Color.WHITE)
+        nextBtn.setBackgroundColor(Color.parseColor("#37474F"))
+        nextBtn.setPadding(dp(12), dp(8), dp(12), dp(8))
+        nextBtn.isClickable = true
+        nextBtn.setOnClickListener { openNextUnread() }
+        val np = FrameLayout.LayoutParams(WRAP, WRAP)
+        np.gravity = Gravity.TOP or Gravity.END
+        np.topMargin = dp(56)
+        np.rightMargin = dp(10)
+        root.addView(nextBtn, np)
+
+        return root
+    }
+
+    // ------------------------------------------------------------------
+    // 渲染
+    // ------------------------------------------------------------------
+
+    private fun renderAll() {
+        renderList()
+        renderChat()
+        renderNext()
+    }
+
+    private fun renderList() {
+        listHolder.removeAllViews()
+
+        val hint = TextView(this)
+        hint.text = "长按标题 → 沙盒控制台（注入对方回复 / 发送失败 / 禁言）"
+        hint.textSize = 12f
+        hint.setTextColor(Color.parseColor("#888888"))
+        hint.setPadding(dp(12), dp(10), dp(12), dp(10))
+        listHolder.addView(hint, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        for (c in convs) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(12), dp(12), dp(12), dp(12))
+            row.isClickable = true
+            // 人点它只是方便手动切换；主 App 从不点列表行（它只点「下一个未读」）。
+            row.setOnClickListener { openChat(convs.indexOf(c)) }
+
+            val texts = LinearLayout(this)
+            texts.orientation = LinearLayout.VERTICAL
+
+            val name = TextView(this)
+            name.text = c.name
+            name.textSize = 16f
+            name.typeface = Typeface.DEFAULT_BOLD
+            texts.addView(name, LinearLayout.LayoutParams(WRAP, WRAP))
+
+            val preview = TextView(this)
+            preview.text = c.msgs.lastOrNull()?.text ?: "（还没有消息）"
+            preview.textSize = 13f
+            preview.maxLines = 1
+            preview.setTextColor(Color.parseColor("#666666"))
+            texts.addView(preview, LinearLayout.LayoutParams(MATCH, WRAP))
+
+            row.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
+
+            if (c.unread > 0) {
+                val badge = TextView(this)
+                badge.text = c.unread.toString()
+                badge.textSize = 12f
+                badge.gravity = Gravity.CENTER
+                badge.setTextColor(Color.WHITE)
+                badge.setBackgroundColor(Color.parseColor("#FF3B30"))
+                badge.setPadding(dp(6), dp(2), dp(6), dp(2))
+                row.addView(badge, LinearLayout.LayoutParams(WRAP, WRAP))
+            }
+
+            listHolder.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+
+            val div = View(this)
+            div.setBackgroundColor(Color.parseColor("#E8E8E8"))
+            listHolder.addView(div, LinearLayout.LayoutParams(MATCH, dp(1)))
+        }
+    }
+
+    private fun renderChat() {
+        chatHolder.removeAllViews()
+        val c = convs.getOrNull(openIndex) ?: return
+        for (m in c.msgs) {
+            // 外层容器的 id 就是「一条消息」。这是刻意的：主 App 的 message 选择器
+            // 命中的是**容器**，它把这个容器里的所有文字读出来再挑正文 ——
+            // 带引用框的气泡在这一层是「引用文 + 正文」两段，正是要验的形状。
+            val wrap = LinearLayout(this)
+            wrap.id = if (m.mine) Skin.bubbleRightId else Skin.bubbleLeftId
+            wrap.orientation = LinearLayout.VERTICAL
+            wrap.gravity = if (m.mine) Gravity.END else Gravity.START
+
+            val bubble = LinearLayout(this)
+            bubble.orientation = LinearLayout.VERTICAL
+            bubble.setPadding(dp(10), dp(8), dp(10), dp(8))
+            bubble.setBackgroundColor(
+                Color.parseColor(if (m.mine) "#DCF8C6" else "#FFFFFF")
+            )
+
+            m.quote?.let { q ->
+                val quoteView = TextView(this)
+                quoteView.id = Skin.quoteId
+                quoteView.text = q
+                quoteView.textSize = 12f
+                quoteView.setTextColor(Color.parseColor("#888888"))
+                quoteView.setPadding(dp(6), dp(4), dp(6), dp(4))
+                quoteView.setBackgroundColor(Color.parseColor("#EFEFEF"))
+                bubble.addView(quoteView, LinearLayout.LayoutParams(MATCH, WRAP))
+            }
+
+            val body = TextView(this)
+            body.id = if (m.mine) Skin.textRightId else Skin.textLeftId
+            body.text = m.text
+            body.textSize = 16f
+            body.setPadding(dp(2), dp(4), dp(2), dp(2))
+            bubble.addView(body, LinearLayout.LayoutParams(WRAP, WRAP))
+
+            wrap.addView(bubble, LinearLayout.LayoutParams(WRAP, WRAP))
+            val lp = LinearLayout.LayoutParams(MATCH, WRAP)
+            lp.topMargin = dp(6)
+            chatHolder.addView(wrap, lp)
+        }
+        scrollBottom()
+    }
+
+    /**
+     * 「下一个未读」在不在。
+     *
+     * 它同时是主 App 判断「这个平台还有没有会话」的唯一依据 ——
+     * 藏起来就等于告诉它"这个平台没有了，切下一个"。
+     */
+    private fun renderNext() {
+        nextBtn.visibility = if (convs.any { it.unread > 0 }) View.VISIBLE else View.GONE
+    }
+
+    private fun renderMode() {
+        muteBar.visibility = if (muted) View.VISIBLE else View.GONE
+    }
+
+    private fun scrollBottom() {
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    // ------------------------------------------------------------------
+    // 页面切换
+    // ------------------------------------------------------------------
+
+    private fun openList() {
+        openIndex = -1
+        listScroll.visibility = View.VISIBLE
+        chatScroll.visibility = View.GONE
+        // 输入行必须真的 GONE：主 App 靠「输入框在不在」判断是不是聊天页，
+        // 留着它只是 INVISIBLE 的话，列表页也会被当成聊天页去读消息。
+        inputRow.visibility = View.GONE
+        muteBar.visibility = View.GONE
+        title.text = "会话"
+        renderList()
+        renderNext()
+        save()
+    }
+
+    private fun openChat(i: Int) {
+        if (i !in convs.indices) return
+        openIndex = i
+        convs[i].unread = 0
+        listScroll.visibility = View.GONE
+        chatScroll.visibility = View.VISIBLE
+        inputRow.visibility = View.VISIBLE
+        title.text = convs[i].name
+        renderChat()
+        renderList()
+        renderMode()
+        renderNext()
+        save()
+    }
+
+    private fun openNextUnread() {
+        if (convs.isEmpty()) return
+        val n = convs.size
+        for (k in 1..n) {
+            val i = (((openIndex + k) % n) + n) % n
+            if (convs[i].unread > 0) {
+                openChat(i)
+                return
+            }
+        }
+        // 一个未读都没有了：退回列表页。这一步让主 App 看到"界面真的变了"，
+        // 而不是原地不动 —— 它把"点了没换会话"当成失败，会停下来说清楚。
+        openList()
+    }
+
+    // ------------------------------------------------------------------
+    // 发送：成功就清空输入框并把消息上屏（主 App 的确认判据全在这里）
+    // ------------------------------------------------------------------
+
+    private fun doSend() {
+        if (sending) return
+        if (muted) {
+            Toast.makeText(this, "你已被禁言，不能发送", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val t = input.text?.toString()?.trim().orEmpty()
+        if (t.isEmpty()) {
+            Toast.makeText(this, "不能发送空白内容", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // 发送失败：**不清空输入框、不上屏**。
+        // 这是故意留给主 App 的负样本 —— 它必须能识别"填了但没发出去"，不能算一条。
+        if (failNext) {
+            Toast.makeText(this, "网络异常，请稍后重试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (slow) {
+            sending = true
+            sendBtn.text = "发送中…"
+            main.postDelayed({
+                sending = false
+                sendBtn.text = Skin.SEND_TEXT
+                commitSend(t)
+            }, 3_000L)
+            return
+        }
+        commitSend(t)
+    }
+
+    private fun commitSend(text: String) {
+        val c = convs.getOrNull(openIndex) ?: return
+        input.text?.clear()
+        c.msgs.add(Msg(true, text, null))
+        renderChat()
+        renderList()
+        save()
+        if (autoReply) scheduleAutoReply()
+    }
+
+    private fun scheduleAutoReply() {
+        if (!autoReply) return
+        val idx = openIndex
+        main.postDelayed({
+            // 只在还停在这个会话时回 —— 演示跑得快，6 秒后用户/程序可能已经切走了。
+            if (idx == openIndex && idx in convs.indices) {
+                convs[idx].msgs.add(Msg(false, "嗯嗯 我在的", null))
+                renderChat()
+                renderList()
+                save()
+            }
+        }, 6_000L)
+    }
+
+    // ------------------------------------------------------------------
+    // 沙盒控制台
+    // ------------------------------------------------------------------
+
+    private fun onOff(v: Boolean) = if (v) "开" else "关"
+
+    private fun showConsole() {
+        val items = arrayOf<CharSequence>(
+            "对方现在回一句",
+            "对方 8 秒后回一句",
+            "自动回：${onOff(autoReply)}（切换）",
+            "发送必失败：${onOff(failNext)}（切换）",
+            "被禁言：${onOff(muted)}（切换）",
+            "发送变慢（先显示「发送中…」）：${onOff(slow)}（切换）",
+            "发一条带引用框的消息（引用我刚才那句）",
+            "发一条「引用内容不存在」的消息",
+            "所有会话重新置为未读",
+            "恢复出厂种子（清掉全部会话）",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("沙盒控制台 · " + Skin.LABEL)
+            .setItems(items) { _, which -> onConsole(which) }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun onConsole(which: Int) {
+        when (which) {
+            0 -> peerSay("嗯，刚忙完，你呢")
+            1 -> main.postDelayed({ peerSay("刚看到你消息") }, 8_000L)
+            2 -> autoReply = !autoReply
+            3 -> failNext = !failNext
+            4 -> {
+                muted = !muted
+                renderMode()
+            }
+            5 -> slow = !slow
+            6 -> {
+                val me = convs.getOrNull(openIndex)?.msgs?.lastOrNull { it.mine }?.text
+                peerSayQuote("说的就是那个", if (me != null) "你：$me" else "你：上面那条")
+            }
+            7 -> peerSayQuote("这条引用的是已经删掉的消息", "[引用内容不存在]")
+            8 -> {
+                for (c in convs) c.unread = 1
+                if (openIndex >= 0) convs[openIndex].unread = 1
+                renderList()
+                renderNext()
+                save()
+            }
+            9 -> {
+                convs.clear()
+                openIndex = -1
+                seed()
+                openList()
+            }
+        }
+    }
+
+    private fun peerSay(text: String) {
+        val i = if (openIndex >= 0) openIndex else 0
+        if (i !in convs.indices) return
+        convs[i].msgs.add(Msg(false, text, null))
+        if (openIndex != i) convs[i].unread += 1
+        renderChat()
+        renderList()
+        renderNext()
+        save()
+    }
+
+    private fun peerSayQuote(body: String, quote: String) {
+        val i = if (openIndex >= 0) openIndex else 0
+        if (i !in convs.indices) return
+        convs[i].msgs.add(Msg(false, body, quote))
+        renderChat()
+        renderList()
+        save()
+    }
+
+    // ------------------------------------------------------------------
+    // 种子与持久化
+    //
+    // 必须落盘：主 App 的「固定多发开场白跨重启续发」要看**重启之后**还认识同一个
+    // 会话和同一条消息。沙盒每次冷启动都回到空白的话，那条验证根本没法做。
+    // ------------------------------------------------------------------
+
+    private fun seed() {
+        convs.add(
+            Conv(
+                "小鹿",
+                mutableListOf(Msg(false, "在干嘛呢", null)),
+                1,
+            )
+        )
+        convs.add(
+            Conv(
+                "阿May",
+                mutableListOf(
+                    Msg(false, "今天下班好晚", null),
+                    // 引用框 + 正文：两段。上一版读屏就是在这里取到了引用框那段。
+                    Msg(false, "所以现在才回你", "你：今天下班好晚"),
+                ),
+                1,
+            )
+        )
+        convs.add(
+            Conv(
+                "七月",
+                mutableListOf(
+                    Msg(false, "你多高呀", null),
+                    Msg(false, "上面那条引用的是已经删掉的消息", "[引用内容不存在]"),
+                ),
+                1,
+            )
+        )
+        save()
+    }
+
+    private fun prefs() = getSharedPreferences("sandbox", MODE_PRIVATE)
+
+    private fun save() {
+        try {
+            val arr = JSONArray()
+            for (c in convs) {
+                val o = JSONObject()
+                o.put("name", c.name)
+                o.put("unread", c.unread)
+                val ms = JSONArray()
+                for (m in c.msgs) {
+                    val mo = JSONObject()
+                    mo.put("mine", m.mine)
+                    mo.put("text", m.text)
+                    mo.put("quote", m.quote ?: JSONObject.NULL)
+                    ms.put(mo)
+                }
+                o.put("msgs", ms)
+                arr.put(o)
+            }
+            prefs().edit().putString("state", arr.toString()).putInt("open", openIndex).apply()
+        } catch (_: Exception) {
+            // 存不下就算了：沙盒丢了数据最多是重新开一次，不值得弹错误盖住界面。
+        }
+    }
+
+    private fun load() {
+        try {
+            val s = prefs().getString("state", "") ?: ""
+            if (s.isEmpty()) return
+            val arr = JSONArray(s)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val ms = o.optJSONArray("msgs") ?: JSONArray()
+                val list = ArrayList<Msg>()
+                for (j in 0 until ms.length()) {
+                    val mo = ms.optJSONObject(j) ?: continue
+                    val quote = if (mo.isNull("quote")) null else mo.optString("quote", "")
+                    list.add(
+                        Msg(
+                            mo.optBoolean("mine", false),
+                            mo.optString("text", ""),
+                            quote,
+                        )
+                    )
+                }
+                convs.add(Conv(o.optString("name", "谁"), list, o.optInt("unread", 0)))
+            }
+            openIndex = prefs().getInt("open", -1)
+        } catch (_: Exception) {
+            convs.clear()
+            openIndex = -1
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+}

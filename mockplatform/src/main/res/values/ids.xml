@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  id 必须是**资源 id**，不能是 View.generateViewId()。
+
+  为什么：主 App 判方向靠 `viewIdResourceName`（`com.mock.chat.a:id/left_bubble`
+  取最后一段看是不是以 left_/right_ 开头）。动态生成的 id 没有资源名，
+  读出来是 null —— 方向判定会掉到位置那几档，而位置判定在长短气泡上本来就会翻车。
+  这类错没有任何报错，表现只是「沙盒里我方说的话被判成对方说的」。
+
+  两套名字是故意的：A/B 两个 flavor 用不同 id，正好覆盖 profiles.json
+  里「同一个字段在不同平台填不同值」这件事。
+-->
+<resources>
+
+    <!-- chatA -->
+    <item name="tv_title" type="id" />
+    <item name="ll_messages" type="id" />
+    <item name="left_bubble" type="id" />
+    <item name="right_bubble" type="id" />
+    <item name="left_content" type="id" />
+    <item name="right_content" type="id" />
+    <item name="quote_box" type="id" />
+    <item name="et_input" type="id" />
+    <item name="btn_send" type="id" />
+    <item name="tv_next" type="id" />
+
+    <!-- chatB -->
+    <item name="title_name" type="id" />
+    <item name="msg_list" type="id" />
+    <item name="left_msg_bubble" type="id" />
+    <item name="right_msg_bubble" type="id" />
+    <item name="left_msg_text" type="id" />
+    <item name="right_msg_text" type="id" />
+    <item name="quote_ref" type="id" />
+    <item name="input_box" type="id" />
+    <item name="send_btn" type="id" />
+    <item name="nav_next" type="id" />
+
+</resources>
