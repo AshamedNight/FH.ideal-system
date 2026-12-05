@@ -339,6 +339,36 @@ def check_seams():
          "休息 45~90 秒随机（固定间隔本身就是特征）")
     need("demoTriedPkgs.add(next)" in rotate, "起不来的平台记下来跳过，不卡死")
 
+    print("\n== 6b. 第一次点演示也要能起来 ==")
+    # lastTargetPkg 只在「服务见过目标界面」之后才有值。刚装完、刚开读屏就点演示时
+    # 它一定是空的 —— 原来 batchActive 分支里 `lastTargetPkg ?: return "连点中但不知道
+    # 在哪个平台"` 直接失败，表现是空转 16 秒然后「演示停下」，看起来像包名填错了。
+    # 判据：那个 ?: return 必须没了，且 here 为空时要能落到下面的候选列表。
+    bring = between(cap, "private fun bringTargetToFront", "private fun ", "bringTargetToFront")
+    need("lastTargetPkg ?: return" not in bring,
+         "batch 分支不再在 lastTargetPkg 为空时直接失败（第一次点演示必定是空）")
+    need("val here = lastTargetPkg" in bring and "if (here != null)" in bring,
+         "here 为空时继续往下走候选列表，而不是 return 一句「不知道在哪个平台」")
+
+    print("\n== 6c. 空输入框要读成空 ==")
+    # 输入框空着时，有的 App 的 text 会读到 hint（「说点什么…」）。
+    # 上层拿这个值判断"是否已有草稿""是否已经发出去"，读成占位符会连锁两次误判：
+    # 没填就点发送、点完还是"有字"于是判定按钮认错并停下。
+    ipt = between(nq, "fun inputText", "fun unmatchedMessageTexts", "inputText")
+    # 只查 "hintText" 出现过是不够的：把比较那一行删掉、只留 val hint = node.hintText
+    # 照样绿（实测过）。要盯的是**比较**本身。
+    need("raw == hint" in ipt, "inputText 拿 text 跟 hint 比过（空框必须返回 \"\"）")
+
+    print("\n== 6d. 没写进去就不许点发送 ==")
+    # 演示里"填完就点发送"是默认路径，但没写进去的原因常常是"这条不用回"
+    # （最后一句是我方 / 已经回过 / 只剩引用框）。对着空框点发送会被自己的
+    # 保护逻辑判成"按钮可能不是发送键"并整场停下 —— 把"不用回"错报成"按钮坏了"。
+    abf = between(cap, "private fun afterBatchFill", "private fun armBatchWatchdog", "afterBatchFill")
+    need("if (result.filled)" in abf,
+         "afterBatchFill 只在真的填进去了才 armDemoSend（copied 不算：复制时输入框是空的）")
+    need("batchStep()" in abf,
+         "没写进去时往下走（下一个未读 / 切平台），而不是停下")
+
     print("\n== 7. 停止一定要停得住 ==")
     stop = between(cap, "fun stopBatch(", "private fun batchStep", "stopBatch")
     need("if (demoActive) clearDemoState()" in stop,

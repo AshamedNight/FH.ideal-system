@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只进 debug 包：让「打开目标应用」认得沙盒假平台。
+
+  main 的 <queries> 里列的是真平台包名。假平台两个包名不进 release ——
+  它只服务于本机 / 模拟器上的联调，装在用户手机上的包里没有理由出现
+  com.mock.chat.a 这种字符串（既是噪音，也会让人误以为这东西和线上有关）。
+
+  为什么必须声明：Android 11+ 不声明 queries，getLaunchIntentForPackage
+  恒返回 null，表现为「明明装了却提示没有安装」。读屏本身不受这个限制
+  （无障碍拿的是窗口，不是包管理查询），所以只有这个按钮会坏，
+  而且坏得很难看出是声明问题。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <queries>
+        <package android:name="com.mock.chat.a" />
+        <package android:name="com.mock.chat.b" />
+    </queries>
+
+</manifest>

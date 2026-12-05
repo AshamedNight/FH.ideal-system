@@ -241,7 +241,17 @@ def main():
     else:
         bad("「下一个未读」的显隐不再依赖未读数 —— 演示会以为永远还有会话，切不到下一个平台")
 
-    # 9. CI：两个产物都在，Release 只挂主 App
+    # 9. 换会话要清空输入框
+    #    真平台每个会话各有各的草稿，不会把上一条没发出去的字带过来。
+    #    假平台复用同一个 EditText，残留会让主 App 的「已有内容不覆盖」守卫
+    #    从第二个会话起全部跳过 —— 看起来像演示循环坏了，其实是对面不像真的。
+    openc = block_of(main_kt, "private fun openChat")
+    if "input.text?.clear()" in openc:
+        ok("换会话会清空输入框（否则第二个会话起会被「已有内容不覆盖」全跳过）")
+    else:
+        bad("openChat 没清空输入框 —— 残留草稿会让后续会话全部跳过，且症状像程序坏了")
+
+    # 10. CI：两个产物都在，Release 只挂主 App
     if "mock-platform-apk" in workflow and "autoreply-apk" in workflow:
         ok("CI 同时上传主 App 与沙盒两个产物")
     else:

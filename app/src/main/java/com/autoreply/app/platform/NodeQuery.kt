@@ -1189,9 +1189,24 @@ object NodeQuery {
         return "全树 $total 个节点，例如 $eg"
     }
 
-    /** 回读输入框当前内容，用于填完之后校验。 */
-    fun inputText(root: AccessibilityNodeInfo, profile: PlatformProfile): String? =
-        firstEditable(root, profile.input)?.text?.toString()
+    /**
+     * 回读输入框当前内容，用于填完之后校验。
+     *
+     * **空框要返回 ""，不能返回占位提示。** 输入框空着的时候，有的 App 的
+     * `text` 读到的是 hint（「说点什么…」「发消息…」）——于是在上层看来
+     * "框里已经有字了"，产生两个连锁误判：
+     *   - 以为已有草稿，不再填入，直接点发送（其实什么都没填）
+     *   - 点完发送回读还是"有字"，判定"那个按钮可能不是发送键"，演示直接停下
+     * 演示/连点靠"输入框变空"确认发出，这一条错了整条确认链就崩。
+     */
+    fun inputText(root: AccessibilityNodeInfo, profile: PlatformProfile): String? {
+        val node = firstEditable(root, profile.input) ?: return null
+        val raw = node.text?.toString().orEmpty()
+        // hintText 是 API 26 加的，本项目 minSdk = 26，可以直接读
+        val hint = node.hintText?.toString()
+        if (raw.isNotEmpty() && !hint.isNullOrEmpty() && raw == hint) return ""
+        return raw
+    }
 
     /**
      * 消息区里**没被任何消息选择器命中**的文字节点。

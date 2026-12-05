@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.autoreply.app.BuildConfig
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.Feature
 import com.autoreply.app.core.guard.PacerGuard
@@ -208,6 +209,10 @@ class CaptureService : AccessibilityService() {
         autoLog.addFirst("[$hhmm] $note")
         while (autoLog.size > LOG_RING) autoLog.removeLast()
         lastAutoNote = autoLog.first()
+        // 本地/模拟器联调：界面上的 4 条在无人值守跑的时候读不到，
+        // 但 adb logcat 里能一条条看，才知道它停在哪一步。
+        // 只在 debug 打进系统日志 —— 正式包里这些行含对方原话，不该外泄。
+        if (BuildConfig.DEBUG) android.util.Log.i("AutoReply", note)
     }
 
     /**
@@ -1159,17 +1164,24 @@ class CaptureService : AccessibilityService() {
             // 连点跨平台是最难排查的一种混乱 —— 日志里两个平台的会话交替出现，
             // 用户也看不出到底哪一句发到了哪。
             if (batchActive) {
-                val here = lastTargetPkg ?: return "连点中但不知道在哪个平台，先切到目标 App 再点一次"
-                val intent = packageManager.getLaunchIntentForPackage(here)
-                    ?: return "「$here」启动不了（没装或包名写错）"
-                intent.addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
-                )
-                return try {
-                    startActivity(intent)
-                    null
-                } catch (e: Exception) {
-                    "启动 $here 失败：${e.javaClass.simpleName}"
+                val here = lastTargetPkg
+                // here == null：服务启动后还没见过任何目标界面（刚装完、刚开读屏
+                // 就直接点了演示/连点）。这时"不跨平台"无从谈起 —— 一个都没去过，
+                // 往下走按配置列表挑第一个才是对的。
+                // 原来这里 `?: return "连点中但不知道在哪个平台"` 直接失败，
+                // 结果是**第一次点演示必定空转 16 秒然后停下**。
+                if (here != null) {
+                    val intent = packageManager.getLaunchIntentForPackage(here)
+                        ?: return "「$here」启动不了（没装或包名写错）"
+                    intent.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                    )
+                    return try {
+                        startActivity(intent)
+                        null
+                    } catch (e: Exception) {
+                        "启动 $here 失败：${e.javaClass.simpleName}"
+                    }
                 }
             }
         }
@@ -1265,6 +1277,15 @@ class CaptureService : AccessibilityService() {
             }
             if (frontFailCount == 1) {
                 val err = bringTargetToFront()
+                // 这句是给"看不到目标界面"配的现场，三种原因长得完全一样：
+                //   前台就是这个平台 → 是 isTarget 判错了（配置或 profiles 的问题）
+                //   前台是 null      → 拿不到窗口（服务没绑上 / 权限）
+                //   前台是别的       → 有东西在抢焦点（弹窗、输入法、别的 App）
+                // 只有包名能区分这三者，没有它只能靠猜。
+                logAuto(
+                    "看不到目标界面：前台是「${rootInActiveWindow?.packageName ?: "null"}」，" +
+                        "可见窗口 ${windows?.size ?: 0} 个"
+                )
                 logAuto(
                     when {
                         err == null -> "正在切到目标应用…（若弹出询问请选「始终允许」）"
@@ -1530,7 +1551,20 @@ class CaptureService : AccessibilityService() {
         }
         // 演示：填完不是等人按，是自己按。护栏全在 armDemoSend 里。
         if (demoActive) {
-            armDemoSend()
+            // **只有真的写进去才点发送。**
+            // 没写进去最常见的原因不是坏了，而是这条本来就不用回：
+            // 最后一句是我方说的、这个会话已经回过一条、或者只剩一个引用框。
+            // 这时候去点空输入框，会被自己的保护逻辑判成
+            // 「点了两次还有字 → 那个按钮可能不是发送键」，然后整场演示停下 ——
+            // 把"这条不用回"错报成"按钮坏了"，是最难查的一类假故障。
+            // 正确动作是往下走（下一步会点「下一个未读」，没有就切平台）。
+            // 只认 filled：copied（复制到剪贴板）时输入框还是空的，点了等于对着空框点。
+            if (result.filled) {
+                armDemoSend()
+            } else {
+                logAuto("这条不用回（没写进去），往下走")
+                mainHandler.postDelayed({ if (demoActive) batchStep() }, 600L)
+            }
             return
         }
         armBatchWatchdog()

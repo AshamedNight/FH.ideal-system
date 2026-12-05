@@ -364,6 +364,14 @@ class MainActivity : Activity() {
         chatScroll.visibility = View.VISIBLE
         inputRow.visibility = View.VISIBLE
         title.text = convs[i].name
+        // 换会话就清空输入框。
+        //
+        // 真平台每个会话各有各的草稿（或者干脆是空的），不会把上一条会话
+        // 里没发出去的字带到下一条。假平台原来复用同一个 EditText，
+        // 于是「上一条填过、没发」的残留会一直挂在那里 ——
+        // 而主 App 有一条「输入框已有内容就不覆盖」的守卫（防止覆盖用户自己打的字），
+        // 结果是第二个会话起全部跳过，看起来像演示循环坏了，其实是对面不像真的。
+        input.text?.clear()
         renderChat()
         renderList()
         renderMode()

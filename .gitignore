@@ -50,3 +50,6 @@ _apk/
 # 每次 build 由 syncStudioHtml 复制进 assets。仓库里只留一份，
 # 否则两份判据会漂（改了网页忘了同步，App 里打开的是旧阈值）。
 /app/src/main/assets/persona_studio.html
+
+# 本机联调截图（tools/local-dev.sh shot 的产物）
+local-shots/

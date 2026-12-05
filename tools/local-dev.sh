@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# 本机联调：编译 → 起模拟器 → 装三个包 → 打开无障碍 → 跑。
+#
+# 这个脚本**不参与 CI**，也不进 APK。它存在的原因是：每次编译错都推 CI 要 3 分钟，
+# 而本地有 JDK 之后是 40 秒；再加上模拟器，就能把「读屏 → 生成 → 填字 → 确认」
+# 这条链路在真号之外跑通 —— 演示模式会代点发送，那是明确会被风控的动作，
+# 不该拿要保的号去调没调通的程序。
+#
+# 工具链默认装在 D:\android-local（C 盘只剩十几 G）。换位置：ANDROID_LOCAL=...
+#   bash tools/local-dev.sh setup      一次性：建 AVD（已经建过就跳过）
+#   bash tools/local-dev.sh build      本地编译 debug（两个模块）
+#   bash tools/local-dev.sh emu        起模拟器（后台，HEADLESS=1 则无窗口）
+#   bash tools/local-dev.sh install    装三个包（主 App + 假平台 A/B）
+#   bash tools/local-dev.sh wire       打开无障碍 / 通知监听 / 简输入
+#   bash tools/local-dev.sh unwire     全部关掉（验证「关掉后会怎样」）
+#   bash tools/local-dev.sh start      打开主 App
+#   bash tools/local-dev.sh mock      打开假平台 A（b 则是 B）
+#   bash tools/local-dev.sh log        跟日志（debug 包会把界面那 4 条同时打进 logcat）
+#   bash tools/local-dev.sh shot [名]  截图到 local-shots/
+#   bash tools/local-dev.sh stop       关模拟器
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+LOCAL="${ANDROID_LOCAL:-D:/android-local}"
+
+# 两套写法，各有各的用处，混用就会「command not found」或者「sdk.dir 无效」：
+#   LOCAL    给 JVM / AGP 读（Windows 形式，D:/...）
+#   LOCAL_POSIX 给 Git Bash 的 PATH 用（只认 /d/...，塞 D:/... 进去找不到命令）
+LOCAL_POSIX=$(cd "$LOCAL" && pwd)
+
+export JAVA_HOME="$LOCAL/jdk"
+export ANDROID_SDK_ROOT="$LOCAL/sdk"
+export ANDROID_HOME="$LOCAL/sdk"
+# AVD 和 Gradle 缓存都放 D 盘：AVD 光 userdata 就要几个 G，C 盘放不下
+export ANDROID_AVD_HOME="$LOCAL/avd"
+export ANDROID_USER_HOME="$LOCAL/android-user"
+export GRADLE_USER_HOME="$LOCAL/gradle-home"
+PATH="$LOCAL_POSIX/jdk/bin:$LOCAL_POSIX/gradle/bin:$LOCAL_POSIX/sdk/platform-tools:$LOCAL_POSIX/sdk/emulator:$LOCAL_POSIX/sdk/build-tools/34.0.0:$LOCAL_POSIX/sdk/cmdline-tools/latest/bin:$PATH"
+export PATH
+
+AVD=autoreply
+# cmdline-tools 下只有 .bat：Git Bash 不会像 cmd 那样自动补 PATHEXT，
+# 写 `avdmanager` 会得到 command not found，而 `avdmanager.bat` 能直接跑。
+AVDMANAGER="$LOCAL_POSIX/sdk/cmdline-tools/latest/bin/avdmanager.bat"
+PKG=com.autoreply.app
+SVC="$PKG/$PKG.capture.CaptureService"
+NLS="$PKG/$PKG.notify.MessageNotificationListener"
+APK_MAIN="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
+APK_A="$ROOT/mockplatform/build/outputs/apk/chatA/debug/mockplatform-chatA-debug.apk"
+APK_B="$ROOT/mockplatform/build/outputs/apk/chatB/debug/mockplatform-chatB-debug.apk"
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+
+# 本机固定签名密钥。
+#
+# CI 上没有 KEYSTORE_B64 时是现场造一把临时的，那个包只能装一次；
+# 本地更需要「一直能覆盖安装」—— 否则每改一次都要先卸载，
+# 而卸载会清掉 SharedPreferences（人设、词表、已回复记录全没），
+# 那正好把「跨重启续发」这类要验的东西一起清掉了。
+#
+# 注意：这把密钥和 CI 那把不是同一把，所以本地包和 CI 包互相不能覆盖安装。
+# 换来源装的时候先 adb uninstall。
+keystore_env() {
+  local ks="$LOCAL/autoreply.p12"
+  if [ ! -f "$ks" ]; then
+    say "生成一把本机固定密钥（$ks）"
+    keytool -genkeypair -v -keystore "$ks" -storetype PKCS12 \
+      -alias autoreply -keyalg RSA -keysize 2048 -validity 10000 \
+      -storepass autoreply-test-2026 -keypass autoreply-test-2026 \
+      -dname "CN=AutoReply, OU=Dev, O=AutoReply, L=NA, C=CN" > /dev/null
+  fi
+  export KEYSTORE_FILE="$ks"
+  export KEYSTORE_PASS=autoreply-test-2026
+  export KEYSTORE_ALIAS=autoreply
+}
+
+need_emu() {
+  if ! adb devices | grep -q "emulator-.*device"; then
+    echo "没有在跑的模拟器。先 bash tools/local-dev.sh emu" >&2
+    exit 1
+  fi
+}
+
+cmd_setup() {
+  say "建 AVD（$LOCAL/avd）"
+  mkdir -p "$ANDROID_AVD_HOME"
+  if [ -d "$ANDROID_AVD_HOME/$AVD.avd" ]; then
+    echo "已存在，跳过"
+    return
+  fi
+  # 必须指定机型：不指定就是通用默认档（320x640 @160dpi、96M 内存），
+  # 我们的页面在那种屏幕上挤成一团，看起来像布局写坏了。
+  printf 'no\n' | "$AVDMANAGER" create avd -n "$AVD" -d "${AVD_DEVICE:-pixel_5}" \
+    -k "system-images;android-34;default;x86_64" --force
+}
+
+cmd_build() {
+  say "本地编译（debug）"
+  keystore_env
+  # 不用 daemon：7.8G 内存的机器上，daemon 留着会和模拟器抢内存。
+  # 依赖要联网拉（首次约 300M），走 PROXY；直连可 PROXY= 清空。
+  local p="${PROXY-http://127.0.0.1:7890}" pargs=()
+  if [ -n "$p" ]; then
+    local hostport="${p#*://}"
+    pargs=(
+      "-Dhttp.proxyHost=${hostport%%:*}" "-Dhttp.proxyPort=${hostport##*:}"
+      "-Dhttps.proxyHost=${hostport%%:*}" "-Dhttps.proxyPort=${hostport##*:}"
+    )
+  fi
+  ( cd "$ROOT" && gradle "${pargs[@]}" :app:assembleDebug :mockplatform:assembleDebug \
+      --no-daemon --console=plain )
+  ls -lh "$APK_MAIN" "$APK_A" "$APK_B"
+}
+
+cmd_emu() {
+  say "起模拟器（$AVD）—— 这个窗口别关，Ctrl+C 就是关机"
+  local win=""
+  [ "${HEADLESS:-0}" = "1" ] && win="-no-window"
+  # swiftshader_indirect：CPU 软件渲染。宿主 7.8G 内存、核显驱动不一定稳，
+  # 而我们要的是无障碍树和截图，不是帧率。
+  # 前台跑而不是 nohup：万一起不来，报错就在眼前，不用再去翻日志文件。
+  exec emulator -avd "$AVD" -memory 2048 -cores 2 \
+    -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect $win
+}
+
+cmd_wait() {
+  say "等开机完成"
+  adb wait-for-device
+  for _ in $(seq 1 120); do
+    if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+      echo "boot_completed=1"
+      return
+    fi
+    sleep 2
+  done
+  echo "等不到开机，看 $LOCAL/emulator.log" >&2
+  exit 1
+}
+
+cmd_install() {
+  need_emu
+  say "装三个包"
+  for apk in "$APK_MAIN" "$APK_A" "$APK_B"; do
+    [ -f "$apk" ] || { echo "缺 $apk ，先 build" >&2; exit 1; }
+    adb install -r -t "$apk" | tail -1
+  done
+}
+
+cmd_wire() {
+  need_emu
+  say "打开无障碍 / 通知监听 / 简输入"
+  # Android 13+ 默认不给侧载应用「受限设置」，无障碍开关会被灰掉；
+  # appops 直接放行，省得去界面里点「允许受限设置」。
+  adb shell appops set "$PKG" ACCESS_RESTRICTED_SETTINGS allow || true
+  # 先清空再写：把同一个值再写一遍**不会触发重绑**（系统当成 no-op），
+  # 于是 force-stop 或重装之后无障碍一直是「未开启」，看起来像开关坏了。
+  adb shell settings put secure enabled_accessibility_services ""
+  adb shell settings put secure accessibility_enabled 1
+  adb shell settings put secure enabled_accessibility_services "$SVC"
+  sleep 1
+  adb shell cmd notification allow_listener "$NLS"
+  local ime
+  ime=$(adb shell ime list -s | tr -d '\r' | grep -i "$PKG" | head -1)
+  if [ -n "$ime" ]; then
+    adb shell ime enable "$ime" > /dev/null
+    echo "IME: $ime"
+  else
+    echo "没找到简输入（不影响只走读屏的流程）"
+  fi
+  sleep 1
+  adb shell settings get secure enabled_accessibility_services
+}
+
+cmd_unwire() {
+  need_emu
+  say "关掉全部服务"
+  adb shell settings put secure enabled_accessibility_services ""
+  adb shell settings put secure accessibility_enabled 0
+  adb shell cmd notification disallow_listener "$NLS" || true
+  adb shell ime disable "$PKG/.ime.AutoReplyImeService" 2>/dev/null || true
+}
+
+cmd_start() {
+  need_emu
+  adb shell am start -n "$PKG/.ui.MainActivity" | tail -1
+}
+
+cmd_mock() {
+  need_emu
+  local w="${1:-a}"
+  adb shell am start -n "com.mock.chat.$w/com.mock.chat.MainActivity" | tail -1
+}
+
+cmd_log() {
+  need_emu
+  # debug 包里 logAuto 会同时 Log.i("AutoReply", ...)，界面那 4 条在这能看到全部
+  adb logcat -c
+  adb logcat -s AutoReply:I AndroidRuntime:E
+}
+
+cmd_shot() {
+  need_emu
+  mkdir -p "$ROOT/local-shots"
+  local name="${1:-shot}"
+  local f="$ROOT/local-shots/$(date +%H%M%S)-$name.png"
+  adb exec-out screencap -p > "$f"
+  echo "$f"
+}
+
+cmd_stop() {
+  adb emu kill 2>/dev/null || true
+  echo "已发关闭指令"
+}
+
+case "${1:-help}" in
+  setup|build|emu|wait|install|wire|unwire|start|mock|log|shot|stop)
+    "cmd_$1" "${2:-}"
+    ;;
+  *)
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+esac

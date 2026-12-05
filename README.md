@@ -59,6 +59,40 @@ B 的按钮没有 id、文案是「发送(1)」（验"没配对也认得"，即 
 所以别顺手给 B 补一个 `send`，那会把这条覆盖悄悄删掉 —— `tools/verify_mock_platform.py`
 会因此报红。
 
+### 本机跑通：模拟器（不用手机、不用真号）
+
+开发期验证放在本机，不占手机、不碰真号。工具链装在 `D:\android-local`
+（C 盘只剩十几 G，模拟器光 userdata 就要几个 G），换位置用 `ANDROID_LOCAL=...`：
+
+```bash
+bash tools/local-dev.sh setup     # 一次性：建 AVD（pixel_5 / Android 14）
+bash tools/local-dev.sh build     # 本地编译（首次约 4 分钟，增量 1~2 分钟）
+bash tools/local-dev.sh emu       # 起模拟器，前台跑，Ctrl+C 就关
+bash tools/local-dev.sh install   # 主 App + 假平台 A/B
+bash tools/local-dev.sh wire      # 开无障碍 / 通知监听 / 简输入
+bash tools/local-dev.sh start     # 打开 AutoReply
+bash tools/local-dev.sh mock b    # 打开假平台 B
+bash tools/local-dev.sh log       # 跟日志（debug 包把界面那 4 条也打进 logcat）
+bash tools/local-dev.sh shot 名字  # 截图到 local-shots/
+```
+
+模型不用配：设置里接口地址填 **`mock`** 就走本地假回复，不联网、不花钱、不需要 Key。
+本地跑通了整条链路（读屏取正文 → 生成 → 填入 → 代点发送 → 确认 → 切会话 → 切平台），
+真机只留给"平台结构漂移"和"风控"这两件本机验不了的事。
+
+**三个踩过的坑**（都会让症状指向完全错误的地方）：
+
+- **`uiautomator dump` 会踢掉无障碍服务的窗口视图**。dump 之后 `windows` 返回空、
+  `rootInActiveWindow` 返回 null，日志表现是「前台 null，可见窗口 0 个」→ 演示空转
+  16 秒后停下，看着像程序坏了。所以：**跑演示期间不要 dump**；要先 dump 拿坐标，
+  就 dump 完 `wire` 一次重新绑定，再点。
+- **把同一个值再写进 `enabled_accessibility_services` 不会触发重绑**（系统当 no-op）。
+  重装或 force-stop 之后无障碍一直显示「未开启」，得先写空、再写值。
+- **配置直接写 SharedPreferences 更快**：debug 包可以用 `run-as` 读写
+  `shared_prefs/autoreply.xml`（模型地址、目标包名、演示上限）和 `features.xml`
+  （插件开关）。Git Bash 里 `adb push` 的远端路径会被转成 Windows 路径，
+  需要 `MSYS2_ARG_CONV_EXCL='*'`。
+
 ---
 
 ## 当前进度
