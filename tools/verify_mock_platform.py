@@ -309,6 +309,45 @@ def main():
         else:
             bad("缺场景文件 %s（跑 tools/mock_from_dump.py --write）" % f)
 
+    # 12. 场景里出现的每个 id 都得有资源，否则重建时 setId 静默跳过 ——
+    #     节点画得出来、选择器一条都命中不了，而日志里什么都不会说。
+    declared = set(re.findall(r'<item\b[^>]*\bname="([^"]+)"', read(IDS)))
+    gen = os.path.join(MOCK, "src/main/res/values/ids_gen.xml")
+    if os.path.exists(gen):
+        declared |= set(re.findall(r'<item\b[^>]*\bname="([^"]+)"', read(gen)))
+    missing = []
+    if os.path.isdir(scenes_dir):
+        for f in sorted(os.listdir(scenes_dir)):
+            if not f.endswith(".json"):
+                continue
+            try:
+                scene = json.load(io.open(os.path.join(scenes_dir, f), encoding="utf-8"))
+            except Exception:
+                bad("场景 %s 不是合法 JSON" % f)
+                continue
+            for n in scene.get("nodes") or []:
+                i = n.get("id")
+                if i and i not in declared and i not in missing:
+                    missing.append(i)
+    if not missing:
+        ok("场景里的 id 都有资源声明（否则 setId 静默失效）")
+    else:
+        bad("这些 id 在场景里出现、却没资源声明：%s" % ", ".join(missing[:6]))
+
+    # 13. 场景文件名必须是 profiles.json 里真有的包名 —— 防止拿测试数据生成的
+    #     假场景混进仓库（这类文件不报错，只会让"重建"看起来发生了、内容却是编的）。
+    known = set((json.loads(read(PROFILES)).get("profiles")
+                 or json.loads(read(PROFILES))).keys())
+    stray = []
+    if os.path.isdir(scenes_dir):
+        for f in sorted(os.listdir(scenes_dir)):
+            if f.endswith(".json") and f[:-5].replace("_", ".") not in known:
+                stray.append(f)
+    if not stray:
+        ok("场景文件名都对得上 profiles.json 里的包名")
+    else:
+        bad("来历不明的场景：%s（测试数据生成的？）" % ", ".join(stray))
+
     if fail:
         print()
         print("沙盒接缝有 %d 处对不上。" % fail)
