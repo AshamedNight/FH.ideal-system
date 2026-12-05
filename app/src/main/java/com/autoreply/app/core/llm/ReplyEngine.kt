@@ -163,8 +163,12 @@ class ReplyEngine(
         }
 
         // 输入侧边界：命中就整条转人工，不生成（破冰且视口无对方消息时跳过）
+        //
+        // 但**不能只看"有没有这两个字"**（2026-12-05 真机）：对方说
+        // 「自己自愿的，没法报警。你撞得那里还疼吗？」—— 他在讲自己那场事故，
+        // 因为句子里有「报警」，整条被转人工，回不了。判据改成 boundaryHit。
         if (last != null) {
-            val boundary = persona.boundaries.firstOrNull { last.text.contains(it) }
+            val boundary = boundaryHit(last.text, persona.boundaries)
             if (boundary != null) {
                 return Result.Blocked("对方提到「$boundary」，这类话题交给人工")
             }
@@ -1049,6 +1053,74 @@ class ReplyEngine(
      * 全量塞进去有两个问题：token 变多、模型会去回很早之前的话。
      * 8 条足够覆盖"刚才在聊什么"，再多是噪音。
      */
+    /**
+     * 边界词前面这些写法说明对方在**说自己**，不是要对我们做什么。
+     *
+     * 「自己自愿的，没法报警」「我也没钱借你」「不用转账」—— 这些都是正常对话，
+     * 拦掉等于把一半能接的话挡在门外。
+     */
+    private val BOUNDARY_NEGATIONS = listOf(
+        "没法", "没办法", "不能", "不用", "不必", "不会", "不敢", "不想", "不该",
+        "不至于", "没必要", "犯不上", "懒得", "没", "不",
+    )
+
+    /** 边界词后面接这些，说明对方在说"这事没用"，同样不是威胁（「报警也没用」）。 */
+    private val BOUNDARY_DISMISSALS = listOf(
+        "也没用", "没用", "不管用", "解决不了", "也没辙", "也白搭", "没用处",
+    )
+
+    /** 自伤类**一律不做豁免**：回什么都容易踩雷，宁可转人工。 */
+    private val SELF_HARM_WORDS = listOf("自杀", "轻生", "不想活")
+
+    /**
+     * 对方这条是不是真的踩了边界词（需要转人工）。
+     *
+     * ## 为什么不能只 `contains`
+     *
+     * 2026-12-05 真机：对方说「自己自愿的，没法报警。你撞得那里还疼吗？」
+     * —— 他在讲自己那场事故（"你撞得那里还疼吗"），只是句子里带了「报警」。
+     * 老判据 `boundaries.firstOrNull { text.contains(it) }` 直接整条转人工，
+     * 界面显示「这条不参与：对方提到「报警」」，回不了。
+     *
+     * 现在只认**指向我方**的出现：威胁的写法（「我就报警」「报警抓你」）
+     * 前面都不会挂否定词；而"没法报警""报警也没用"这类自述/劝退会被跳过。
+     *
+     * @return 真正踩线的那个词，没有则 null
+     */
+    private fun boundaryHit(text: String, words: List<String>): String? {
+        for (w in words) {
+            if (w.isEmpty()) continue
+            if (SELF_HARM_WORDS.any { w.contains(it) }) {
+                if (text.contains(w)) return w
+                continue
+            }
+            var from = 0
+            while (true) {
+                val i = text.indexOf(w, from)
+                if (i < 0) break
+                from = i + w.length
+                if (!isBoundaryExempt(text, i, w.length)) return w
+            }
+        }
+        return null
+    }
+
+    /** 这一次出现是否被"否定/劝退"包住了。 */
+    private fun isBoundaryExempt(text: String, start: Int, len: Int): Boolean {
+        // 先看后面，再看前面 —— 顺序不能反。
+        // 「你不转账我就举报」前面挂的是「不」，但它其实是**条件威胁**；
+        // 先判前缀的话，这里会直接放行，后面的条件检查永远走不到（verify 用例顶出来的）。
+        val after = text.substring(minOf(text.length, start + len), minOf(text.length, start + len + 4))
+        if (after.startsWith("我就") || after.startsWith("的话")) return false
+        // 往前看 3 个字：「自己自愿的，没法报警」里紧邻的是「，没法」
+        val before = text.substring(maxOf(0, start - 3), start)
+        // 「不得不报警」是双重否定，本质是"我只能报"—— 按威胁处理，不豁免
+        if (before.endsWith("不得不")) return false
+        if (BOUNDARY_NEGATIONS.any { before.endsWith(it) }) return true
+        // 往后看 4 个字：「报警也没用」
+        return BOUNDARY_DISMISSALS.any { after.startsWith(it) }
+    }
+
     /**
      * 这句话是不是"纯招呼"（或来自缘分小助手等平台代发招呼）。
      *
