@@ -387,11 +387,14 @@ class HelpActivity : Activity() {
         appendLine()
 
         appendLine("## 这个 App 在做什么")
-        appendLine("安卓无障碍读屏 → 模型生成回复 → 填进聊天输入框。**永远不会替你点发送**，发送永远是人点的。")
-        appendLine("所以「没发出去」要先分清两种：没填进输入框（读屏/输入法问题），还是填了但人没点发送。")
+        appendLine("安卓无障碍读屏 → 模型生成回复 → 填进聊天输入框。**默认不替你点发送**，发送是人点的。")
+        appendLine("唯一的例外是「全自动演示」：那个开关会替用户点发送，所以它默认关、要二次确认、" +
+            "有「最多发几条」和「最长跑几分钟」两道闸。问到它时按这个说，别再说\"它永远不会代发\"。")
+        appendLine("所以「没发出去」要先分清三种：没生成（对方没回 / 重复 / 等冷却）、" +
+            "生成了但没填进输入框（读屏或输入法问题）、填了但没人点发送。")
         appendLine()
 
-        appendLine("## 14 个插件开关（插件页，只管用不用）")
+        appendLine("## ${Feature.values().size} 个插件开关（插件页，只管用不用）")
         for (g in FeatureGroup.values()) {
             appendLine("### ${g.label} —— ${g.note}")
             for (f in Feature.values()) {
@@ -413,6 +416,29 @@ class HelpActivity : Activity() {
         appendLine("- 节奏：每条间隔 ${config.minGapSeconds} 秒，每小时上限 ${config.hourlyCap} 条，连发 ${config.burstLimit} 条后冷却 ${config.cooldownMinutes} 分钟")
         appendLine("- 开场白：${if (config.greetingEnabled) "开" else "关"}，库里 ${config.greetingLines.size} 条，多发 ${if (config.greetingMulti) "开" else "关"}")
         appendLine("- 人设：${config.persona.ifBlank { "默认" }}；目标平台 ${config.targetPackages.size} 个")
+        appendLine()
+
+        // ---- 现场：读屏服务自己的状态 + 最近的操作记录 ----
+        //
+        // 这一段是"它为什么显得不聪明"的关键。没有它，模型只能背通用排查顺序；
+        // 有了它，「上次为什么停」就能指着具体那一行回答。
+        // 全部现读，不缓存 —— 用户可能刚在另一个页面改过配置。
+        appendLine("## 现在的现场（每次提问现读，可以直接引用）")
+        val svc = com.autoreply.app.capture.CaptureService.instance
+        if (svc == null) {
+            appendLine("读屏服务没在跑（用户可能还没开无障碍，或者刚被系统杀掉）。")
+        } else {
+            appendLine(svc.liveSnapshot())
+            val notes = svc.noteHistory(20)
+            if (notes.isEmpty()) {
+                appendLine("最近没有任何操作记录 —— 说明它还没读到过消息，或者刚启动。")
+            } else {
+                appendLine("最近的操作记录（新 → 旧，最多 20 条）：")
+                for (n in notes) appendLine("- $n")
+            }
+        }
+        appendLine("引用这些记录时要具体：说「16:20 那次停在\"找不到发送按钮\"」，" +
+            "不要笼统说\"可能是配置问题\"。记录里没有的事就说不确定，别猜。")
         appendLine()
 
         appendLine("## 常见症状的排查顺序（按这个答，别跳步）")

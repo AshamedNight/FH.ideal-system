@@ -125,14 +125,15 @@ class SettingsActivity : Activity() {
         if (!config.distributionEnabled) {
             root.addView(section("问答助手（可选）"))
             root.addView(note(
-                "首页「问助手」用的模型。三项都留空 = 复用上面那一套，什么都不用填。\n" +
-                    "为什么值得单独配一个 Key：助手每问一次都会带上几千字说明书，是真的吃额度；" +
+                "首页「问助手」用的模型。三项都留空 = 先用这个安装包里内置的（自己出包时才有），" +
+                    "没有内置值就复用上面那一套 —— 什么都不填也能用。\n" +
+                    "为什么值得单独配一个 Key：助手每问一次都会带上几千字说明书和最近的操作记录，是真的吃额度；" +
                     "和生成回复共用一个 Key 时，问多了会先让回复那边报「被限流」，" +
                     "而这条链隔着三层，很难想到是助手吃掉的。"
             ))
-            root.addView(field("helpBaseUrl", "接口地址（留空=复用）", config.helpBaseUrl, InputType.TYPE_TEXT_VARIATION_URI))
-            root.addView(field("helpApiKey", "API Key（留空=复用）", config.helpApiKey, InputType.TYPE_TEXT_VARIATION_PASSWORD))
-            root.addView(field("helpModel", "模型名（留空=复用）", config.helpModel, InputType.TYPE_CLASS_TEXT))
+            root.addView(field("helpBaseUrl", "接口地址（留空=内置/复用）", config.helpBaseUrl, InputType.TYPE_TEXT_VARIATION_URI))
+            root.addView(field("helpApiKey", "API Key（留空=内置/复用）", config.helpApiKey, InputType.TYPE_TEXT_VARIATION_PASSWORD))
+            root.addView(field("helpModel", "模型名（留空=内置/复用）", config.helpModel, InputType.TYPE_CLASS_TEXT))
         }
 
         root.addView(section("风险档位"))

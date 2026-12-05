@@ -324,6 +324,28 @@ git tag v0.1.2   → 额外创建 Release 并附上 APK 和 RELEASE_NOTES.md
 
 一句话：**内置了「人设与话术样例」，没有内置「你的 Key」**。
 
+### 问答助手的内置默认值（可选，仅自己出包时）
+
+助手的三项（接口 / Key / 模型名）支持编译期注入。值从 `local.properties` 读，
+这个文件已在 `.gitignore` 里，也能用同名环境变量兜底：
+
+```properties
+# local.properties
+HELP_BASE_URL=https://api.deepseek.com/v1
+HELP_API_KEY=sk-你的key
+HELP_MODEL=deepseek-chat
+```
+
+回退链是 **设置页填的 → 出包时内置的 → 主模型那一套**，三级都空才报「还没配模型」。
+
+**为什么不内置进 CI 产物**：这个仓库是公开的，Actions 出的 APK 任何登录用户都能下；
+APK 里的字符串是明文，`unzip -p app.apk classes*.dex | strings | grep -i sk-` 就能捞出来。
+所以要"任何人装上都能用"，只能把 Key 放在自己的中转服务端，App 里带地址 + 可吊销的 token
+（见上面「中转分发」）。`build.gradle.kts` 里没有写死的 Key，`tools/verify_help_wiring.py`
+第 4 段会盯着这一点：谁把字面量塞进 `buildConfigField`，precheck 当场报红。
+
+---
+
 ### 要发给别人，先决定样例怎么办
 
 `assets/persona.json` 里的 28 条问答样例是话术资产 —— 那是"这个号怎么说话"的底子，

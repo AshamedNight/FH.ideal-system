@@ -32,6 +32,29 @@ val appVersionCode: Int = run {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 不进仓库的本地值（问答助手的默认接口 / Key / 模型名）
+//
+// local.properties 已经在 .gitignore 里，是 Gradle 生态里放"只属于这台机器"的
+// 东西的地方（sdk.dir 也在这儿）。CI 上没有这个文件，所以给环境变量留了后门。
+// ---------------------------------------------------------------------------
+val localProps = java.util.Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
+/**
+ * 取一个不该进仓库的值：local.properties 优先，环境变量兜底，都没有就是空串。
+ *
+ * 必须转义 `\` 和 `"` —— [com.android.build.api.dsl.DefaultConfig.buildConfigField]
+ * 收的是**一段 Java 字面量的源码**，不是字符串本身。不转义时，地址里带个反斜杠
+ * 就会把 build.gradle.kts 拼成非法代码，报错位置还在生成出来的 BuildConfig.java 里。
+ */
+fun localSecret(name: String): String {
+    val raw = localProps.getProperty(name) ?: System.getenv(name) ?: ""
+    return raw.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
 android {
     namespace = "com.autoreply.app"
     compileSdk = 34
@@ -58,6 +81,30 @@ android {
         targetSdk = 34
         versionCode = appVersionCode
         versionName = appVersionName
+
+        // ---- 问答助手的内置默认值 ----
+        //
+        // 从 local.properties（已被 .gitignore 忽略）或环境变量读，编译进 APK。
+        // **不要把真 Key 写在这个文件里**：这个仓库是公开的，key 一提交就等于公开，
+        // 而且 APK 里的字符串是明文，`unzip -p app.apk classes*.dex | strings` 十秒能捞出来。
+        //
+        // 所以只有两条路是安全的：
+        //   1. 只在自己机器上出包 —— local.properties 里写三行，CI 出包时这里是空串，
+        //      App 会回退到用户在设置页填的那套配置；
+        //   2. 要"任何人装上都能用" —— key 放在你自己的中转服务端，App 里只放地址
+        //      和一个能随时吊销的 token。
+        //
+        // 空串是**正常状态**，不是错误：App 的回退链是 设置页 → 这里 → 主模型配置。
+        buildConfigField("String", "HELP_BASE_URL", "\"${localSecret("HELP_BASE_URL")}\"")
+        buildConfigField("String", "HELP_API_KEY", "\"${localSecret("HELP_API_KEY")}\"")
+        buildConfigField("String", "HELP_MODEL", "\"${localSecret("HELP_MODEL")}\"")
+    }
+
+    buildFeatures {
+        // AGP 8 起 buildConfig 默认关。不开这个，上面三个 buildConfigField 会被
+        // 静默忽略，编译到 AppConfig 引用 BuildConfig 时才报 Unresolved reference
+        // —— 报错位置离真正的原因（少一行开关）很远。
+        buildConfig = true
     }
 
     buildTypes {

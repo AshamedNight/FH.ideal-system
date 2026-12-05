@@ -59,6 +59,15 @@ class CaptureService : AccessibilityService() {
         /** 事件风暴很密（列表滚动一次几十个事件），1.2 秒一次足够。 */
         private const val MIN_DUMP_INTERVAL_MS = 1200L
 
+        /**
+         * 日志缓冲留多少条。
+         *
+         * 界面只画 4 条（位置不够），但问答助手要能往回看 ——
+         * 「上次为什么停」通常发生在七八步之前，只给 4 条它只能背通用话术。
+         * 30 条 × 每条约 40 字 ≈ 1.2 KB，对 prompt 来说可以忽略。
+         */
+        private const val LOG_RING = 30
+
         /** 自动触发的检查间隔。比 dump 更密一点，但仍然远低于事件频率。 */
         private const val AUTO_CHECK_INTERVAL_MS = 900L
 
@@ -174,19 +183,59 @@ class CaptureService : AccessibilityService() {
      * 只留一条时，用户反复说"卡住了"，但界面上只有最后那句话 ——
      * 而"卡住"恰恰是一个过程：读了、判了、填了、然后就没了。
      * 留 4 条就能看出它停在哪一步。
+     *
+     * 缓冲里实际存 [LOG_RING] 条：界面上只画 4 条（多了挤掉面板），
+     * 但问答助手要能往回看 30 条 —— 它回答"为什么没发出去"靠的就是这些。
      */
-    private val autoLog = ArrayDeque<String>(5)
+    private val autoLog = ArrayDeque<String>(LOG_RING)
+
+    /** 界面上的那 4 条。 */
+    fun recentNotes(): List<String> = synchronized(this) { autoLog.take(4) }
+
+    /**
+     * 问答助手用的完整近况（不给界面用）。
+     *
+     * 界面只画 4 条是因为位置不够；模型没有这个限制，而"上次为什么停"
+     * 往往发生在七八步之前 —— 只给它 4 条，它只能背通用排查顺序。
+     */
+    fun noteHistory(limit: Int = LOG_RING): List<String> =
+        synchronized(this) { autoLog.take(limit) }
 
     @Synchronized
-    fun recentNotes(): List<String> = autoLog.toList()
-
-    @Synchronized
-    /** 写进首页日志（只留最近 4 条）。ReplyRunner 也用它在读空时留下诊断。 */
+    /** 写进首页日志（界面显示最近 4 条，缓冲里留 [LOG_RING] 条）。 */
     fun logAuto(note: String) {
         val hhmm = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         autoLog.addFirst("[$hhmm] $note")
-        while (autoLog.size > 4) autoLog.removeLast()
+        while (autoLog.size > LOG_RING) autoLog.removeLast()
         lastAutoNote = autoLog.first()
+    }
+
+    /**
+     * 一行"现在处于什么状态"，给问答助手当现场。
+     *
+     * 模型最容易答歪的地方就是"不知道现在什么样"：它会让你去检查一个
+     * 本来就开着的开关。这几项都是服务自己知道的，现读最准。
+     */
+    fun liveSnapshot(): String {
+        val pkg = lastTargetPkg
+        val label = labelOf(pkg).ifEmpty { pkg ?: "（没在目标应用里）" }
+        val sinceFill = if (lastFillAt <= 0L) {
+            "还没填过"
+        } else {
+            val sec = (SystemClock.elapsedRealtime() - lastFillAt) / 1000
+            "上次填入 ${sec} 秒前"
+        }
+        val work = when {
+            demoActive -> "全自动演示在跑（已发 $demoSent/$demoLimit 条）"
+            batchActive -> "连点/演示的心跳在跑（连点剩 $batchLeft 个）"
+            else -> "没有在跑的任务"
+        }
+        val ime = if (com.autoreply.app.platform.TextWriter.isOurImeSelected(this)) {
+            "输入法：简输入（能写被隐藏的输入框）"
+        } else {
+            "输入法：不是简输入（输入框不可见的平台填不进去）"
+        }
+        return "前台：$label ｜ $work ｜ $sinceFill ｜ $ime"
     }
 
     /**

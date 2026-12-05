@@ -183,7 +183,7 @@ def main():
         (manifest, "Manifest 声明 HelpActivity", 'android:name=".ui.HelpActivity"'),
         (layout, "首页有 btn_help 按钮", 'android:id="@+id/btn_help"'),
         (main_src, "首页能打开它", "HelpActivity::class.java"),
-        (cfg, "独立 Key 的兜底 getter", "val helpEffectiveBaseUrl: String get()"),
+        (cfg, "独立 Key 的兜底 getter", "val helpEffectiveBaseUrl: String"),
     ]:
         if needle in src:
             print(f"  ✓ {label}")
@@ -201,6 +201,91 @@ def main():
         fails.append("SettingsActivity 没有读 EXTRA_FOCUS（跳转参数没人接）")
     else:
         print("  ✓ 设置页真的读了 EXTRA_FOCUS")
+
+    print()
+    print("== 3. 回退链是三级：设置页 → 出包内置 → 主模型配置 ==")
+    # 只查"getter 存在"会漏掉后面两级被删：那时它会静默变成
+    # "没填就是空串"，用户看到的是"还没配模型"，而设置页明明填了主配置。
+    for name, bc, fallback in [
+        ("helpEffectiveBaseUrl", "BuildConfig.HELP_BASE_URL", "llmBaseUrl"),
+        ("helpEffectiveKey", "BuildConfig.HELP_API_KEY", "llmApiKey"),
+        ("helpEffectiveModel", "BuildConfig.HELP_MODEL", "llmModel"),
+    ]:
+        i = cfg.find("val " + name)
+        if i < 0:
+            fails.append(f"{name} 不见了")
+            continue
+        # 只取这个属性的定义（到下一个 val 或文件尾），别看整份文件 ——
+        # 同一个词在别的 getter 里出现，会让这条判据变成永远绿。
+        j = cfg.find("\n    val ", i + 5)
+        body = cfg[i:j if j > i else i + 400]
+        if bc in body and fallback in body and "ifBlank" in body:
+            print(f"  ✓ {name}：填了用填的，没填用内置，再没有才回退")
+        else:
+            fails.append(f"{name} 的回退链缺一环（内置 {bc} 或回退 {fallback}）")
+
+    print()
+    print("== 4. 出包注入口：buildConfigField 真的生成了 ==")
+    # 这几项错了不是"接缝断"，是**编译不过**（Unresolved reference BuildConfig），
+    # 但那要等一轮 CI。buildConfig 开关在 AGP 8 默认是关的，最容易漏。
+    gradle = read(os.path.join(HERE, "..", "app", "build.gradle.kts"))
+    if re.search(r"buildConfig\s*=\s*true", gradle):
+        print("  ✓ buildFeatures { buildConfig = true }")
+    else:
+        fails.append("build.gradle.kts 没开 buildConfig（AGP 8 默认关，三处 buildConfigField 会被静默忽略）")
+    for name in ("HELP_BASE_URL", "HELP_API_KEY", "HELP_MODEL"):
+        # 必须逐项查 localSecret("{name}")。只查"文件里有 localSecret" 是不够的：
+        # 其中一个被改成写字面量（真 Key）时，另外两个还在调 localSecret，
+        # 那条判据照样绿 —— 而这一处正好是最不该写死的地方。
+        if f'buildConfigField("String", "{name}", "\\"${{localSecret("{name}")}}\\"")' in gradle:
+            print(f"  ✓ 注入了 {name}（值来自 localSecret）")
+        elif f'buildConfigField("String", "{name}"' in gradle:
+            fails.append(f"{name} 没有走 localSecret —— 值可能被写死在 build.gradle.kts 里")
+        else:
+            fails.append(f"build.gradle.kts 没有 buildConfigField {name}")
+    if "localSecret(" in gradle:
+        print("  ✓ 值来自 local.properties / 环境变量，不写在仓库里")
+    else:
+        fails.append("没有 localSecret()：值会变成写死在 build.gradle.kts 里（公开仓库 + 明文 APK）")
+
+    print()
+    print("== 5. 助手能看见现场（不然它只能背通用排查顺序） ==")
+    # 这一段查的是"有没有真的把现场喂进去"。断掉不会报错，只会让回答
+    # 悄悄退回"可能是设置问题，请检查一下"那种话术 —— 最难发现的一类退化。
+    cap = read(os.path.join(HERE, "..", "app", "src", "main", "java", "com",
+                            "autoreply", "app", "capture", "CaptureService.kt"))
+    if "private const val LOG_RING" in cap:
+        print("  ✓ 日志缓冲有独立容量（界面 4 条、助手 30 条）")
+    else:
+        fails.append("CaptureService 没有 LOG_RING：缓冲还是只留 4 条，助手看不到历史")
+    if "autoLog.take(4)" in cap:
+        print("  ✓ 界面那 4 条没被改多（多了会挤掉面板）")
+    else:
+        fails.append("recentNotes() 不再只取 4 条 —— 首页面板会被日志撑开")
+    if "fun noteHistory(" in cap and "fun liveSnapshot(" in cap:
+        print("  ✓ 对外给了 noteHistory / liveSnapshot")
+    else:
+        fails.append("CaptureService 没给 noteHistory / liveSnapshot")
+    for token in ("demoActive", "batchActive", "lastFillAt"):
+        if token not in cap[cap.find("fun liveSnapshot("):cap.find("fun liveSnapshot(") + 900]:
+            fails.append(f"liveSnapshot 没带 {token}（现场就少一块）")
+    if "svc.noteHistory(" in help_src and "svc.liveSnapshot()" in help_src:
+        print("  ✓ 提示词里真的读了现场")
+    else:
+        fails.append("HelpActivity 没把 noteHistory / liveSnapshot 拼进提示词（接口给了但没用）")
+    # 开关数量必须数出来。写死数字的代价是：新增一项后它还在说"14 个"，
+    # 然后照着 14 条去回答 —— 这正是这轮发现的那个过时知识。
+    if "${Feature.values().size} 个插件开关" in help_src:
+        print("  ✓ 开关数量是数出来的，不是抄的")
+    else:
+        fails.append("提示词里的开关数量写死了（新增开关后它会答错）")
+    # 「永远不会替你点发送」在加了演示之后就是假的，模型会自相矛盾。
+    if "永远不会替你点发送" in help_src:
+        fails.append("提示词还写着「永远不会替你点发送」，但有「全自动演示」了")
+    elif "全自动演示" in help_src:
+        print("  ✓ 提示词承认「全自动演示」这个例外")
+    else:
+        fails.append("提示词没提「全自动演示」—— 用户问到它，模型只能说不知道")
 
     if fails:
         print()

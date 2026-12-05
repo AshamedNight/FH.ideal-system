@@ -1,6 +1,7 @@
 package com.autoreply.app.core
 
 import android.content.Context
+import com.autoreply.app.BuildConfig
 import org.json.JSONObject
 import java.util.UUID
 
@@ -548,12 +549,15 @@ class AppConfig(context: Context) {
         get() = sp.getString(KEY_HELP_MODEL, "") ?: ""
         set(value) = sp.edit().putString(KEY_HELP_MODEL, value.trim()).apply()
 
-    /** 实际用哪个接口地址：单独配了就用单独的。 */
-    val helpEffectiveBaseUrl: String get() = helpBaseUrl.ifBlank { llmBaseUrl }
+    /** 实际用哪个接口地址：设置页填了 > 出包时内置的默认值 > 主模型配置。 */
+    val helpEffectiveBaseUrl: String
+        get() = helpBaseUrl.ifBlank { BuildConfig.HELP_BASE_URL }.ifBlank { llmBaseUrl }
 
-    val helpEffectiveKey: String get() = helpApiKey.ifBlank { llmApiKey }
+    val helpEffectiveKey: String
+        get() = helpApiKey.ifBlank { BuildConfig.HELP_API_KEY }.ifBlank { llmApiKey }
 
-    val helpEffectiveModel: String get() = helpModel.ifBlank { llmModel }
+    val helpEffectiveModel: String
+        get() = helpModel.ifBlank { BuildConfig.HELP_MODEL }.ifBlank { llmModel }
 
     /**
      * 剪贴板交付模式：生成结果**只**放进剪贴板，绝不尝试写输入框。
