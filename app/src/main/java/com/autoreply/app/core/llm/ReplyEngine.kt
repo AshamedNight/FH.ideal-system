@@ -1180,6 +1180,23 @@ class ReplyEngine(
                     "「刚看到」「在呢」这类，或者直接接着刚才的话题。"
             )
             appendLine()
+        } else if (!reengage &&
+            lastOther != null &&
+            !iSaid &&
+            lastOther.fromAssistant
+        ) {
+            // 首次收到**平台代发**的招呼。
+            //
+            // 这条消息的原文只有「来自缘分小助手」这类标签（NodeQuery 只保留标签、
+            // 卡片上的平台文案一律不带），所以模型看到的一定不是一句人话。
+            // 不解释一句的话，它会去评论这几个字 —— 真机上就是「你也是小助手吗」。
+            appendLine("# 注意")
+            appendLine(
+                "这是平台替对方推过来的一句招呼（「${lastOther.text.take(12)}」），不是他本人打的具体内容，" +
+                    "也没有任何话题。别评论这句话本身、别问「你是机器人吗」，" +
+                    "按第一次收到招呼那样自然开口。"
+            )
+            appendLine()
         }
 
         val shown = turns.takeLast(CONTEXT_TURNS)

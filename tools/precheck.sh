@@ -460,6 +460,17 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 40. 平台代发招呼（来自缘分小助手）=="
+# 这条不读出来 = 新会话永远读空（2026-12-05 复发）。
+# 但它跟 exclude / 系统提示词表是同一批文本，改一处忘一处，症状全一样：
+# 界面只有「没读到消息」，而屏幕上明明挂着头像写着「来自缘分小助手」。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_assistant_greeting.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
+echo
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"

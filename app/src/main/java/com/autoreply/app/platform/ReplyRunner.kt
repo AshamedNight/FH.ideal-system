@@ -134,15 +134,28 @@ class ReplyRunner(
         // **上滑的触发条件只能是"读空"，不能是"命中的节点全被排掉了"**（2026-12-03 爱聊）：
         // 平台那张引导卡根本不是气泡节点（id 对不上任何一个消息选择器），命中数是 0，
         // 老条件一次都不会滑 —— 真实消息就在上面一屏，用户看到的却是「没读到消息」。
-        if (messages.isEmpty() && manual) {
+        // 只有一张「来自缘分小助手」的招呼卡时也要先上滑看看。
+        //
+        // 那条现在能读出来（不再算读空），可它**不是这段对话的内容**：
+        // 同城夜聊的底部常被家族卡 + 代发招呼占满，真实消息在上面一屏。
+        // 只认招呼卡就收工，等于拿一句「你好」去回一段已经聊了半小时的对话。
+        val onlyAssistantGreeting = messages.isNotEmpty() && messages.all { it.fromAssistant }
+        if ((messages.isEmpty() || onlyAssistantGreeting) && manual) {
             val onlyExcluded = NodeQuery.hasOnlyExcludedMessages(root, profile)
             for (step in 1..2) {
                 if (!NodeQuery.scrollUpOnce(root, profile)) break
                 SystemClock.sleep(250)
                 root = service.targetRoot() ?: root
-                messages = NodeQuery.readMessages(root, profile, scrollToBottom = false)
-                if (messages.isNotEmpty()) {
-                    val why = if (onlyExcluded) "底部全是系统提示" else "视口里只有平台卡"
+                val again = NodeQuery.readMessages(root, profile, scrollToBottom = false)
+                // 救回来的判据是「有真人说的话」，不是「非空」：
+                // 上滑一页照样只有招呼卡，就不该拿它顶掉上一份读数。
+                if (again.any { !it.fromAssistant }) {
+                    messages = again
+                    val why = when {
+                        onlyExcluded -> "底部全是系统提示"
+                        onlyAssistantGreeting -> "只看到平台代发招呼"
+                        else -> "视口里只有平台卡"
+                    }
                     service.logAuto("$why，已自动上滑 $step 次读到 ${messages.size} 条消息")
                     break
                 }

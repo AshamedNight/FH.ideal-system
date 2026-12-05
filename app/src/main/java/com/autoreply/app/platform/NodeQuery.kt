@@ -180,9 +180,8 @@ object NodeQuery {
                 val t = normalizeMessageText(textOf(n))
                 if (t.isEmpty()) continue
                 matched++
-                if (profile.exclude.any { t.contains(it) } || !isRealMessage(t)) {
-                    excluded++
-                }
+                // 和读取走同一份判据：能被读出来的就不算"被排掉"
+                if (readableMessage(n, profile) == null) excluded++
             }
             if (matched > 0) break
         }
@@ -222,12 +221,11 @@ object NodeQuery {
         for (sel in profile.message) {
             val nodes = collect(scope) { sel.matches(it) }
             for (n in nodes) {
-                val t = stripQuoteWrapper(normalizeMessageText(textOf(n)))
-                // 只有引用壳、对方没写正文 → 这条不是一条可回的消息，丢掉
-                if (t.isEmpty()) continue
-                if (!isRealMessage(t)) continue
-                // 平台的安全提示混在同一个列表里，不排除会被当成"对方说的话"
-                if (profile.exclude.any { t.contains(it) }) continue
+                // 「这条能不能读」只有这一份判据，见 readableMessage：
+                // 代发招呼（来自缘分小助手）必须能读出来，平台广告必须读不出来。
+                val read = readableMessage(n, profile) ?: continue
+                val t = read.first
+                val assistantGreeting = read.second
                 val r = Rect()
                 n.getBoundsInScreen(r)
                 if (r.width() <= 0 || r.height() <= 0) continue
@@ -262,7 +260,7 @@ object NodeQuery {
                 // 4. **同行头像**：头像在左 = 对方，在右 = 我方。头像位置和气泡长短无关。
                 // 5. **双边留白**：右留白 < 左留白 → 我方。
                 val idName = n.viewIdResourceName?.substringAfterLast('/').orEmpty()
-                val fromOther = when {
+                val fromOther = if (assistantGreeting) true else when {
                     idName.startsWith("right_") || idName.startsWith("mine_") -> false
                     idName.startsWith("left_") || idName.startsWith("other_") -> true
                     com.autoreply.app.core.guard.EchoGuard.isEcho(t) -> false
@@ -270,7 +268,10 @@ object NodeQuery {
                         ?: avatarOnLeft(n, rootRect)
                         ?: doubleMarginIsOther(r, rootRect, profile)
                 }
-                val fromAssistant = fromOther && hasAssistantTagInRow(n, rootRect)
+                // 代发招呼本身就是对方那边推过来的，方向不看气泡结构 ——
+                // 全宽卡片会落到「双边留白」那档被判成我方，那样整条会被当成
+                // "我刚说过话"，程序反而不会回。
+                val fromAssistant = assistantGreeting || (fromOther && hasAssistantTagInRow(n, rootRect))
                 raw.add(ChatMessage(t, fromOther, r, fromAssistant))
             }
             // 第一种选择器命中就够了；多条候选是给版本差异用的，不是用来叠加的
@@ -915,6 +916,68 @@ object NodeQuery {
         return t.length in 3..18 && ASSISTANT_ATTRIBUTION_TAGS.any { t.contains(it) }
     }
 
+    /**
+     * 这条文本是不是「平台替对方推过来的一句招呼」（来自缘分小助手 等）。
+     *
+     * @return 归一后的招呼标签（`来自缘分小助手`），不是代发招呼则 null。
+     *
+     * ## 为什么以前是整条丢掉，现在要读出来
+     *
+     * 2026-11-22 的处理是：命中 [SYSTEM_SENDERS] 一律丢。当时的症状是
+     * 「已经聊过了，对方（或小助手）又发一句招呼，程序又回了一句开场白」——
+     * 根因其实在演练模式查表（DrillReplier 只拿最后一句话查 few_shot），
+     * 那次一并修掉了。丢掉之后暴露出更贵的代价：
+     * 同城夜聊 / 爱聊 / 伊对这类平台，**新会话的入口几乎全是代发招呼**，
+     * 整条丢掉 = 这个会话永远读空 = 永远「没读到消息」，用户只能干看着。
+     *
+     * 现在改成读出来、标 fromAssistant。下游 ReplyEngine 的 isJustGreeting
+     * 认这个标签：没聊过就走开场白，聊过了就走「刚看到」「在呢」，
+     * 不会把它当成正文去回。
+     *
+     * ## 为什么正文一律不要
+     *
+     * 卡片上的字是平台写的（「消息未读，回复领金币」这类）。原样喂给模型，
+     * 得到的必然是答非所问。宁可少读一句平台文案，也不要让它去回答文案。
+     *
+     * 判据只认**开头**。宁可漏认一句变体的招呼（它退回原来的"整条丢掉"，不会更糟），
+     * 也不能把真人说的「缘分小助手推荐的还行」改写成一句招呼 ——
+     * 那会把对方真正说的话吞掉，比不读还难查。
+     */
+    internal fun assistantGreetingOf(text: String): String? {
+        val t = normalizeMessageText(text)
+        if (t.isEmpty()) return null
+        return ASSISTANT_ATTRIBUTION_TAGS.firstOrNull { t.startsWith(it) }
+    }
+
+    /**
+     * 节点 → 一条可回的消息。**判据只有这一份**。
+     *
+     * 读取（[extractMessages]）、读空诊断（[emptyDiagnosis]）、
+     * 「是不是全被排掉了」（[hasOnlyExcludedMessages]）三处都走它。
+     * 分开写必然给出互相矛盾的结论 —— 2026-11-23 踩过：诊断说「一个都没命中」，
+     * 实际是命中 1 条后被规则排掉，处置方向完全相反。
+     *
+     * @return 正文 + 是否平台代发招呼；null 表示这条不该被当成消息。
+     */
+    private fun readableMessage(
+        node: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+    ): Pair<String, Boolean>? {
+        val rawText = normalizeMessageText(textOf(node))
+        if (rawText.isEmpty()) return null
+        // 代发招呼走快速通道：它**不是**平台广告，而是对方那边推过来的一个招呼。
+        // 所以既不受 exclude 影响（同城配了「来自缘分小助手」），
+        // 也不受 SYSTEM_SENDERS 影响 —— 否则就是这次「跳过不读」的复发。
+        assistantGreetingOf(rawText)?.let { return it to true }
+        // 只有引用壳、对方没写正文 → 这条不是一条可回的消息，丢掉
+        val t = stripQuoteWrapper(rawText)
+        if (t.isEmpty()) return null
+        if (!isRealMessage(t)) return null
+        // 平台的安全提示混在同一个列表里，不排除会被当成"对方说的话"
+        if (profile.exclude.any { t.contains(it) }) return null
+        return t to false
+    }
+
     /** 检查当前消息节点所在的单行容器内，是否同时存在「来自缘分小助手」等来源标签。 */
     private fun hasAssistantTagInRow(node: AccessibilityNodeInfo, rootRect: Rect): Boolean {
         val rowWidth = (rootRect.width() * 0.9f).toInt()
@@ -1078,13 +1141,18 @@ object NodeQuery {
         var excluded = 0
         var badBounds = 0
         var sample = ""
+        // 必须在**和读取相同的作用域**里数。老版本用整棵树，于是出现过
+        // 「诊断说命中 1 条被排掉、读的时候一条都没看见」—— 两者差的就是作用域，
+        // 而这段文字把人引去改一份没问题的配置。
+        val scope = messageScope(root, profile)
         for (sel in profile.message) {
-            val nodes = collect(root) { sel.matches(it) }
+            val nodes = collect(scope) { sel.matches(it) }
             for (n in nodes) {
                 val t = normalizeMessageText(textOf(n))
                 if (t.isEmpty()) continue
                 matched++
-                if (profile.exclude.any { t.contains(it) } || !isRealMessage(t)) {
+                // 代发招呼算「能读」：它现在会被当成一句招呼读进来
+                if (readableMessage(n, profile) == null) {
                     excluded++
                     if (sample.isEmpty()) sample = t.take(14)
                     continue
@@ -1108,6 +1176,11 @@ object NodeQuery {
                     append("视口被平台提示卡占满（").append(it).append("）；")
                 }
                 append("选择器一个都没命中；")
+                // 作用域是哪一层：这一个数就能区分「选择器过时」和「messageList 锚错了」。
+                // 后者更常见（同城/心遇的列表锚点一改版就指到空容器上），
+                // 且表现完全一样 —— 都是"节点树里明明有字，程序说没有"。
+                val scopeId = scope.viewIdResourceName?.substringAfterLast('/').orEmpty()
+                append("作用域=").append(if (scopeId.isEmpty()) "整棵树" else "#$scopeId").append("；")
                 append(treeSamples(root))
                 // 改版的唯一线索：树上还剩哪些"看起来像消息"的 id
                 candidateIds(root).takeIf { it.isNotEmpty() }?.let {
