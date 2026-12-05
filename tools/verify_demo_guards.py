@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""演示（全自动代发）的三道新闸门 + 一处假校验，接线是否真的接上了。
+
+## 为什么需要这个脚本
+
+2026-12-05 真机一句话概括了三个 bug：
+「能填入，但不会发送，会直接退出会话，而且在还有未读的情况下提示没有未读消息了」。
+
+拆开是三件事，每一件都不是"算法不对"，而是**接线错了**：
+
+    1. 草稿交给输入法后是"挂起"（pending），不是"没写进去"。
+       演示把 pending 当成没写进去，直接往下走 —— 点下一个未读、切走会话。
+       用户看到：字在框里，没发出去，界面自己跳走了。
+
+    2. 演示可能停在**会话列表页**，而列表页每行的"最后一条消息"会被当成
+       会话内容读出来；按输入框算出的坐标又落在某个列表行上。
+       点下去 = 跳进/跳出会话。
+
+    3. 读不到昵称的平台（同城），"点了下一个未读换没换会话"的校验
+       写成 `afterPeer.isNotEmpty() && afterPeer == peer` —— 两个空串，
+       条件直接跳过。等于**没有校验**，日志还会写「已切到「」」。
+
+这三条都属于"编译能过、precheck 也绿、真机上才炸"。所以判据全部查**顺序**
+和**完整条件**，不查名字存在 —— 名字存在正是最早那版假绿的原因。
+
+## 反向验证（写完之后必须逐条做过，否则等于没写）
+
+    a. 把 pending 分支删掉（只剩 filled / else）
+    b. 把 hasComposer 闸门从 demoDoSend 删掉
+    c. 把 batchStep 的"不在聊天页"分支挪到 readMessages 之后
+    d. 把 sameSession 的 else 分支改成 false
+    e. 把 >> 加回 profiles.json
+"""
+
+import io
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from verify_assistant_greeting import read, strip_comments, func_body  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+CAPTURE = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/capture/CaptureService.kt")
+RUNNER = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/platform/ReplyRunner.kt")
+NODEQ = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/platform/NodeQuery.kt")
+SELECTOR = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/platform/Selector.kt")
+PROFILES = os.path.join(ROOT, "app/src/main/assets/profiles.json")
+
+ok_n = 0
+bad_n = 0
+
+
+def ok(msg):
+    global ok_n
+    ok_n += 1
+    print("  ✓ %s" % msg)
+
+
+def bad(msg):
+    global bad_n
+    bad_n += 1
+    print("  ✗ %s" % msg)
+
+
+def seq(body, *needles):
+    """这些片段必须按给定顺序出现，返回 None 或出错的那一段。"""
+    pos = -1
+    for n in needles:
+        i = body.find(n, pos + 1)
+        if i < 0:
+            return n
+        pos = i
+    return None
+
+
+def main():
+    cap = strip_comments(read(CAPTURE))
+    runner = strip_comments(read(RUNNER))
+    nodeq = strip_comments(read(NODEQ))
+    sel = strip_comments(read(SELECTOR))
+
+    # ---- 1. pending 要一路传下去 ----
+    print("== 1. 挂起（pending）不再被当成「没写进去」==")
+    res = func_body(runner, "Result") or ""
+    # data class 没有函数体，改用整段查
+    m = re.search(r"data class Result\((.*?)\n    \)", runner, re.S)
+    res = m.group(1) if m else ""
+    if "val pending: Boolean" not in res:
+        bad("ReplyRunner.Result 没有 pending 字段：演示分不清「等焦点」和「没写进去」")
+    else:
+        ok("Result.pending 存在")
+
+    body = func_body(runner, "finish") or ""
+    # 参数在 `{` 之前，func_body 只给函数体 —— 签名单独取
+    msig = re.search(r"fun finish\((.*?)\)\s*\{", runner, re.S)
+    sig = msig.group(1) if msig else ""
+    if not re.search(r"pending:\s*Boolean\s*=\s*false", sig):
+        bad("finish() 没有 pending 参数 —— 上游拿不到这个状态")
+    elif "Result(trace, draft, note, filled, copied, needsIme, pending)" not in body:
+        bad("finish() 没把 pending 传进 Result（参数加了但没接）")
+    else:
+        ok("finish() 把 pending 传进 Result")
+
+    # 真正交付草稿那一处必须传 write.pending
+    if "pending = write.pending" not in runner:
+        bad("交付草稿那一处没有 pending = write.pending —— 一路上传到最后断了")
+    else:
+        ok("交付处传了 write.pending")
+
+    after = func_body(cap, "afterBatchFill") or ""
+    if "result.pending" not in after:
+        bad("afterBatchFill 没有 result.pending 分支：挂起的草稿会被当成「这条不用回」往下走")
+    else:
+        e = seq(after, "result.filled", "result.pending", "demoAwaitFill")
+        if e:
+            bad("afterBatchFill 里 pending 分支不在 filled 之后 / 没调 demoAwaitFill（缺 %r）" % e)
+        else:
+            ok("afterBatchFill：filled → pending（等上屏）→ 其余才往下走")
+
+    awaitfn = func_body(cap, "demoAwaitFill") or ""
+    if not awaitfn:
+        bad("没有 demoAwaitFill：pending 之后没有任何人去确认草稿上屏")
+    else:
+        if "hasComposer" not in awaitfn:
+            bad("demoAwaitFill 不看 hasComposer —— 会话被切走后会对着别的界面乱点")
+        if "armDemoSend" not in awaitfn:
+            bad("demoAwaitFill 等到了草稿却不点发送（等于没用）")
+        if "draft.isEmpty()" not in awaitfn:
+            bad("demoAwaitFill 没判「框还是空的」—— 那就会对着空框点发送")
+        ok("demoAwaitFill：有输入区 + 等到有字 + 才点发送")
+
+    # ---- 2. 不在聊天页，一步都不能点 ----
+    print("== 2. 会话列表页不能当成聊天页 ==")
+    nb = func_body(nodeq, "hasComposer") or ""
+    if not nb:
+        bad("NodeQuery.hasComposer 不存在 —— 列表页和聊天页分不开")
+    elif "profile.input.isEmpty()" not in nb:
+        bad("hasComposer 没处理「这个平台没配 input」：会把演示挡在门外")
+    else:
+        ok("NodeQuery.hasComposer 存在（没配 input 的平台不做判断）")
+
+    send = func_body(cap, "demoDoSend") or ""
+    if "hasComposer" not in send:
+        bad("demoDoSend 不看 hasComposer：列表页上会按输入框坐标乱点（= 直接退出会话）")
+    else:
+        # 必须在点发送之前 —— 放在后面就只是"点完再解释"
+        e = seq(send, "hasComposer", "findSendButton")
+        if e:
+            bad("hasComposer 检查没有排在点发送之前（缺 %r 或顺序反了）" % e)
+        else:
+            ok("demoDoSend：先确认有输入区，再找发送键")
+
+    after_tap = func_body(cap, "demoAfterTap") or ""
+    if "hasComposer" not in after_tap:
+        bad("demoAfterTap 不看 hasComposer：会话被点走之后会数到列表行上，误以为发出去了")
+    else:
+        ok("demoAfterTap 在数条数之前先确认还在聊天页")
+
+    step = func_body(cap, "batchStep") or ""
+    if "listUnreadRow" not in step:
+        bad("batchStep 没有列表入口：停在列表页时永远只会「没看到下一个未读」")
+    else:
+        e = seq(step, "hasComposer", "listUnreadRow", "readMessages(root, profile)")
+        if e:
+            bad("列表入口没有排在「读消息」之前（缺 %r）—— 那还是会先把列表当会话读" % e)
+        else:
+            ok("batchStep：不在聊天页 → 点列表未读行 → 才读消息")
+
+    # ---- 3. 换会话校验不能空转 ----
+    print("== 3. 读不到昵称时也要能判「换没换会话」==")
+    if "sessionPrint" not in func_body(nodeq, "sessionPrint") if False else False:
+        pass
+    sp = func_body(nodeq, "sessionPrint")
+    if sp is None:
+        bad("NodeQuery.sessionPrint 不存在：读不到昵称的平台没有任何换会话判据")
+    else:
+        ok("NodeQuery.sessionPrint 存在")
+
+    # 老写法必须已经被换掉：单独一个 isNotEmpty 短路 = 没有校验
+    if re.search(r"if \(afterPeer\.isNotEmpty\(\) && afterPeer == peer\)", step):
+        bad("batchStep 还是老写法 `afterPeer.isNotEmpty() && afterPeer == peer`："
+            "两个空串一起跳过，等于没校验")
+    else:
+        ok("老的「两个空串一起跳过」写法已经换掉")
+
+    if "beforePrint" not in step:
+        bad("batchStep 没有记录点击前的指纹：afterPeer 为空时无从比较")
+    else:
+        e = seq(step, "beforePrint", "clickNextUnread")
+        if e:
+            bad("指纹要在点击**之前**取（缺 %r）—— 点完再取，当然一样" % e)
+        else:
+            ok("点击前取指纹、点击后比对")
+        # 光是"取了指纹"不算：必须真的拿它比对。第一版只查 beforePrint 存在，
+        # 把 else 分支改成 false 照样全绿 —— 又一次「只查一半」。
+        if "NodeQuery.sessionPrint(f, profile) == beforePrint" not in step:
+            bad("读不到昵称的分支没有真的比对指纹（`sessionPrint(...) == beforePrint`）—— 校验还是空转")
+        else:
+            ok("读不到昵称时用指纹比对（不是空口说换过了）")
+
+    # ---- 4. 不再有「任何 >> 都当按钮」 ----
+    print("== 4. 不再把任意 >> 当成「下一个未读」==")
+    try:
+        prof = json.load(io.open(PROFILES, encoding="utf-8"))
+    except Exception as e:
+        bad("profiles.json 读不了：%s" % e)
+        prof = {}
+    offenders = []
+    for pkg, v in prof.items():
+        if not isinstance(v, dict):
+            continue
+        for s in (v.get("nextUnread") or []):
+            if s.get("by") == "text" and s.get("value") == ">>":
+                offenders.append(pkg)
+    if offenders:
+        bad("这些平台还在用 text=>> 兜底：%s —— 界面上任何箭头都会被点，点错就是跳走"
+            % ", ".join(offenders))
+    else:
+        ok("没有平台再用 text=>> 兜底")
+
+    # ---- 5. listItem / listUnread 不再是死配置 ----
+    print("== 5. listItem / listUnread 真的被解析了 ==")
+    if "listItem = o.selectors(" not in sel:
+        bad("Selector 没解析 listItem —— 配置里写了也不会生效（心遇早就写了这一条，一直是死的）")
+    else:
+        ok("Selector 解析 listItem")
+    if "listUnread = o.selectors(" not in sel:
+        bad("Selector 没解析 listUnread")
+    else:
+        ok("Selector 解析 listUnread")
+
+    # 声明了必须有调用方（"定义了没人调 = 没做"）
+    if "listUnreadRow" not in cap:
+        bad("listUnreadRow 没有调用方：写了等于没写")
+    else:
+        ok("listUnreadRow 有调用方")
+
+    # 点击必须点行右侧：居中会落在头像上，进的是个人主页
+    row = func_body(cap, "clickListRow") or ""
+    if not row:
+        bad("没有 clickListRow")
+    elif "0.62" not in row:
+        bad("clickListRow 没有落在行右侧（0.62）：点正中会命中头像，进的是个人主页")
+    else:
+        ok("clickListRow 点行右侧，避开头像")
+
+    print()
+    if bad_n == 0:
+        print("演示闸门自检全部通过（%d 项）" % ok_n)
+        return 0
+    print("演示闸门自检未通过：%d 项失败 / %d 项通过" % (bad_n, ok_n))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

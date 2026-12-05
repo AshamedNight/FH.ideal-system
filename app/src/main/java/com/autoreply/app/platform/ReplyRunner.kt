@@ -46,6 +46,16 @@ class ReplyRunner(
         val copied: Boolean,
         /** 填不进去的原因是"默认输入法不是简输入" —— 连点遇到它会直接停下，不空等。 */
         val needsIme: Boolean = false,
+        /**
+         * 草稿**已经交给输入法、等着输入框拿到焦点才上屏**。
+         *
+         * 这不是"没写进去"。同城夜聊这类平台输入框不在无障碍树里，走输入法通道，
+         * 而 `commit` 时常因为焦点还没建立而挂起（TextWriter 第三条通道会替用户
+         * 点一下输入框，草稿随即写入）。演示如果不认这个状态，就会把"马上要写的
+         * 草稿"当成"这条不用回"直接往下走 —— 点下一个未读、切走会话。
+         * 真机 2026-12-05 用户看到的就是：**草稿填进去了，但没发，还直接退出了会话**。
+         */
+        val pending: Boolean = false,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -786,6 +796,9 @@ class ReplyRunner(
                 finish(
                     trace, outcome.text, tag + note, write.written, copied, onDone,
                     needsIme = write.needsIme,
+                    // 挂起（输入法已排队/刚替用户点了输入框）要单独传下去：
+                    // 演示得等它真的上屏再点发送，不能当成"没写进去"往下走。
+                    pending = write.pending,
                 )
                 if (config.chatLogEnabled) {
                     ChatLogStore.draft(
@@ -892,7 +905,8 @@ class ReplyRunner(
         copied: Boolean,
         onDone: ((Result) -> Unit)?,
         needsIme: Boolean = false,
+        pending: Boolean = false,
     ) {
-        onDone?.invoke(Result(trace, draft, note, filled, copied, needsIme))
+        onDone?.invoke(Result(trace, draft, note, filled, copied, needsIme, pending))
     }
 }

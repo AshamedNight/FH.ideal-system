@@ -1205,11 +1205,11 @@ class CaptureService : AccessibilityService() {
      *
      * @param attempt 0 = 第一次；1 = 点了没反应之后的第二次（只重试一次）
      */
-    private fun armDemoSend(attempt: Int = 0) {
+    private fun armDemoSend(attempt: Int = 0, delayOverride: Long? = null) {
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
         // 第一次按字数等（"看一眼再发"），重试用短的固定值 —— 重试时界面已经
         // 稳定了，再等几秒只会让用户以为卡住。
-        val delay = if (attempt == 0) {
+        val delay = delayOverride ?: if (attempt == 0) {
             val draft = targetRoot()?.let { r ->
                 Profiles.forPackage(r.packageName?.toString() ?: "")?.let { NodeQuery.inputText(r, it) }
             }
@@ -1220,6 +1220,21 @@ class CaptureService : AccessibilityService() {
         val task = Runnable { demoDoSend(attempt) }
         demoSendTask = task
         mainHandler.postDelayed(task, delay)
+    }
+
+    /**
+     * 点会话列表里的一行。
+     *
+     * **点右侧**（62% 宽度处）而不是正中：正中常常落在头像上，
+     * 那一下会进个人主页，不是进聊天 —— 用户看到的就是"点了没反应，还跳了个页面"。
+     */
+    private fun clickListRow(row: AccessibilityNodeInfo): Boolean {
+        val r = Rect()
+        row.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+        val x = r.left + (r.width() * 0.62f).toInt()
+        val y = r.centerY()
+        return com.autoreply.app.platform.TextWriter.tapAt(this, x.toFloat(), y.toFloat())
     }
 
     private fun demoDoSend(attempt: Int) {
@@ -1239,6 +1254,20 @@ class CaptureService : AccessibilityService() {
         // 输入框是空的：要么没填进去，要么已经发出去了。
         // 分条的情况先补下一段（fillNextSegment 会再排一次发送）；否则不敢点。
         val draft = NodeQuery.inputText(root, profile)
+        // **先确认这个界面上有输入区。**
+        //
+        // 同城真机 2026-12-05：演示停在会话列表页时，列表每行的最后一条消息
+        // 被当成会话内容读到了、草稿也交付了（输入法挂起），接着按"输入框右侧"
+        // 算出来的坐标去点发送 —— 那个坐标落在列表某一行上，点下去**直接跳进/跳出会话**。
+        // 用户看到的就是「能填入、不会发送、还自己退出了会话」。
+        // 没有输入框就没有"发送"可言，一步都不能点。
+        if (!NodeQuery.hasComposer(root, profile)) {
+            stopDemo(
+                "演示停下：这个界面找不到输入框 —— 多半停在会话列表页，" +
+                    "不在聊天里。先把某个会话点开，再点「开始演示」"
+            )
+            return
+        }
         if (draft != null && draft.isEmpty()) {
             if (fillNextSegment(root, profile)) return
             stopDemo("演示停下：输入框是空的，没敢点发送（这一条可能没填进去）")
@@ -1328,6 +1357,16 @@ class CaptureService : AccessibilityService() {
         val draft = NodeQuery.inputText(root, profile)
         when {
             draft == null -> {
+                // 读不到输入框：先确认是"同城这种容器在、只是没有可编辑节点"，
+                // 还是"压根不在聊天页"（列表页也有消息文本，数条数会数到列表行上）。
+                if (!NodeQuery.hasComposer(root, profile)) {
+                    demoPendingSend = false
+                    stopDemo(
+                        "演示停下：点了发送以后界面上找不到输入框 —— " +
+                            "可能那一下把会话点走了，没法确认这条发出去没有"
+                    )
+                    return
+                }
                 // 读不到输入框：退回"我方消息条数变多"这条判据。
                 // batchStep 也会走同一套，但演示不能等界面事件来叫醒自己 ——
                 // 有些平台发完消息不产生无障碍事件，干等下去就是永远。
@@ -1426,9 +1465,15 @@ class CaptureService : AccessibilityService() {
         if (all.all { demoTriedPkgs.contains(it) }) {
             demoTriedPkgs.clear()
             val waitMs = 45_000L + kotlin.random.Random.nextLong(45_000L)
+            // **措辞必须诚实。**
+            //
+            // 原来写的是「暂时没有未读会话」，可实际判据只是"这个聊天页上没有
+            // 「下一个未读」按钮" —— 用户屏幕上明明还有 4 个红点（2026-12-05 真机）。
+            // 把自己的能力不足说成"没有未读"，是最误导人的一种日志：
+            // 用户会去反复点刷新、以为平台出了问题，而不是去看该配哪个选择器。
             logAuto(
-                "演示：${all.size} 个平台都看过了，暂时没有未读会话 —— " +
-                    "等 ${waitMs / 1000} 秒再看（要结束点「停止」）"
+                "演示：${all.size} 个平台都没找到「下一个未读」入口（这不等于真的没有未读）—— " +
+                    "等 ${waitMs / 1000} 秒再看；想让它从列表进入未读会话，见首页日志里的 listItem 提示"
             )
             demoRestTask?.let { mainHandler.removeCallbacks(it) }
             val task = Runnable {
@@ -1731,6 +1776,51 @@ class CaptureService : AccessibilityService() {
             stopWork("这个平台读不到会话列表（他趣这类），连点和演示都用不了 —— 手动点「生成下一条」，发完自己切下一个会话")
             return
         }
+
+        // ---- 先确认"现在是不是在聊天里" ----
+        //
+        // 演示开始时用户很可能就停在会话**列表**上；发完一条退回列表也一样。
+        // 这一步不能省，因为列表页上：
+        //   · 每行最后一条消息会被当成"会话内容"读出来（列表里也有文本节点）
+        //   · 按输入框算出来的坐标会落在某个列表行上 —— 点下去就是**跳走**
+        // 真机 2026-12-05 用户看到的「草稿填了、没发出去、还直接退出了会话」
+        // 就是这两件事叠在一起。
+        if (!NodeQuery.hasComposer(root, profile)) {
+            val listRoots = allTargetRoots().filter { it.packageName?.toString() == profile.pkg }
+                .ifEmpty { listOf(root) }
+            val row = listRoots.firstNotNullOfOrNull { NodeQuery.listUnreadRow(it, profile) }
+            if (row == null) {
+                if (profile.listItem.isEmpty()) {
+                    logAuto("现在停在会话列表页（这个界面没有输入框）—— 这个平台没配 listItem，没法从列表进入未读会话")
+                    stopDemo(
+                        "演示停下：停在会话列表页。先点开一个未读会话再点「开始演示」；" +
+                            "或把列表行的 id 配进 profiles.json 的 listItem、未读角标配 listUnread，" +
+                            "之后演示就能自己从列表点进去"
+                    )
+                } else {
+                    logAuto("会话列表页上没找到带「未读」标记的行 —— 可能角标没有无障碍文本，需要配 listUnread")
+                    stopDemo("演示停下：列表上没有可识别的未读会话。把未读角标的 id 填进 profiles.json 的 listUnread 再试")
+                }
+                return
+            }
+            if (!clickListRow(row)) {
+                stopDemo("演示停下：找到了未读会话行，但点击没派发出去（检查无障碍手势权限）")
+                return
+            }
+            logAuto("在会话列表页点开一个未读会话，等它渲染…")
+            mainHandler.postDelayed({
+                if (!demoActive) return@postDelayed
+                val fresh = targetRoot()
+                val pf = fresh?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
+                if (fresh == null || pf == null || !NodeQuery.hasComposer(fresh, pf)) {
+                    stopDemo("演示停下：从列表点了一下，但没进到聊天页（可能那行不是未读会话）")
+                    return@postDelayed
+                }
+                batchStep()
+            }, 900L)
+            return
+        }
+
         val dedup = com.autoreply.app.core.guard.ReplyDedup(this)
 
         // 当前会话如果还有对方没被回过的消息，先处理它，别急着切走 ——
@@ -1801,6 +1891,8 @@ class CaptureService : AccessibilityService() {
         // 点下去是乱点，还可能把会话切到别的平台去。按包名过滤掉。
         val roots = allTargetRoots().filter { it.packageName?.toString() == profile.pkg }
             .ifEmpty { listOf(clickRoot) }
+        // 点之前留一份指纹：读不到昵称的平台靠它判断"到底换没换会话"（见下方校验）。
+        val beforePrint = NodeQuery.sessionPrint(clickRoot, profile)
         val clicked = NodeQuery.clickNextUnread(
             roots, profile,
             tap = { n -> com.autoreply.app.platform.TextWriter.tapNode(this, n) },
@@ -1911,7 +2003,23 @@ class CaptureService : AccessibilityService() {
             // 用户看到的就是"不往下走，还重复"。
             val fresh = targetRoot()
             val afterPeer = fresh?.let { NodeQuery.peerName(it, profile) }.orEmpty()
-            if (afterPeer.isNotEmpty() && afterPeer == peer) {
+            // **读不到昵称时，原来的校验是空转的。**
+            //
+            // 老写法是 `afterPeer.isNotEmpty() && afterPeer == peer`：
+            // 同城这类平台两个昵称都是空串，条件直接跳过去，于是"点了没反应"
+            // 被当成"切过去了" —— 接着在同一个会话里再生成一遍，日志上还会写
+            // 「已切到「(空)」」。这里加一条不需要昵称的判据：会话指纹。
+            val sameSession = when {
+                afterPeer.isNotEmpty() -> afterPeer == peer
+                // 两边都读不到昵称：用"最后两条消息 + 条数"比。
+                // 指纹为空（连消息都读不到）时不作结论 —— 那种平台上没法判，交给后面正常流程。
+                else -> {
+                    val f = fresh
+                    beforePrint.isNotEmpty() && f != null &&
+                        NodeQuery.sessionPrint(f, profile) == beforePrint
+                }
+            }
+            if (sameSession) {
                 nextMiss++
                 if (nextMiss > nextMissLimit) {
                     if (demoActive) {
@@ -1963,6 +2071,15 @@ class CaptureService : AccessibilityService() {
             // 只认 filled：copied（复制到剪贴板）时输入框还是空的，点了等于对着空框点。
             if (result.filled) {
                 armDemoSend()
+            } else if (result.pending) {
+                // **挂起不等于没写进去。**
+                //
+                // 同城夜聊的输入框不在无障碍树里，走输入法通道；`commit` 常常因为
+                // 焦点还没建立而挂起，TextWriter 会替用户点一下输入框，草稿随即上屏。
+                // 这时候往下走（点下一个未读）就会把会话切走 ——
+                // 真机 2026-12-05 用户看到的是「草稿填进去了、但没发、还退出了会话」。
+                logAuto("草稿还在等输入框焦点（输入法已挂起），等它上屏再点发送")
+                demoAwaitFill(0)
             } else {
                 logAuto("这条不用回（没写进去），往下走")
                 mainHandler.postDelayed({ if (demoActive) batchStep() }, 600L)
@@ -1970,6 +2087,60 @@ class CaptureService : AccessibilityService() {
             return
         }
         armBatchWatchdog()
+    }
+
+    /**
+     * 草稿已交给输入法、等着上屏 —— 等它真的出现再点发送。
+     *
+     * 为什么不能直接点：焦点还没建立时输入法里排着队，这时候点发送发出去的是**空框**。
+     * 为什么不能直接往下走：草稿 200 毫秒后就出现在框里了，那时会话已经被切走，
+     * 用户看到的是"字填进去了却没发，而且自己退出了会话"。
+     *
+     * 最多等 4 轮 × 1.2 秒。等不到就把这条当成"没交付"跳过 —— 宁可少发一条，
+     * 也不要对着空输入框点发送（那一下在平台上就是一次空消息）。
+     */
+    private fun demoAwaitFill(attempt: Int) {
+        if (!demoActive) return
+        val root = targetRoot()
+        val profile = root?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
+        if (root == null || profile == null) {
+            if (attempt < 3) {
+                mainHandler.postDelayed({ demoAwaitFill(attempt + 1) }, 1_200L)
+            } else {
+                stopDemo("演示停下：草稿在等输入框焦点，但一直看不到目标界面")
+            }
+            return
+        }
+        if (!NodeQuery.hasComposer(root, profile)) {
+            stopDemo("演示停下：草稿在等输入框焦点，可这个界面已经没有输入框了（会话被切走了）")
+            return
+        }
+        val draft = NodeQuery.inputText(root, profile)
+        when {
+            draft == null -> {
+                // 容器在、读不到字（同城这种）。再等一轮，然后按"已填入"处理：
+                // demoDoSend 对 draft==null 是"照点 + 用消息条数确认"，
+                // 它前面那道 hasComposer 闸门保证不会对着列表乱点。
+                if (attempt < 3) {
+                    mainHandler.postDelayed({ demoAwaitFill(attempt + 1) }, 1_200L)
+                } else {
+                    logAuto("读不到输入框内容，按已填入处理（点完用消息条数确认）")
+                    armDemoSend(0, 1_200L)
+                }
+            }
+            draft.isEmpty() -> {
+                if (attempt < 3) {
+                    mainHandler.postDelayed({ demoAwaitFill(attempt + 1) }, 1_200L)
+                } else {
+                    logAuto("等了约 5 秒草稿还没上屏，这条跳过，看下一个会话")
+                    mainHandler.postDelayed({ if (demoActive) batchStep() }, 600L)
+                }
+            }
+            else -> {
+                logAuto("草稿已上屏（${draft.trim().length} 字），点发送")
+                armDemoSend(0, 900L)
+            }
+        }
     }
 
     private fun armBatchWatchdog() {

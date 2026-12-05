@@ -99,6 +99,53 @@ object NodeQuery {
         return firstEditable(root, profile.input) != null
     }
 
+    /**
+     * 这个界面上**有没有输入区** —— 也就是"现在到底在不在聊天里"。
+     *
+     * 为什么不复用 [isChatPage]：它的 pageHint 里通常有 `recyclerview`，
+     * 而**会话列表页也是 recyclerview**。同城夜聊真机 2026-12-05 就是这样：
+     * 演示停在列表中，`isChatPage` 返回 true，于是把列表每行的"最后一条消息"
+     * 当成会话内容读、按输入框算出来的坐标去点 —— 用户看到的是
+     * 「草稿填了、没发出去，还直接退出了会话」。
+     *
+     * 判据只用 `input`（不要求 isEditable）：同城的输入框在无障碍树里从来没暴露过
+     * EditText，但容器 id `et_content_container` 是有的，而列表页没有。
+     *
+     * **profile.input 为空 = 不做判断**（返回 true）。没有声明输入框的平台
+     * 本来也填不进去，不能因为这一条把演示挡在门外。
+     */
+    fun hasComposer(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        if (profile.input.isEmpty()) return true
+        if (firstMatch(root, profile.input) != null) return true
+        if (firstEditable(root, profile.input) != null) return true
+        // 第三道：pageHint 里**按 id 声明的锚点**（同城的 `#chat_input`）。
+        // 加这一条是因为前两道都依赖"输入框自己还在树里" —— 同城改版把
+        // `et_content_container` 换掉时，前两道会同时失效，演示就会误报
+        // "你停在列表页"。而按 id 的 pageHint 是聊天页独有的，列表页没有。
+        // 按 className 的 pageHint（recyclerview）刻意不算 —— 列表页也有。
+        val idHints = profile.pageHint.filter { it.by == "viewId" || it.by == "viewIdEnds" }
+        if (idHints.isEmpty()) return false
+        return firstMatch(root, idHints) != null
+    }
+
+    /**
+     * 会话指纹：用来判断"点了下一个未读，到底换没换会话"。
+     *
+     * 昵称能读到的时候，比昵称就够了。但**读不到昵称的平台（同城）这个校验形同虚设**：
+     * 原来写的是 `afterPeer.isNotEmpty() && afterPeer == peer`，两个空串一起跳过 ——
+     * 点了没反应也当成"切过去了"，接着在同一个会话里再生成一遍。
+     *
+     * 指纹取"最后一条消息的正文+方向 + 消息条数"。同一屏只有滚动位置不同时可能一样，
+     * 但"换了会话"几乎不可能一样 —— 而这份判据只在**两个昵称都读不到**时才用，
+     * 误判的代价是多做一次重试，不是乱发。
+     */
+    fun sessionPrint(root: AccessibilityNodeInfo, profile: PlatformProfile): String {
+        val msgs = readMessages(root, profile, scrollToBottom = false)
+        if (msgs.isEmpty()) return ""
+        val tail = msgs.takeLast(2).joinToString("\u0001") { (if (it.fromOther) "T" else "M") + it.text }
+        return "${msgs.size}#$tail"
+    }
+
     fun messageScope(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo =
         firstMatch(root, profile.messageList) ?: root
 
@@ -1717,6 +1764,46 @@ object NodeQuery {
      * 在就说明来了新的未读会话。真正点它仍然由 batchStep 去点，
      * 因为那里有"点了之后会话到底有没有换"的校验，不能绕过。
      */
+    /**
+     * 会话列表（不是聊天页）里**最上面那条未读会话**的行节点。
+     *
+     * 为什么必须有这条：不是每个平台都有「下一个未读」按钮。同城夜聊、心遇
+     * 这些的真实入口是"回列表 → 点带红点的那一行"。演示原来只会点
+     * 「下一个未读」，在列表页上找不到按钮就判`没有未读了` ——
+     * 用户看到的是「还有 4 个红点，它说没未读了」（2026-12-05 真机）。
+     *
+     * 判据刻意保守：只认 contentDescription / text 里含「未读」，或者
+     * `listUnread` 明确配了选择器。**不认"纯数字小角标"** —— 那会命中
+     * 年龄、时间、金币数，点错一行就是当着人跳进一个不相干的会话。
+     * 宁可不动、让演示停下来问，也不要乱点。
+     */
+    fun listUnreadRow(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.listItem.isEmpty()) return null
+        val rows = collect(root) { n -> profile.listItem.any { it.matches(n) } }
+        if (rows.isEmpty()) return null
+        // 按屏幕顺序取最上面那个：和「下一个未读」走的方向一致，
+        // 也避免同一屏里每次都点"最后一个"（看起来像在列表里乱跳）。
+        val ordered = rows.sortedBy { n ->
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            r.top
+        }
+        return ordered.firstOrNull { rowHasUnreadMark(it, profile) }
+    }
+
+    private fun rowHasUnreadMark(row: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        if (profile.listUnread.isNotEmpty()) {
+            if (profile.listUnread.any { it.matches(row) }) return true
+            return collect(row, maxDepth = 6) { n -> profile.listUnread.any { it.matches(n) } }
+                .isNotEmpty()
+        }
+        return collect(row, maxDepth = 6) { n ->
+            val cd = n.contentDescription?.toString().orEmpty()
+            val t = n.text?.toString().orEmpty()
+            cd.contains("未读") || t.contains("未读")
+        }.isNotEmpty()
+    }
+
     fun hasNextUnread(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
         if (profile.nextUnread.isEmpty()) return false
         return firstMatch(root, profile.nextUnread) != null

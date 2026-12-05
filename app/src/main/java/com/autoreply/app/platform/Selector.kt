@@ -116,6 +116,25 @@ data class PlatformProfile(
     val nextUnread: List<Selector> = emptyList(),
 
     /**
+     * 会话列表里**一行**的锚点（列表页那一屏，不是聊天页）。
+     *
+     * 为什么需要：不是所有平台都有「下一个未读」按钮。同城夜聊、心遇这些
+     * 是"回列表 → 点带红点的那一行"。演示原来只会点「下一个未读」，
+     * 在列表页上找不到按钮就判「没有未读了」—— 用户看到的是
+     * 「还有 4 个红点，它说没未读了」（2026-12-05 真机）。
+     */
+    val listItem: List<Selector> = emptyList(),
+
+    /**
+     * 列表行里的「未读标记」（红点/角标）。
+     *
+     * 留空时用通用线索：contentDescription 或 text 里含「未读」。
+     * **刻意不认"纯数字小方块"** —— 那会命中年龄、时间、金币数，
+     * 点错一行就是"当着人跳进一个不相干的会话"。宁可不动，也不要乱点。
+     */
+    val listUnread: List<Selector> = emptyList(),
+
+    /**
      * 发送按钮。
      *
      * **只有演示模式会用它**，别的地方一律不点发送 —— 这是全项目唯一一处
@@ -248,6 +267,8 @@ object Profiles {
                     pageHint = o.selectors("pageHint"),
                     exclude = o.strings("exclude"),
                     nextUnread = o.selectors("nextUnread"),
+                    listItem = o.selectors("listItem"),
+                    listUnread = o.selectors("listUnread"),
                     send = o.selectors("send"),
                     sendTapOffset = o.optJSONObject("sendTapOffset")?.let {
                         TapOffset(
