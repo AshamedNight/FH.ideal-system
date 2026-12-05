@@ -318,7 +318,7 @@ def check_seams():
     # 分条：发完第 1 段就去点「下一个未读」的话，切会话会清空 DraftQueue，
     # 剩下的分段永远发不出去 —— 表现是"演示里每条回复只说半句"。
     i_q = confirm.find("DraftQueue.size() > 0")
-    i_next = confirm.find("mainHandler.postDelayed({ batchStep() }")
+    i_next = confirm.find("mainHandler.postDelayed(rest, gap)")
     need(i_q > 0 and i_next > i_q,
          "发完先看分条队列：还有下一段就先填，别急着切会话")
     need("scheduleNextSegment()" in confirm, "分条续填走的是既有的那套轮询")
@@ -504,8 +504,11 @@ def check_seams():
     need("cfg.drillMode" in gap_fn, "沙盒（演练模式）走短间隔，跑回归不用等")
     confirm_fn = between(cap, "private fun demoConfirmSent", "private fun demoRotatePlatform",
                          "demoConfirmSent")
-    need("val gap = demoGapMs()" in confirm_fn and "postDelayed({ batchStep() }, gap)" in confirm_fn,
+    need("val gap = demoGapMs()" in confirm_fn and "mainHandler.postDelayed(rest, gap)" in confirm_fn,
          "确认发出之后等的是这个间隔（不是 600ms 往下冲）")
+    need("demoRestTask = rest" in confirm_fn and "demoRestTask = null" in confirm_fn,
+         "这段间隔要登记在 demoRestTask 上：不登记，点「停止」撤不掉它、"
+         "心跳还会把「排着下一条」误报成「30 秒没动静」")
     typing_fn = between(cap, "private fun typingDelayMs", "private fun demoGapMs", "typingDelayMs")
     need("draft?.trim()?.length" in typing_fn,
          "填完到发送按字数算（固定 1.2 秒、每条一样，一眼就是脚本）")
@@ -603,6 +606,48 @@ def check_seams():
                 need(bl <= px <= br and bt <= py <= bb,
                      "按 dx/dy 算出的点 (%.0f,%.0f) 必须落在按钮 [%d,%d,%d,%d] 内 —— "
                      "现在是落在外面，真机上就是点空" % (px, py, bl, bt, br, bb))
+
+    # 11.9 主循环不许有"静默死路"
+    #
+    # 2026-12-05 真机：点「开始」后首页只多了一行「演示开始」，草稿躺在输入框里
+    # 等用户自己点发送，界面上再无动静。原因是 batchStep 撞上 autoRunning
+    # （L1 刚收到消息、正在生成）后**只 return 不重排** —— 连点靠"你点发送"叫醒、
+    # 演示靠自己的 postDelayed，两条链都没有下一个人，于是永久停摆、零日志。
+    # 这类 bug 没有任何症状，只能靠"这不许出现"的判据挡住。
+    step = between(cap, "private fun batchStep", "private fun afterBatchFill", "batchStep")
+    guard = step.find("if (autoRunning) {")
+    need(guard >= 0, "batchStep 认 autoRunning（L1 生成中不能重入）")
+    if guard >= 0:
+        seg = step[guard:guard + 1200]
+        need("postDelayed({ batchStep() }, STEP_RETRY_MS)" in seg,
+             "撞上 autoRunning 时必须重新排队 —— 只 return 等于把两条驱动链一起掐断，"
+             "演示从第一秒起就是死的，而且一行日志都不会多")
+        need("noteStepWait(" in seg, "等上一步要留一行「在等什么」（静默等待是最坏的失败形态）")
+    need("private fun noteStepWait" in cap, "有 noteStepWait（等什么要能看见）")
+
+    hb = between(cap, "private fun armDemoHeartbeat", "fun demoDoSend", "armDemoHeartbeat")
+    need("DEMO_IDLE_ALARM_MS" in hb and "!batchActive" in hb,
+         "心跳两件事：30 秒一行日志都没有就喊出来 + 主循环不在就拉起来")
+    need("demoRestTask != null" in hb,
+         "计划内的间隔不算卡住（两条之间本来就要静 30~81 秒，否则每次误报）")
+    need("armDemoHeartbeat()" in start_fn, "演示启动时挂上心跳")
+    need(cap.count("demoBeat?.let { mainHandler.removeCallbacks(it) }") >= 2,
+         "停止（clearDemoState）和服务销毁两处都要撤掉心跳，否则它会在后台一直转")
+    need("demoRestTask = rest" in cap and "mainHandler.postDelayed(rest, gap)" in cap,
+         "两条之间的定时器登记在 demoRestTask 上（停止才撤得掉、心跳才不误报）")
+
+    # 11.10 界面必须自己跟着动
+    #
+    # 「开了全自动好像什么都没变」有一半是**界面不刷新**：面板只在 onResume
+    # 和点按钮那一刻重画，而后台一直在写日志。用户盯着的是定格画面。
+    need("notesSeq++" in cap, "logAuto 里推进日志版本号（否则界面永远不知道有新日志）")
+    need("fun notesVersion()" in cap, "服务暴露 notesVersion()")
+    need("notesVersion()" in main, "首页按版本号决定要不要重画")
+    # 只查"文件里有 removeCallbacks(notesTick)"是不够的 —— onResume 里也有一句，
+    # 删掉 onStop 那句照样绿。必须盯住 onStop 的函数体本身。
+    stop_fn = between(main, "override fun onStop()", "override fun onDestroy", "onStop")
+    need("removeCallbacks(notesTick)" in stop_fn,
+         "onStop 里撤掉刷新定时器（别在后台每秒重画整页）")
 
     return bad
 

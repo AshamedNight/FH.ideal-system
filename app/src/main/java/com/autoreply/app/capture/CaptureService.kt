@@ -109,6 +109,33 @@ class CaptureService : AccessibilityService() {
          * 40 秒里用户只能干看着，体感就是"不动了"。
          */
         private const val AUTO_STUCK_TIMEOUT_MS = 20_000L
+
+        /**
+         * 主循环在"等上一步"时的重排间隔。
+         *
+         * 0.7 秒不是随手写的：这个等待的两个来源（L1 生成、演示自己的上一步）
+         * 结束后都不一定会来叫 batchStep，所以只能自己轮询；再短就是空转，
+         * 再长用户会觉得"点了开始，半秒后才有动静"。
+         */
+        private const val STEP_RETRY_MS = 700L
+
+        /** 等超过这么久才写一行"在等什么"，否则每一步都要刷屏。 */
+        private const val WAIT_NOTE_AFTER_MS = 5_000L
+
+        /** 同一桩等待最多这么久写一行（20 秒卡死复位之前别写四遍）。 */
+        private const val WAIT_NOTE_EVERY_MS = 15_000L
+
+        /** 演示心跳的检查间隔。 */
+        private const val DEMO_HEARTBEAT_MS = 15_000L
+
+        /**
+         * 多久一行日志都没有就报"可能卡住了"。
+         *
+         * 正常推进每一步都会写一行；真正的静默只有一个含义 ——
+         * 停在某个不说话的出口上。给 30 秒余量是因为生成偶尔就慢。
+         * 计划内的"两条之间歇一会儿"（demoRestTask）会把它跳过，不会误报。
+         */
+        private const val DEMO_IDLE_ALARM_MS = 30_000L
     }
 
     private var config: AppConfig? = null
@@ -159,6 +186,16 @@ class CaptureService : AccessibilityService() {
      */
     private var autoStartedAt = 0L
 
+    /**
+     * 上一次"在等什么"的日志时刻与内容（限频用）。
+     *
+     * 静默等待是这套东西**最坏的失败形态**：界面上一个字都不多，
+     * 用户没法区分「在等模型」和「根本没在跑」。真机 2026-12-05 就是这样 ——
+     * 演示从第一秒起就停在一个不说话的 return 上，看起来像开关没生效。
+     */
+    private var stepWaitNoteAt = 0L
+    private var stepWaitNoteWhat = ""
+
     /** 同一条通知可能被系统更新多次（已读回执、时间刷新），用它去重。 */
     private var lastHitKey: String = ""
 
@@ -192,8 +229,25 @@ class CaptureService : AccessibilityService() {
      */
     private val autoLog = ArrayDeque<String>(LOG_RING)
 
+    /** 每写一行 +1，界面拿来判"要不要重画"。只在 [logAuto] 里改。 */
+    @Volatile
+    private var notesSeq = 0
+
+    /** 最近一次写日志的时刻（elapsedRealtime）。演示心跳用它判"多久没动静"。 */
+    @Volatile
+    private var lastLogAt = 0L
+
     /** 界面上的那 4 条。 */
     fun recentNotes(): List<String> = synchronized(this) { autoLog.take(4) }
+
+    /**
+     * 日志版本号。首页靠它决定"要不要重画"。
+     *
+     * 为什么需要：面板只在 onResume 和点按钮那一刻重画，而演示是**后台**在跑 ——
+     * 用户盯着面板等结果时看到的是静止的旧列表，于是"开了全自动什么都没发生"。
+     * 真机 2026-12-05：日志里其实有，界面上一条都不多。
+     */
+    fun notesVersion(): Int = notesSeq
 
     /**
      * 问答助手用的完整近况（不给界面用）。
@@ -211,6 +265,8 @@ class CaptureService : AccessibilityService() {
         autoLog.addFirst("[$hhmm] $note")
         while (autoLog.size > LOG_RING) autoLog.removeLast()
         lastAutoNote = autoLog.first()
+        lastLogAt = SystemClock.elapsedRealtime()
+        notesSeq++
         // 本地/模拟器联调：界面上的 4 条在无人值守跑的时候读不到，
         // 但 adb logcat 里能一条条看，才知道它停在哪一步。
         // 只在 debug 打进系统日志 —— 正式包里这些行含对方原话，不该外泄。
@@ -437,6 +493,8 @@ class CaptureService : AccessibilityService() {
         // 服务被系统回收时 WakeLock 必须放掉 —— 否则屏幕会一直被这个进程占着
         // （用户会看到"没开演示，屏幕却永远不灭"，而且找不到原因）
         releaseDemoWakeLock()
+        demoBeat?.let { mainHandler.removeCallbacks(it) }
+        demoBeat = null
         super.onDestroy()
     }
 
@@ -613,6 +671,20 @@ class CaptureService : AccessibilityService() {
 
     private var demoSendTask: Runnable? = null
     private var demoRestTask: Runnable? = null
+
+    /**
+     * 演示心跳（保险丝）。
+     *
+     * 主循环每推进一步都写一行日志，正常情况下 15 秒内必有一行。
+     * 如果 30 秒一行都没有，就只可能是**停在某个不说话的出口上** ——
+     * 这时候必须自己喊一声，并把主循环重新拉起来，而不是让用户
+     * 对着定格的界面猜「是不是没生效」。
+     *
+     * 2026-12-05 真机那次就是这么栽的：batchStep 撞上 autoRunning 静默 return，
+     * 之后没有任何人再叫它，界面永远停在「演示开始」那一行，
+     * 输入框里躺着一句草稿等用户自己点发送。
+     */
+    private var demoBeat: Runnable? = null
 
     /**
      * 最近一次真写进输入框的时刻。
@@ -946,6 +1018,14 @@ class CaptureService : AccessibilityService() {
             "演示开始：最多 $demoLimit 条 / ${cfg.demoMaxMinutes} 分钟。" +
                 "会替你点发送、自己切会话、没会话了切下一个平台。点「停止」立刻结束"
         )
+        // 上一句还在生成（往往是通知刚来）时说清现状：接下来主循环会在
+        // "等上一步"上转一两圈。不写这一句，用户只会看到界面静止。
+        if (autoRunning) {
+            val waited = SystemClock.elapsedRealtime() - autoStartedAt
+            logAuto("演示：上一句还在生成（已 ${waited / 1000} 秒），等它完成后接着跑")
+        }
+        // 保险丝：主循环万一停在某个不说话的出口上，心跳会喊出来并把它拉起来
+        armDemoHeartbeat()
 
         val err = bringTargetToFront()
         if (err != null) logAuto("切到目标应用失败：$err")
@@ -990,8 +1070,10 @@ class CaptureService : AccessibilityService() {
         demoTriedPkgs.clear()
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
         demoRestTask?.let { mainHandler.removeCallbacks(it) }
+        demoBeat?.let { mainHandler.removeCallbacks(it) }
         demoSendTask = null
         demoRestTask = null
+        demoBeat = null
     }
 
     /** 停当前正在跑的那个（演示优先）。分不清的时候用它，避免各处写两遍 if。 */
@@ -1056,6 +1138,57 @@ class CaptureService : AccessibilityService() {
             return false
         }
         return true
+    }
+
+    /**
+     * 「现在卡在哪」——等超过 [WAIT_NOTE_AFTER_MS] 才写一行，同一桩等待限频。
+     *
+     * 只在演示里写：连点是人在按，用户自己知道刚点了什么；
+     * 演示是后台在跑，不写就只剩一个静止的界面。
+     */
+    private fun noteStepWait(what: String, waitedMs: Long) {
+        if (!demoActive || waitedMs < WAIT_NOTE_AFTER_MS) return
+        val now = SystemClock.elapsedRealtime()
+        if (what == stepWaitNoteWhat && now - stepWaitNoteAt < WAIT_NOTE_EVERY_MS) return
+        stepWaitNoteAt = now
+        stepWaitNoteWhat = what
+        logAuto("演示：正在${what}（已 ${waitedMs / 1000} 秒），不会跳过，等它回来")
+    }
+
+    /**
+     * 演示心跳：每 [DEMO_HEARTBEAT_MS] 看一眼"还在动吗"。
+     *
+     * 两个职责，缺一不可：
+     *   1. **说话** —— 30 秒一行日志都没有，就写一行说明"这次没有任何推进"；
+     *      用户至少能看出是卡住，而不是以为开关没生效。
+     *   2. **自救** —— demoActive 还开着、主循环却已经不在转（batchActive=false），
+     *      直接拉起来。这类"半死"状态没人管的话，只能等用户点停止重开。
+     */
+    private fun armDemoHeartbeat() {
+        demoBeat?.let { mainHandler.removeCallbacks(it) }
+        val task = object : Runnable {
+            override fun run() {
+                if (!demoActive) return
+                mainHandler.postDelayed(this, DEMO_HEARTBEAT_MS)
+                // 计划内的间隔（两条之间歇一会儿）不是卡住：那段本来就不该有日志
+                if (demoRestTask != null || demoSendTask != null) return
+                val idle = SystemClock.elapsedRealtime() - lastLogAt
+                if (idle > DEMO_IDLE_ALARM_MS) {
+                    logAuto(
+                        "演示：已经 ${idle / 1000} 秒没有任何动作（这次没有在等发送确认，" +
+                            "也没有排着下一条）。它可能卡在某一步上了 —— 可以点「停止」再「开始」；" +
+                            "若反复这样，把这几行发我"
+                    )
+                }
+                if (!batchActive) {
+                    logAuto("演示：主循环不知何时停了，已经重新拉起")
+                    batchActive = true
+                    mainHandler.postDelayed({ if (demoActive) batchStep() }, 900L)
+                }
+            }
+        }
+        demoBeat = task
+        mainHandler.postDelayed(task, DEMO_HEARTBEAT_MS)
     }
 
     /**
@@ -1251,11 +1384,21 @@ class CaptureService : AccessibilityService() {
         }
         // 跨会话的主间隔：按设置里的「两条之间最短间隔」随机化（默认 30~81 秒）。
         // 演示必须遵守它 —— 5 秒一条的循环在真机上就是"给平台递证据"。
+        //
+        // 用 [demoRestTask] 记住这个待跑的定时器，三件事都靠它：
+        //   1. 「停止」能真的把它撤掉（原来点停止后那 40 秒到点还是会跑一次 batchStep）；
+        //   2. 演示心跳知道"这会儿没日志是因为排着下一条"，不会误报"30 秒没动静"；
+        //   3. 这个字段原来只被声明和清空、从来没人赋过值 —— 等于摆设。
         val gap = demoGapMs()
         if (config?.drillMode != true) {
             logAuto("下一条约 ${(gap / 1000).coerceAtLeast(1)} 秒后（设置里的最短间隔是 ${config?.minGapSeconds ?: 0} 秒）")
         }
-        mainHandler.postDelayed({ batchStep() }, gap)
+        val rest = Runnable {
+            demoRestTask = null
+            batchStep()
+        }
+        demoRestTask = rest
+        mainHandler.postDelayed(rest, gap)
     }
 
     /**
@@ -1492,10 +1635,23 @@ class CaptureService : AccessibilityService() {
         }
         if (autoRunning) {
             // 回调丢了就强制复位，别让整条连点死在这里
-            if (SystemClock.elapsedRealtime() - autoStartedAt > AUTO_STUCK_TIMEOUT_MS) {
+            val waited = SystemClock.elapsedRealtime() - autoStartedAt
+            if (waited > AUTO_STUCK_TIMEOUT_MS) {
                 autoRunning = false
-                logAuto("上一步超时，已强制复位")
+                logAuto("上一步超时（${waited / 1000} 秒没有回调），已强制复位，继续往下走")
             } else {
+                // **这个 return 必须带重新排队，否则整条链就断在这里。**
+                //
+                // 连点的主循环靠"你点发送"叫醒，演示靠自己的 postDelayed；
+                // 一旦在这里静默 return，两条链都没有下一个人 —— 永久停摆，
+                // 而且**一行日志都不会多**。
+                //
+                // 真机 2026-12-05 就是这样踩的：点「开始」那一刻，L1 刚收到通知
+                // 正在生成（autoRunning=true，14 秒前刚 log 过「提问」），
+                // 演示第一下 batchStep 撞上就死了。用户看到的是
+                // 「开了全自动，草稿还是躺在输入框里等我自己点发送」。
+                noteStepWait("等上一步生成完", waited)
+                mainHandler.postDelayed({ batchStep() }, STEP_RETRY_MS)
                 return
             }
         }

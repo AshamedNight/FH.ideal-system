@@ -1093,12 +1093,48 @@ class MainActivity : Activity() {
         }, 320L)
     }
 
+    /**
+     * 已画过的日志版本号。服务每写一行日志 +1，界面靠它判断"要不要重画"。
+     *
+     * 为什么需要这个：面板只在 onResume 和点按钮那一刻重画，而演示是**后台**在跑。
+     * 用户点完「开始」就盯着面板等结果，看到的是静止的旧列表 —— 于是
+     * 「开了全自动，好像什么都没变」。真机 2026-12-05 的原话就是这个。
+     */
+    private var seenNotes = -1
+
+    /**
+     * 演示/连点在跑时，界面自己跟着动。
+     *
+     * 只在这两种状态下跑：平时逐秒重画会把「首次使用清单」反复重建，
+     * 正在点「点这里去开」的时候按钮会换掉。
+     */
+    private val notesTick = object : Runnable {
+        override fun run() {
+            val svc = CaptureService.instance
+            val v = svc?.notesVersion() ?: -1
+            val busy = svc?.demoActive == true || svc?.batchActive == true
+            if (busy && v != seenNotes) {
+                seenNotes = v
+                refresh()
+            }
+            findViewById<android.view.View>(R.id.btn_demo)?.postDelayed(this, 1_500L)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         // 从插件页回来，首页要立刻反映新配置 —— 否则用户关掉「连点」再回来，
         // 按钮还在，点了没反应，看起来就是坏了。
         applyFeatureGates()
         refresh()
+        seenNotes = CaptureService.instance?.notesVersion() ?: -1
+        findViewById<android.view.View>(R.id.btn_demo)?.removeCallbacks(notesTick)
+        findViewById<android.view.View>(R.id.btn_demo)?.postDelayed(notesTick, 1_500L)
+    }
+
+    override fun onStop() {
+        findViewById<android.view.View>(R.id.btn_demo)?.removeCallbacks(notesTick)
+        super.onStop()
     }
 
     /**
