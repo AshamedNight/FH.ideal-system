@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由 tools/mock_from_dump.py 生成，别手改。
+     这些 id 名来自真平台 dump；假平台声明同名资源，
+     真 profiles.json 里的 viewId 选择器才可能在它上面命中。 -->
+<resources>
+</resources>

@@ -95,6 +95,36 @@ bash tools/local-dev.sh shot 名字  # 截图到 local-shots/
 
 ---
 
+### 按真实 dump 还原界面（让选择器在假平台上真命中）
+
+假平台原来的界面是手画的：id 是仓库自己定的，层级是猜的。于是它只能证明"我们的链路能跑"，
+证明不了"`profiles.json` 里那些选择器能命中" —— 而后者才是真机上"点了没反应"的唯一来源。
+
+现在有一条生成链：
+
+```bash
+# 1. 弄到一份 dump：真机上点「试填」导出，或 adb 拉 uiautomator 的 XML
+# 2. 转成场景 + id 资源 + 命中报告
+python tools/mock_from_dump.py dump.txt --write
+# 3. 假平台里长按标题 → 控制台 → 「按真实 dump 重建界面」
+```
+
+它做三件事：
+
+- `mockplatform/src/main/assets/scenes/<包名>.json` —— 节点层级、id、文案、矩形，全来自 dump
+- `mockplatform/src/main/res/values/ids_gen.xml` —— 把真平台的 id 名变成假平台的**本包资源**
+  （`Selector.matches` 只比 `substringAfterLast('/')`，不比包名，所以同名 id 就能命中）
+- 命中报告 —— 拿 `profiles.json` 里该平台的选择器在 dump 上跑一遍，**离线**告诉你哪条没中
+
+三个刻意的取舍写在 `SceneView.kt` 顶部；最容易踩的一个是：**空输入框在 dump 里显示的是占位提示**
+（「说点什么…」），重建时必须 `setHint` 而不是 `setText` —— 否则主 App 会以为框里已有草稿，
+"已有内容不覆盖"守卫会把一切填入挡住，现象是"场景看着对，一个字都填不进去"。
+
+字体、颜色、圆角 dump 里没有，所以视觉是朴素的；**结构、位置、id 是真的**。
+要视觉也一致，只能从 APK 的 `layout` + `resources.arsc` 里取（`aapt2 dump`），那是另一条路。
+
+---
+
 ## 当前进度
 
 链路已闭环，但只在**第一道门**上有真实数据。诚实地说：

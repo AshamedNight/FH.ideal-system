@@ -261,6 +261,54 @@ def main():
     else:
         bad("Release 的 download-artifact 没点名 autoreply-apk —— 沙盒 APK 会跟着挂到 Release 页面上")
 
+    # 11. 场景层（按真实 dump 重建界面）—— 这一层的每个错法都"不崩、只是测错了"
+    scene_kt = strip_comments(read(os.path.join(MOCK, "src/main/java/com/mock/chat/SceneView.kt")))
+    main_kt2 = strip_comments(read(MAIN_KT))
+    scenes_dir = os.path.join(MOCK, "src/main/assets/scenes")
+
+    # 空输入框在 dump 里显示的是**占位提示**。setText 它，主 App 会以为框里已有草稿，
+    # 于是"已有内容不覆盖"守卫挡住一切填入 —— 症状是"场景能看，但一个字都填不进去"。
+    if re.search(r"v\.setHint\(text\)", scene_kt) and not re.search(r"v\.setText\(text\)", scene_kt):
+        ok("EditText 用 setHint（占位提示不能当成已有草稿）")
+    else:
+        bad("SceneView 把占位提示 setText 了 —— 重建后主 App 会以为输入框有草稿")
+
+    if "getIdentifier(idName, \"id\", ctx.packageName)" in scene_kt:
+        ok("id 按名字查本包资源（不写死 R.id）")
+    else:
+        bad("SceneView 没有按名字查 id —— 真平台的 id 名一个都设不上")
+
+    # margin 是相对父的；用"减根原点"的绝对坐标会让父的偏移再叠加一遍，逐层漂开。
+    if re.search(r"box\.getInt\(0\) - \(par\?\.second", scene_kt):
+        ok("margin 相对父节点算（绝对坐标会逐层漂移）")
+    else:
+        bad("SceneView 的 margin 不是相对父算的 —— 层级一深整屏就散")
+
+    if re.search(r"parent\.addView\(v, lp\)[\s\S]{0,400}?clipChildren = false", scene_kt):
+        ok("关掉父的裁剪（引用框会溢出气泡）")
+    else:
+        bad("没有 clipChildren=false —— 撑高的引用框会被父裁掉")
+
+    # 场景层必须把原界面 GONE：否则无障碍树里同时有两套节点，读屏会读到重复消息。
+    if re.search(r"contentCol\.visibility = View\.GONE", main_kt2) and \
+            re.search(r"nextBtn\.visibility = View\.GONE", main_kt2):
+        ok("场景层开启时原界面 GONE（否则树里有两套节点）")
+    else:
+        bad("场景层没把原界面藏起来 —— 读屏会读到重复消息")
+
+    if re.search(r"sceneHolder\.setOnLongClickListener[\s\S]{0,200}?toggleScene\(\)", main_kt2):
+        ok("场景层有退出通道（标题已 GONE，控制台叫不出来）")
+    else:
+        bad("场景层没有退出通道 —— 进去就只能重启 App")
+
+    # 场景文件是生成物，缺了不会编译失败，只会"点开重建界面→提示没有场景"。
+    for f in ("com_mock_chat_a.json", "com_mock_chat_b.json"):
+        p = os.path.join(scenes_dir, f)
+        if os.path.exists(p) and os.path.getsize(p) > 200:
+            ok("场景文件在位：%s" % f)
+        else:
+            bad("缺场景文件 %s（跑 tools/mock_from_dump.py --write）" % f)
+
     if fail:
         print()
         print("沙盒接缝有 %d 处对不上。" % fail)

@@ -1,0 +1,241 @@
+{
+ "_note": "由 tools/mock_from_dump.py 从 uiautomator 格式的 dump 生成，别手改。",
+ "pkg": "com.mock.chat.a",
+ "label": "假平台A",
+ "source": "uiautomator",
+ "nodes": [
+  {
+   "d": 0,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    220,
+    1080,
+    2208
+   ]
+  },
+  {
+   "d": 1,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    220,
+    1080,
+    2208
+   ]
+  },
+  {
+   "d": 2,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    220,
+    1080,
+    356
+   ]
+  },
+  {
+   "d": 3,
+   "cls": "TextView",
+   "box": [
+    27,
+    247,
+    174,
+    329
+   ],
+   "text": "‹ 会话",
+   "click": true
+  },
+  {
+   "d": 3,
+   "cls": "TextView",
+   "box": [
+    174,
+    254,
+    1053,
+    322
+   ],
+   "id": "tv_title",
+   "text": "阿May"
+  },
+  {
+   "d": 2,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    356,
+    1080,
+    2047
+   ]
+  },
+  {
+   "d": 3,
+   "cls": "ScrollView",
+   "box": [
+    0,
+    356,
+    1080,
+    2047
+   ],
+   "id": "ll_messages"
+  },
+  {
+   "d": 4,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    356,
+    1080,
+    2047
+   ]
+  },
+  {
+   "d": 5,
+   "cls": "LinearLayout",
+   "box": [
+    27,
+    399,
+    1053,
+    524
+   ],
+   "id": "left_bubble"
+  },
+  {
+   "d": 6,
+   "cls": "LinearLayout",
+   "box": [
+    27,
+    399,
+    355,
+    524
+   ]
+  },
+  {
+   "d": 7,
+   "cls": "TextView",
+   "box": [
+    54,
+    421,
+    328,
+    502
+   ],
+   "id": "left_content",
+   "text": "今天下班好晚"
+  },
+  {
+   "d": 5,
+   "cls": "LinearLayout",
+   "box": [
+    27,
+    540,
+    1053,
+    736
+   ],
+   "id": "left_bubble"
+  },
+  {
+   "d": 6,
+   "cls": "LinearLayout",
+   "box": [
+    27,
+    540,
+    399,
+    736
+   ]
+  },
+  {
+   "d": 7,
+   "cls": "TextView",
+   "box": [
+    54,
+    562,
+    372,
+    633
+   ],
+   "id": "quote_box",
+   "text": "你：今天下班好晚"
+  },
+  {
+   "d": 7,
+   "cls": "TextView",
+   "box": [
+    54,
+    633,
+    372,
+    714
+   ],
+   "id": "left_content",
+   "text": "所以现在才回你"
+  },
+  {
+   "d": 5,
+   "cls": "LinearLayout",
+   "box": [
+    27,
+    752,
+    1053,
+    877
+   ],
+   "id": "right_bubble"
+  },
+  {
+   "d": 6,
+   "cls": "LinearLayout",
+   "box": [
+    901,
+    752,
+    1053,
+    877
+   ]
+  },
+  {
+   "d": 7,
+   "cls": "TextView",
+   "box": [
+    928,
+    774,
+    1026,
+    855
+   ],
+   "id": "right_content",
+   "text": "行啊"
+  },
+  {
+   "d": 2,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    2047,
+    1080,
+    2208
+   ]
+  },
+  {
+   "d": 3,
+   "cls": "EditText",
+   "box": [
+    27,
+    2069,
+    883,
+    2186
+   ],
+   "id": "et_input",
+   "text": "说点什么…",
+   "click": true,
+   "edit": true
+  },
+  {
+   "d": 3,
+   "cls": "TextView",
+   "box": [
+    883,
+    2070,
+    1053,
+    2184
+   ],
+   "id": "btn_send",
+   "text": "发送",
+   "click": true
+  }
+ ]
+}

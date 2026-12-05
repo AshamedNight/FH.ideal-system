@@ -26,5 +26,8 @@ object Skin {
     const val NEXT_DESC = "下一个未读会话"
     const val INPUT_HINT = "输入消息"
 
+    /** 按 dump 重建界面时读的场景文件（assets/scenes/$name.json，由 tools/mock_from_dump.py 生成）。 */
+    const val SCENE_ASSET = "com_mock_chat_b"
+
     const val LABEL = "B（仿他趣：id 全换名、发送按钮只能靠文案认）"
 }

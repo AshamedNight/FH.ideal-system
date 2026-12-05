@@ -28,5 +28,8 @@ object Skin {
     const val INPUT_HINT = "说点什么…"
 
     /** 给人看的 flavor 名，只出现在沙盒自己的控制台标题里。 */
+    /** 按 dump 重建界面时读的场景文件（assets/scenes/$name.json，由 tools/mock_from_dump.py 生成）。 */
+    const val SCENE_ASSET = "com_mock_chat_a"
+
     const val LABEL = "A（仿爱聊：左右 id 分明、发送按钮有 id）"
 }

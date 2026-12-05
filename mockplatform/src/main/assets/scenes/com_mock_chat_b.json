@@ -1,0 +1,241 @@
+{
+ "_note": "由 tools/mock_from_dump.py 从 uiautomator 格式的 dump 生成，别手改。",
+ "pkg": "com.mock.chat.b",
+ "label": "假平台B",
+ "source": "uiautomator",
+ "nodes": [
+  {
+   "d": 0,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    220,
+    1080,
+    2208
+   ]
+  },
+  {
+   "d": 1,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    220,
+    1080,
+    2208
+   ]
+  },
+  {
+   "d": 2,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    220,
+    1080,
+    356
+   ]
+  },
+  {
+   "d": 3,
+   "cls": "TextView",
+   "box": [
+    27,
+    247,
+    174,
+    329
+   ],
+   "text": "‹ 会话",
+   "click": true
+  },
+  {
+   "d": 3,
+   "cls": "TextView",
+   "box": [
+    174,
+    254,
+    1053,
+    322
+   ],
+   "id": "title_name",
+   "text": "七月"
+  },
+  {
+   "d": 2,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    356,
+    1080,
+    2047
+   ]
+  },
+  {
+   "d": 3,
+   "cls": "ScrollView",
+   "box": [
+    0,
+    356,
+    1080,
+    2047
+   ],
+   "id": "msg_list"
+  },
+  {
+   "d": 4,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    356,
+    1080,
+    2047
+   ]
+  },
+  {
+   "d": 5,
+   "cls": "LinearLayout",
+   "box": [
+    27,
+    399,
+    1053,
+    524
+   ],
+   "id": "left_msg_bubble"
+  },
+  {
+   "d": 6,
+   "cls": "LinearLayout",
+   "box": [
+    27,
+    399,
+    267,
+    524
+   ]
+  },
+  {
+   "d": 7,
+   "cls": "TextView",
+   "box": [
+    54,
+    421,
+    240,
+    502
+   ],
+   "id": "left_msg_text",
+   "text": "你多高呀"
+  },
+  {
+   "d": 5,
+   "cls": "LinearLayout",
+   "box": [
+    27,
+    540,
+    1053,
+    736
+   ],
+   "id": "left_msg_bubble"
+  },
+  {
+   "d": 6,
+   "cls": "LinearLayout",
+   "box": [
+    27,
+    540,
+    751,
+    736
+   ]
+  },
+  {
+   "d": 7,
+   "cls": "TextView",
+   "box": [
+    54,
+    562,
+    724,
+    633
+   ],
+   "id": "quote_ref",
+   "text": "[引用内容不存在]"
+  },
+  {
+   "d": 7,
+   "cls": "TextView",
+   "box": [
+    54,
+    633,
+    724,
+    714
+   ],
+   "id": "left_msg_text",
+   "text": "上面那条引用的是已经删掉的消息"
+  },
+  {
+   "d": 5,
+   "cls": "LinearLayout",
+   "box": [
+    27,
+    752,
+    1053,
+    877
+   ],
+   "id": "right_msg_bubble"
+  },
+  {
+   "d": 6,
+   "cls": "LinearLayout",
+   "box": [
+    901,
+    752,
+    1053,
+    877
+   ]
+  },
+  {
+   "d": 7,
+   "cls": "TextView",
+   "box": [
+    928,
+    774,
+    1026,
+    855
+   ],
+   "id": "right_msg_text",
+   "text": "行啊"
+  },
+  {
+   "d": 2,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    2047,
+    1080,
+    2208
+   ]
+  },
+  {
+   "d": 3,
+   "cls": "EditText",
+   "box": [
+    27,
+    2069,
+    832,
+    2186
+   ],
+   "id": "input_box",
+   "text": "输入消息",
+   "click": true,
+   "edit": true
+  },
+  {
+   "d": 3,
+   "cls": "TextView",
+   "box": [
+    832,
+    2070,
+    1053,
+    2184
+   ],
+   "id": "send_btn",
+   "text": "发送(1)",
+   "click": true
+  }
+ ]
+}

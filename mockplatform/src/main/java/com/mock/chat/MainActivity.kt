@@ -75,6 +75,11 @@ class MainActivity : Activity() {
     private lateinit var muteBar: TextView
     private lateinit var nextBtn: TextView
 
+    /** 按 dump 重建的那一屏；开启时盖住整个界面，节点树里只剩它（原界面 GONE）。 */
+    private lateinit var sceneHolder: FrameLayout
+    private lateinit var contentCol: LinearLayout
+    private var sceneOn = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(buildUi())
@@ -103,6 +108,7 @@ class MainActivity : Activity() {
     private fun buildUi(): View {
         val root = FrameLayout(this)
         val col = LinearLayout(this)
+        contentCol = col
         col.orientation = LinearLayout.VERTICAL
         root.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
 
@@ -205,6 +211,19 @@ class MainActivity : Activity() {
         np.topMargin = dp(56)
         np.rightMargin = dp(10)
         root.addView(nextBtn, np)
+
+        // 场景层放最后 = 在最上面。它可见时原界面整体 GONE，
+        // 所以无障碍树里不会同时出现"假界面的节点"和"真界面的节点"。
+        sceneHolder = FrameLayout(this)
+        sceneHolder.visibility = View.GONE
+        // 场景层盖住原界面后，标题也跟着 GONE，控制台就再也叫不出来了 ——
+        // 所以退出通道挂在场景层自己身上：长按任意处退回。用长按而不是加一个按钮，
+        // 是因为按钮会进无障碍树，多出一个节点，污染"节点数一致"这条判据。
+        sceneHolder.setOnLongClickListener {
+            if (sceneOn) toggleScene()
+            true
+        }
+        root.addView(sceneHolder, FrameLayout.LayoutParams(MATCH, MATCH))
 
         return root
     }
@@ -470,6 +489,7 @@ class MainActivity : Activity() {
             "发一条「引用内容不存在」的消息",
             "所有会话重新置为未读",
             "恢复出厂种子（清掉全部会话）",
+            "按真实 dump 重建界面：${onOff(sceneOn)}（切换）",
         )
         AlertDialog.Builder(this)
             .setTitle("沙盒控制台 · " + Skin.LABEL)
@@ -507,6 +527,31 @@ class MainActivity : Activity() {
                 seed()
                 openList()
             }
+            10 -> toggleScene()
+        }
+    }
+
+    /**
+     * 场景层开关：把整屏换成「按真平台 dump 重建」的界面。
+     *
+     * 为什么需要它：沙盒原来的界面是手画的，id 和层级都是猜的 —— 于是它只能证明
+     * "我们自己的链路能跑"，证明不了"真平台的选择器能命中"。切成场景层之后，
+     * 主 App 读到的节点树就是真平台那一份（id 名、层级、文案都是真的），
+     * 剩下的差异只有字体和颜色。
+     */
+    private fun toggleScene() {
+        sceneOn = !sceneOn
+        if (sceneOn) {
+            contentCol.visibility = View.GONE
+            nextBtn.visibility = View.GONE
+            sceneHolder.visibility = View.VISIBLE
+            val msg = SceneView.render(this, sceneHolder, Skin.SCENE_ASSET)
+            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+        } else {
+            sceneHolder.removeAllViews()
+            sceneHolder.visibility = View.GONE
+            contentCol.visibility = View.VISIBLE
+            renderAll()
         }
     }
 
