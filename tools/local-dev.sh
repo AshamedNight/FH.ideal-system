@@ -15,6 +15,7 @@
 #   bash tools/local-dev.sh unwire     全部关掉（验证「关掉后会怎样」）
 #   bash tools/local-dev.sh start      打开主 App
 #   bash tools/local-dev.sh mock      打开假平台 A（b 则是 B）
+#   bash tools/local-dev.sh demo       沙盒全自动：清数据 + 写配置 + 开演示（到「点一下演示」为止）
 #   bash tools/local-dev.sh log        跟日志（debug 包会把界面那 4 条同时打进 logcat）
 #   bash tools/local-dev.sh shot [名]  截图到 local-shots/
 #   bash tools/local-dev.sh stop       关模拟器
@@ -206,6 +207,58 @@ cmd_log() {
   adb logcat -s AutoReply:I AndroidRuntime:E
 }
 
+# 沙盒全自动：把环境准备到「点一下演示」为止（点击那一下仍交给人）。
+#
+# 为什么每次都清数据：演示的判据是「对方没回新话就别追」。同一份会话上跑第二遍，
+# 上一轮发出去的那条我方气泡还在，程序会**正确**地说「最后一句是你发的」然后跳过 ——
+# 结果只发 1 条就停，看起来像坏了。清掉数据（或换个会话）才有干净的第一次。
+cmd_demo() {
+  need_emu
+  say "① 复位沙盒（会话记忆 + 两个假平台的数据）"
+  adb shell am force-stop "$PKG" 2>/dev/null || true
+  adb shell "run-as $PKG rm -rf databases" 2>/dev/null || true
+  adb shell pm clear com.mock.chat.a > /dev/null
+  adb shell pm clear com.mock.chat.b > /dev/null
+
+  say "② 写配置：目标应用=两个假平台，模型=mock（不花钱），开「全自动演示」"
+  # 直接写 SharedPreferences：比在界面上手填快得多，也不依赖屏幕坐标。
+  # 目标应用是按**换行**切分的（写逗号只会当成一个包名，一个都不命中）。
+  # 落在 local-shots/（已 gitignore）：不用 mktemp -d，因为跑完要 rm -rf 临时目录，
+  # 而本环境的 safe-delete 会拦带盘符的 rm（SAFE_DELETE_INVALID_PATH）并把脚本打断。
+  local tmp; tmp="$ROOT/local-shots/demo-prefs"; mkdir -p "$tmp" 
+  cat > "$tmp/autoreply.xml" <<'XML'
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="target_pkgs">com.mock.chat.a
+com.mock.chat.b</string>
+    <string name="llm_url">mock</string>
+    <string name="llm_key">local</string>
+    <string name="llm_model">mock</string>
+    <int name="demo_max_sends" value="3" />
+    <int name="demo_max_minutes" value="5" />
+</map>
+XML
+  cat > "$tmp/features.xml" <<'XML'
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <boolean name="demo" value="true" />
+</map>
+XML
+  adb shell "run-as $PKG mkdir -p shared_prefs"
+  for f in autoreply.xml features.xml; do
+    adb shell "run-as $PKG sh -c 'cat > shared_prefs/$f'" < "$tmp/$f"
+  done
+
+  cmd_wire
+  adb shell am start -n com.mock.chat.a/com.mock.chat.MainActivity > /dev/null
+  sleep 2
+  adb shell am start -n "$PKG/.ui.MainActivity" > /dev/null
+  sleep 2
+  say "③ 首页下滑到「03 操作」→ 点「演示（替我发送）」→「开始」"
+  say "   另开一个窗口跟日志：bash tools/local-dev.sh log"
+  say "   到上限会自己停（默认 3 条 / 5 分钟，在 设置→高级→节奏护栏 里改）"
+}
+
 cmd_shot() {
   need_emu
   mkdir -p "$ROOT/local-shots"
@@ -221,10 +274,10 @@ cmd_stop() {
 }
 
 case "${1:-help}" in
-  setup|build|emu|wait|install|wire|unwire|start|mock|log|shot|stop)
+  setup|build|emu|wait|install|wire|unwire|start|mock|demo|log|shot|stop)
     "cmd_$1" "${2:-}"
     ;;
   *)
-    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
     ;;
 esac
