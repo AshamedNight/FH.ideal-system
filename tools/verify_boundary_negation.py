@@ -181,6 +181,14 @@ def main():
             bad("「不得不」的判断排在豁免之后：永远走不到（先被否定词放行了）")
         if "BOUNDARY_DISMISSALS" not in ex_body:
             bad("isBoundaryExempt 没有后缀劝退判据（「报警也没用」会被拦）")
+        # 条件威胁的例外：**必须存在，且必须排在否定前缀之前**。
+        # 第一版只查"有没有「不得不」"，把这一行删掉照样全绿（用例是手写复刻，
+        # 不读源码）—— 又一个"只查一半"的假绿。
+        i_cond = ex_body.find('after.startsWith("我就")')
+        if i_cond < 0:
+            bad("isBoundaryExempt 没有条件威胁例外：「你不转账我就举报」会被否定前缀放行")
+        elif i_neg > 0 and i_cond > i_neg:
+            bad("条件威胁的检查排在否定前缀之后：先 return true 了，这一行永远走不到")
 
     # 老判据不许残留
     if re.search(r"boundaries\s*\.firstOrNull\s*\{\s*last\.text\.contains", engine):
