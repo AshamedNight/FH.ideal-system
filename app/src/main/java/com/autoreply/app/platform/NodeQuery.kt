@@ -255,7 +255,8 @@ object NodeQuery {
                 // 1. **id 前缀**（left_/right_）：布局语义，不随尺寸和气泡长短变化，最稳。
                 // 2. **回声表**：这段文本刚从我们这边写出去过 → 一定是我方。
                 // 3. **同行结构线索**：同城夜聊头像被标成 [0,0,0,0] hidden，导致 avatarOnLeft 返回 null；
-                //    但对方行里挂着 `#fl_gold_text`（+0.93金币），且隐藏头像在 `#ccv_content` 之前（我方在之后）。
+                //    但对方行里挂着 `#fl_gold_text`（+0.93金币），且隐藏头像在内容容器之前（我方在之后）。
+                //    内容容器是 `#ccv_content`（文字）或 `#fl_audio_to_text`（语音），两者结构相同。
                 //    用结构线索判定，两行以上的宽 VIP 气泡（left=195, right=900）绝不会被误判成我方。
                 // 4. **同行头像**：头像在左 = 对方，在右 = 我方。头像位置和气泡长短无关。
                 // 5. **双边留白**：右留白 < 左留白 → 我方。
@@ -656,46 +657,63 @@ object NodeQuery {
     }
 
     /**
+     * 同城夜聊行内「内容容器」的 id：文字气泡 `#ccv_content`、语音正文 `#fl_audio_to_text`。
+     * 用错一个的后果见 [rowStructuralSide] 的注释。
+     */
+    private val CONTENT_BOX_IDS = setOf("ccv_content", "fl_audio_to_text")
+
+    /**
      * 同行结构线索判定方向（返回 true=对方，false=我方，null=不适用，交给下一档）。
      *
      * 专治「头像在无障碍树里是 [0,0,0,0] hidden、气泡变宽后双边留白反转」的平台
      * （真机 2026-11-30 同城夜聊：`[195, ..., 900]` 两行 VIP 气泡 leftMargin=195 > rightMargin=180，
      * 双边留白反判成我方 → 报「最后一条不是对方发的」）：
-     *   1. 同城夜聊 `#ccv_content` 的父容器里：
+     *   1. 同城夜聊行内"内容容器"的父容器里：
      *      - 对方行带 `#fl_gold_text` / `#tv_gold_text`（+0.93金币），我方行绝没有；
-     *      - 对方行的隐藏头像占位 `View [0,0,0,0]` 排在 `#ccv_content` **之前**，我方排在**之后**。
+     *      - 对方行的隐藏头像占位 `View [0,0,0,0]` 排在内容容器 **之前**，我方排在**之后**。
+     *
+     * ## 为什么内容容器不是只有一个 id
+     *
+     * 文字气泡是 `#ccv_content`，**语音消息（转文字）是 `#fl_audio_to_text`**，后者整行没有
+     * ccv_content（2026-11-18 语音页 dump）。只认 ccv 的后果很具体：语音行落到
+     * `doubleMarginIsOther`，而 `#tv_audio_to_text [195,...,909]` 左留白 195 > 右留白 171
+     * → 对方的语音被判成「我方说的」。这类平台语音量大，等于大半段对话方向全反。
      */
     private fun rowStructuralSide(node: AccessibilityNodeInfo): Boolean? {
-        // 往上最多找 4 层看是不是同城夜聊的 `#ccv_content` 结构
-        var ccv: AccessibilityNodeInfo? = node
+        // 往上最多找 6 层：文字行 `tv_content → cl_container → ccv_content` 是 2 层，
+        // 语音行 `tv_audio_to_text → fl_audio_to_text` 是 1 层，留足余量
+        // （层数和 tools/verify_dump_profile.py 的 row_structural_side 必须一致）
+        var box: AccessibilityNodeInfo? = node
         var depth = 0
-        while (ccv != null && depth < 5) {
-            val id = ccv.viewIdResourceName?.substringAfterLast('/').orEmpty()
-            if (id == "ccv_content") break
-            ccv = ccv.parent
+        while (box != null && depth < 6) {
+            val id = box.viewIdResourceName?.substringAfterLast('/').orEmpty()
+            if (id in CONTENT_BOX_IDS) break
+            box = box.parent
             depth++
         }
-        val contentBox = ccv?.takeIf {
-            it.viewIdResourceName?.substringAfterLast('/') == "ccv_content"
-        } ?: return null
+        // 深度用完时 box 可能非空但 id 不在集合里 —— 必须再校验一次
+        val contentBox = box ?: return null
+        if (contentBox.viewIdResourceName?.substringAfterLast('/').orEmpty() !in CONTENT_BOX_IDS) {
+            return null
+        }
 
         val rowGroup = contentBox.parent ?: return null
-        var ccvIdx = -1
+        var boxIdx = -1
         var hiddenBefore = false
         var hiddenAfter = false
         for (i in 0 until rowGroup.childCount) {
             val child = rowGroup.getChild(i) ?: continue
             val cid = child.viewIdResourceName?.substringAfterLast('/').orEmpty()
             if (cid == "fl_gold_text" || cid == "tv_gold_text") return true
-            if (cid == "ccv_content") {
-                ccvIdx = i
+            if (cid in CONTENT_BOX_IDS) {
+                boxIdx = i
                 continue
             }
             val cr = Rect()
             child.getBoundsInScreen(cr)
             val isHiddenPlaceholder = cr.width() == 0 && cr.height() == 0
             if (isHiddenPlaceholder) {
-                if (ccvIdx < 0) hiddenBefore = true else hiddenAfter = true
+                if (boxIdx < 0) hiddenBefore = true else hiddenAfter = true
             }
         }
         if (hiddenBefore && !hiddenAfter) return true

@@ -11,12 +11,22 @@
      在该 dump 的节点树上找 messageList / message / input / peerName / pageHint；
   3. 按 readMessages 的规则（区域夹取 + 黑名单 + 方向）把消息跑一遍，打印结果。
 
+**方向判定必须和 NodeQuery 同步**：这里的 `row_structural_side` 对应
+`NodeQuery.rowStructuralSide`，锚点 id 集合**从 .kt 源码现读**（`CONTENT_BOX_IDS`），
+不在这里抄一份。抄一份的后果是判据漂移 —— 真机上已经修好的方向，
+离线判据还在用旧逻辑说"可以托管"（2026-12-05 同城夜聊语音行就是这样漏的）。
+
 用法：python tools/verify_dump_profile.py 伊对dump.txt
 退出码非 0 = 这个平台现在托管不了（或配置写错了）。
 """
 import json
+import os
 import re
 import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+NODEQUERY_KT = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/platform/NodeQuery.kt")
 
 LINE = re.compile(
     r'^(?P<cls>[A-Za-z0-9_.]+)\s+'
@@ -24,6 +34,83 @@ LINE = re.compile(
     r'(?:"(?P<text>[^"]*)")?\s*'
     r'\[(?P<l>-?\d+),(?P<t>-?\d+),(?P<r>-?\d+),(?P<b>-?\d+)\](?P<rest>.*)$'
 )
+
+
+def content_box_ids():
+    """NodeQuery.CONTENT_BOX_IDS —— 唯一真源在 .kt 里，这里现读。
+
+    读不到就**报错退出**，不要退回内置默认值：默认值会让脚本继续跑绿，
+    而真机代码可能已经改成另一组 id 了（判据漂移最典型的形态）。
+    """
+    src = open(NODEQUERY_KT, encoding='utf-8').read()
+    m = re.search(r'val CONTENT_BOX_IDS[\s\S]{0,120}?setOf\(([^)]*)\)', src)
+    if not m:
+        print("✗ NodeQuery.kt 里找不到 CONTENT_BOX_IDS —— 方向判据的锚点集合读不到，"
+              "拒绝用内置默认值继续（否则这份报告会和真机行为不一致）")
+        sys.exit(2)
+    ids = set(re.findall(r'"([^"]+)"', m.group(1)))
+    if not ids:
+        print("✗ CONTENT_BOX_IDS 解析出来是空集合 —— 正则或写法变了")
+        sys.exit(2)
+    return ids
+
+
+CONTENT_BOX = content_box_ids()
+
+
+def row_structural_side(n, seq, width):
+    """对应 NodeQuery.rowStructuralSide。返回 'other' / 'me' / None。
+
+    同城夜聊的行结构（2026-11-18 语音页 dump）：
+        对方行：View[0,0,0,0] hidden, View[0,0,0,0] hidden, #fl_gold_text, #fl_audio_to_text
+        我方行：#ccv_content [654,...], View[0,0,0,0] hidden（在内容之后）
+    判据：①父容器里有金币徽章 → 对方；②隐藏头像占位在内容容器之前 → 对方、之后 → 我方。
+    """
+    cur, depth = n, 0
+    box = None
+    while cur is not None and depth < 6:
+        if (cur.get('vid') or '') in CONTENT_BOX:
+            box = cur
+            break
+        if cur['parent'] < 0:
+            break
+        cur = _by_idx(seq, cur['parent'])
+        depth += 1
+    if box is None:
+        return None
+    row_group = _by_idx(seq, box['parent']) if box['parent'] >= 0 else None
+    if row_group is None:
+        return None
+
+    box_idx, hidden_before, hidden_after = -1, False, False
+    for i, cid in enumerate(row_group['children']):
+        child = _by_idx(seq, cid)
+        if child is None:
+            continue
+        vid = child.get('vid') or ''
+        if vid in ('fl_gold_text', 'tv_gold_text'):
+            return 'other'
+        if vid in CONTENT_BOX:
+            box_idx = i
+            continue
+        if child['r'] - child['l'] == 0 and child['b'] - child['t'] == 0:
+            if box_idx < 0:
+                hidden_before = True
+            else:
+                hidden_after = True
+    if hidden_before and not hidden_after:
+        return 'other'
+    if hidden_after and not hidden_before:
+        return 'me'
+    return None
+
+
+def _by_idx(seq, idx):
+    for n in seq:
+        if n['idx'] == idx:
+            return n
+    return None
+
 
 
 def load_profile(pkg):
@@ -93,10 +180,19 @@ def parse(path):
     # dump 末尾会单独列「可编辑节点」：`# EditText #editContent editable=true text=""`。
     # 读降级平台（觅友、他趣那类整棵树被摘掉）就靠这一行证明"输入框其实能写"。
     editable_ids = []
+    # dump 末尾的统计行才是"输入框到底能不能无障碍写"的唯一判据：
+    # `# 节点 147，可编辑 0，可点击 5`。同城夜聊 / 他趣 / 觅友 都是 0 ——
+    # 它们把 EditText 从树里摘掉了，写侧只能走输入法通道。
+    # 之前这里靠 `input_node.get('attrs')` 判断，属性根本不存在，
+    # 默认值又写成 `' edit'` → 恒为 ✓，等于这条判据从来没生效（2026-12-05 修）。
+    editable_count = None
     for _ln in raw:
         _m = re.search(r'EditText\s+#([A-Za-z0-9_-]+)\s+editable=true', _ln)
         if _m:
             editable_ids.append(_m.group(1))
+        _c = re.search(r'节点\s*\d+[，,]\s*可编辑\s*(\d+)', _ln)
+        if _c:
+            editable_count = int(_c.group(1))
     width = 1080
     stack = []          # [(indent, node_idx)]
     for s in raw:
@@ -151,6 +247,7 @@ def parse(path):
     for pos, n in enumerate(seq):
         n['pos'] = pos
     globals()['_EDITABLE_IDS'] = editable_ids
+    globals()['_EDITABLE_COUNT'] = editable_count
     return pkg, seq, width, order
 
 
@@ -188,8 +285,17 @@ def main():
 
     ok = bool(list_node and input_node)
     if input_node:
-        # 输入框在不在无障碍树里，决定"能不能自动填"
-        print(f"  输入框可编辑: {'✓' if ' edit' in (input_node.get('attrs') or ' edit') else '?'}")
+        # 输入框在不在无障碍树里，决定"能不能自动填"。
+        # 判据是 dump 全局统计行的「可编辑 N」，不是 input 选择器命中没命中 ——
+        # 同城夜聊的 `#et_content_container` 命中得很漂亮，但下面一个 EditText 都没有。
+        n_edit = globals().get('_EDITABLE_COUNT')
+        if n_edit == 0:
+            print("  输入框可编辑: ✗ 全树 0 个可编辑节点 → 写侧只能走输入法通道（TextWriter 第二条）"
+                  "或粘贴，无障碍 ACTION_SET_TEXT 必然失败")
+        elif n_edit:
+            print(f"  输入框可编辑: ✓（全树 {n_edit} 个可编辑节点）")
+        else:
+            print("  输入框可编辑: ? dump 里没有「可编辑 N」统计行，无法判断")
 
     if list_node:
         area_top = list_node['t']
@@ -216,19 +322,46 @@ def main():
             got.append(n)
 
         print(f"\n按配置读到的消息 {len(got)} 条：")
+        sides = []
         for n in sorted(got, key=lambda x: x['t']):
-            side = avatar_side(n, seq, width)
+            # 顺序和 NodeQuery 一致：结构线索 → 头像 → 双边留白。
+            # 结构线索排第一是因为同城夜聊的头像在树里是 [0,0,0,0]，
+            # 头像档永远失效，留白档遇到宽气泡会反判。
+            side = row_structural_side(n, seq, width)
+            how = '结构'
+            if side is None:
+                side = avatar_side(n, seq, width)
+                how = '头像'
             if side is None:
                 lm, rm = n['l'], width - n['r']
                 side = 'other' if lm < rm else 'me'
                 how = '留白'
-            else:
-                how = '头像'
+            sides.append(side)
             who = '对方' if side == 'other' else '我'
             print(f"  [{who}] {n['text'][:30]}  ({how}  left={n['l']} right={n['r']})")
         if not got:
             print("  ✗ 一条都没读到 —— 配置的 message 选择器或边界不对")
             ok = False
+        else:
+            # 页面上明明有「对方行」的结构证据（同城夜聊的 +0.93金币徽章只挂在对方行），
+            # 却一条对方消息都没读到 → message 选择器漏了某种正文形态。
+            # 2026-12-05 的真实案例：语音页的对方行正文是 #tv_audio_to_text，
+            # 配置只认 #tv_content，读到的 3 条全是我方，脚本照样打印"可以托管"。
+            # 用结构证据而不是"全是我方"来判，才不会误伤「刚开场、只有我先说话」的 dump（伊对）。
+            gold_rows = set()
+            for n in seq:
+                if n['hidden'] or not n['text'].strip():
+                    continue
+                if (n.get('vid') or '') not in ('fl_gold_text', 'tv_gold_text'):
+                    continue
+                if not (list_node['start'] <= n['pos'] <= list_node['end']):
+                    continue
+                gold_rows.add(n['parent'])
+            if gold_rows and 'other' not in sides:
+                print(f"  ✗ 有 {len(gold_rows)} 个对方行（带金币徽章）却没读到任何对方消息 —— "
+                      "message 选择器漏了某种正文形态（语音行是 #tv_audio_to_text，"
+                      "文字行是 #tv_content，必须用 viewIdIn 一起收）")
+                ok = False
 
     print("\n结论：", "可以托管（读消息 / 判方向 / 生成 / 填入）" if ok else "还托管不了，先修配置")
     if ok:

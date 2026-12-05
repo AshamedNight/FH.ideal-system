@@ -203,6 +203,13 @@ if command -v python >/dev/null 2>&1; then
         case "$f" in 语音*) continue ;; esac
         python tools/verify_dump_profile.py "$f" || fail=1
     done
+    # 同城夜聊单独一条：它的**语音页**才是主形态，正文在 #tv_audio_to_text，
+    # 整行没有 #ccv_content —— 只认文字气泡的配置会把对方说的话全读成我方，
+    # 而且"可以托管"照样打印（2026-12-05 真踩）。dump 在 dumps/ 下，上面那轮扫不到。
+    for f in dumps/同城*.txt; do
+        [ -f "$f" ] || continue
+        python tools/verify_dump_profile.py "$f" || fail=1
+    done
 else
     say "  （没有 python，跳过）"
 fi
