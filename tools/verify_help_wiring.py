@@ -248,6 +248,20 @@ def main():
     else:
         fails.append("没有 localSecret()：值会变成写死在 build.gradle.kts 里（公开仓库 + 明文 APK）")
 
+    # Gradle Kotlin DSL 里 `java` 是 java 插件注册的**扩展访问器**，不是包名。
+    # 写 `java.util.Properties()` 会报 `Unresolved reference: util`，连带 `load`
+    # 也解析不了 —— CI #151 就这么红的，而本地没 JDK 看不见。要写 import。
+    #
+    # 必须先剥注释：这条判据的解释文字里就写着 `java.util.Properties()`，
+    # 不剥的话它会被自己的说明文喂饱，永远是红的（这个坑这已经是第 N 次）。
+    code = "\n".join(l for l in gradle.splitlines() if not l.strip().startswith("import "))
+    code = re.sub(r"/\*.*?\*/", "", code, flags=re.S)
+    code = re.sub(r"(?<!:)//[^\n]*", "", code)
+    if re.search(r"(?<![\w.$])java\.(util|io|net|text|time|nio)\b", code):
+        fails.append("build.gradle.kts 里用了 java.xxx 前缀（撞 Gradle 的 java 扩展，编译报 Unresolved reference）")
+    else:
+        print("  ✓ 脚本里没有裸的 java.xxx 前缀（要写 import）")
+
     print()
     print("== 5. 助手能看见现场（不然它只能背通用排查顺序） ==")
     # 这一段查的是"有没有真的把现场喂进去"。断掉不会报错，只会让回答

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -37,8 +39,14 @@ val appVersionCode: Int = run {
 //
 // local.properties 已经在 .gitignore 里，是 Gradle 生态里放"只属于这台机器"的
 // 东西的地方（sdk.dir 也在这儿）。CI 上没有这个文件，所以给环境变量留了后门。
+//
+// **为什么必须写成 `Properties()` 而不是 `java.util.Properties()`**：
+// 在 Gradle Kotlin DSL 里，`java` 是 java/java-library 插件注册的**扩展访问器**，
+// 不是包名 —— 写成 `java.util.Properties()` 编译器会把它读成"扩展上的 util 属性"，
+// 报 `Unresolved reference: util`，然后连带 `load` 也解析不了。CI #151 就这么红的，
+// 本地没 JDK 根本看不见。所以 import 一行，别在脚本里用 java.xxx 前缀。
 // ---------------------------------------------------------------------------
-val localProps = java.util.Properties().apply {
+val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
