@@ -146,8 +146,19 @@ object TextWriter {
         val r = Rect()
         node.getBoundsInScreen(r)
         if (r.width() <= 0 || r.height() <= 0) return false
+        return tapAt(service, r.exactCenterX(), r.exactCenterY())
+    }
 
-        val path = Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
+    /**
+     * 在屏幕坐标上点一下。
+     *
+     * 只有一处调用：演示模式点那个**没有任何 id / 文案的自绘发送键**
+     * （同城夜聊 `[924,1992,1044,2106]`，见 `PlatformProfile.sendTapOffset`）。
+     * 坐标是 dump 里量出来的相对位置，不是猜的；点完仍要过"输入框清空 /
+     * 我方消息 +1"两道确认，点偏了就停，不会乱发。
+     */
+    fun tapAt(service: CaptureService, x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
             .build()

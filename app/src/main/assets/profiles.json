@@ -190,8 +190,12 @@
     ]
   },
   "com.huwei.fox": {
-    "_note": "**同城夜聊**（这个名字在设备上不显示，只写包名 —— 2026-12-05 用户确认）。2026-11-17 文字页 + 2026-11-18 语音页两份真机 dump（1080x2400）。结构规范程度介于 moyi 和抖音之间：id 是语义化全名，但消息文本和快捷回复都叫 tv_content —— 必须靠 messageList 作用域隔离，#recyclerview 外面的 #quick_replies_recyclerview 里有同名 id。**语音页是主形态**：对方发语音时正文出现在 #tv_audio_to_text（#fl_audio_to_text 容器里），整行**没有 #ccv_content**，所以 message 必须用 viewIdIn 把两种正文一起收（候选列表不叠加，第一个有命中的就 break，分两条写等于语音永远读不到）。方向判定也不能只看 #ccv_content，见 NodeQuery.CONTENT_BOX_IDS。注意输入框：dump 里只有 #et_content_container / #all_et_content_container 两层容器，真正的 EditText 没暴露（NodeQuery.firstEditable 会在容器内下探 8 层找可编辑节点），**全树可编辑 0** → 写侧必然走输入法通道（TextWriter 第二条），所以 clipboardPreferred=false。两个已知的边界：①对方关了「语音转文字」时 #tv_audio_to_text 不存在或为空，那条语音读不到正文（只剩空容器）—— 这是数据缺失，不是选择器坏了；②输入区那排按钮（语音/图片/表情）全是自绘 View，无 id 无 contentDescription，所以 send 留空，演示模式的发送键只能靠「发送/Send」文案兜底，真机上很可能找不到（不影响正常填写与人工发送）。",
+    "_note": "**同城夜聊**（这个名字在设备上不显示，只写包名 —— 2026-12-05 用户确认）。2026-11-17 文字页 + 2026-11-18 语音页两份真机 dump（1080x2400）。结构规范程度介于 moyi 和抖音之间：id 是语义化全名，但消息文本和快捷回复都叫 tv_content —— 必须靠 messageList 作用域隔离，#recyclerview 外面的 #quick_replies_recyclerview 里有同名 id。**语音页是主形态**：对方发语音时正文出现在 #tv_audio_to_text（#fl_audio_to_text 容器里），整行**没有 #ccv_content**，所以 message 必须用 viewIdIn 把两种正文一起收（候选列表不叠加，第一个有命中的就 break，分两条写等于语音永远读不到）。方向判定也不能只看 #ccv_content，见 NodeQuery.CONTENT_BOX_IDS。注意输入框：dump 里只有 #et_content_container / #all_et_content_container 两层容器，真正的 EditText 没暴露（NodeQuery.firstEditable 会在容器内下探 8 层找可编辑节点），**全树可编辑 0** → 写侧必然走输入法通道（TextWriter 第二条），所以 clipboardPreferred=false。两个已知的边界：①对方关了「语音转文字」时 #tv_audio_to_text 不存在或为空，那条语音读不到正文（只剩空容器）—— 这是数据缺失，不是选择器坏了；②输入区那排按钮（语音/图片/表情）全是自绘 View，无 id 无 contentDescription，所以 send 留空。演示模式的发送键靠 sendTapOffset 兜底：输入框右侧那个 FrameLayout [924,1992,1044,2106]，输入框 #et_content_container [135,1989,915,2094]（高 105）→ dx=(984-915)/105=0.66、dy=(2049-2041.5)/105=0.07。换分辨率时跟着输入框走，点完仍要过「输入框清空 / 我方消息 +1」两道确认。",
     "label": "同城夜聊",
+  "sendTapOffset": {
+    "dx": 0.66,
+    "dy": 0.07
+  },
     "clipboardPreferred": false,
     "messageList": [
       {

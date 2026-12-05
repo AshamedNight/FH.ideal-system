@@ -44,6 +44,8 @@ NODE_QUERY = os.path.join(JAVA, "app", "platform", "NodeQuery.kt")
 CAPTURE = os.path.join(JAVA, "app", "capture", "CaptureService.kt")
 MAIN = os.path.join(JAVA, "app", "ui", "MainActivity.kt")
 SETTINGS = os.path.join(JAVA, "app", "ui", "SettingsActivity.kt")
+TEXT_WRITER = os.path.join(JAVA, "app", "platform", "TextWriter.kt")
+MANIFEST = os.path.join(ROOT, "app", "src", "main", "AndroidManifest.xml")
 LAYOUT = os.path.join(ROOT, "app", "src", "main", "res", "layout", "activity_main.xml")
 STRINGS = os.path.join(ROOT, "app", "src", "main", "res", "values", "strings.xml")
 PROFILES = os.path.join(ROOT, "app", "src", "main", "assets", "profiles.json")
@@ -59,6 +61,12 @@ def strip_comments(src):
 
     这一步不是洁癖：这个仓库里已经两次因为"判据读到了注释里的示例"而假绿 ——
     注释里写着 `childTexts.first()` 说明"这是老写法"，校验就以为代码还在用它。
+
+    **必须连 char 字面量一起跳过**（2026-12-05 踩的）：
+    CaptureService 里有 `.append('"')` —— 单引号里那个双引号会让状态机
+    从这里进入"字符串"再也不出来，于是后面 67 个块注释一个都没剥掉。
+    症状是判据报"findSendButton 出现 2 次"，可其中一处明明在注释里。
+    Kotlin 没有单引号字符串，非字符串状态下的 ' 一定是 char 字面量。
     """
     out = []
     i, n = 0, len(src)
@@ -79,6 +87,20 @@ def strip_comments(src):
             in_str = True
             out.append(c)
             i += 1
+            continue
+        if c == "'":
+            # char 字面量：'a' / '\n' / '\'' / '"' —— 整段跳过
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == "'":
+                    j += 1
+                    break
+                j += 1
+            out.append(src[i:j])
+            i = j
             continue
         if src[i:i + 2] == "//":
             j = src.find("\n", i)
@@ -445,6 +467,143 @@ def check_seams():
     need('config.demoMaxSends = intOf("demoMaxSends"' in sets, "保存时写回 demoMaxSends")
     need('config.demoMaxMinutes = intOf("demoMaxMinutes"' in sets, "保存时写回 demoMaxMinutes")
 
+    # ---- 11. 真机上能不能真的跑起来 ----
+    #
+    # 沙盒里跑通不等于真机能跑。真机多出来四件事，每一件都是"跑起来必死"：
+    #   屏幕会自己灭（手势落在锁屏上）、节奏是 5 秒一条（给平台递证据）、
+    #   发送键没有 id（同城是自绘 View）、平台报警了还在继续发。
+    print("\n== 11. 真机可跑：亮屏 / 节奏 / 发送键兜底 / 熔断 ==")
+
+    # 11.1 屏幕：两条判据缺一不可，盯着比较本身而不是名字
+    screen_fn = between(cap, "private fun screenBlockedReason", "private fun typingDelayMs",
+                        "screenBlockedReason")
+    need("!pm.isInteractive" in screen_fn,
+         "查了息屏（isInteractive）—— 黑屏时手势会被系统直接丢弃")
+    need("km.isKeyguardLocked" in screen_fn,
+         "查了锁屏（isKeyguardLocked）—— 锁屏但屏幕还亮时 isInteractive 仍是 true")
+    guard_fn = between(cap, "private fun demoGuardOk", "private fun armDemoSend", "demoGuardOk")
+    need("screenBlockedReason()?.let" in guard_fn,
+         "每一步的闸门里查屏幕 —— 只查开场那一次，跑到一半锁屏就没人管了")
+
+    # 11.2 常亮锁：拿了必须放，且两个出口都要放
+    need("acquireDemoWakeLock(cfg.demoMaxMinutes)" in between(
+        cap, "fun startDemo(", "fun stopDemo(", "startDemo"),
+         "开启演示时拿常亮锁（不拿就是跑到一半被息屏打断）")
+    clear_fn = between(cap, "private fun clearDemoState", "private fun stopWork", "clearDemoState")
+    need("releaseDemoWakeLock()" in clear_fn,
+         "停止时放掉常亮锁（漏了就是屏幕永远不灭）")
+    need("releaseDemoWakeLock()" in between(cap, "override fun onDestroy", "private fun onNotification",
+                                            "onDestroy"),
+         "服务被回收时也要放（否则用户关了演示、屏幕还亮着）")
+    need("WAKE_LOCK" in read(MANIFEST), "Manifest 声明了 WAKE_LOCK（普通权限，装上就有）")
+
+    # 11.3 节奏：间隔必须来自设置，不能是写死的几百毫秒
+    gap_fn = between(cap, "private fun demoGapMs", "private fun demoPreflight", "demoGapMs")
+    need("PacerGuard(this, cfg).randomizedGapMs()" in gap_fn,
+         "跨会话间隔接的是设置里的最短间隔（写死 0.6 秒＝一分钟发十条）")
+    need("cfg.drillMode" in gap_fn, "沙盒（演练模式）走短间隔，跑回归不用等")
+    confirm_fn = between(cap, "private fun demoConfirmSent", "private fun demoRotatePlatform",
+                         "demoConfirmSent")
+    need("val gap = demoGapMs()" in confirm_fn and "postDelayed({ batchStep() }, gap)" in confirm_fn,
+         "确认发出之后等的是这个间隔（不是 600ms 往下冲）")
+    typing_fn = between(cap, "private fun typingDelayMs", "private fun demoGapMs", "typingDelayMs")
+    need("draft?.trim()?.length" in typing_fn,
+         "填完到发送按字数算（固定 1.2 秒、每条一样，一眼就是脚本）")
+    need("coerceIn(1_800L, 6_500L)" in typing_fn,
+         "有上下限：太长用户以为卡死，太短等于没算")
+    arm_fn = between(cap, "private fun armDemoSend", "private fun demoDoSend", "armDemoSend")
+    need("typingDelayMs(draft)" in arm_fn, "armDemoSend 真的用了它（定义了不调用等于没做）")
+
+    # 11.4 发送键兜底：语义判据找不到时，按 dump 量出来的相对位置点
+    nq_fn = between(nq, "fun sendTapPoint", "fun riskBanner", "sendTapPoint")
+    need("profile.sendTapOffset ?: return null" in nq_fn,
+         "没配 sendTapOffset 就明确返回 null（不许瞎猜一个坐标）")
+    need("firstMatch(root, profile.input)" in nq_fn,
+         "输入框退到容器：同城的输入框在无障碍树里没有 EditText，firstEditable 是 null")
+    need("coerceIn(1f, maxX)" in nq_fn, "坐标夹到窗口内（越界时 dispatchGesture 静默失败）")
+    sel = strip_comments(read(SELECTOR))
+    need('o.optJSONObject("sendTapOffset")' in sel, "profiles.json 的 sendTapOffset 被解析了")
+    need("val sendTapOffset: TapOffset? = null" in sel, "PlatformProfile 有这个字段")
+    tw = strip_comments(read(TEXT_WRITER))
+    need("fun tapAt(" in tw and "moveTo(x, y)" in tw, "TextWriter 有坐标点击")
+    send_fn = between(cap, "private fun demoDoSend", "private fun demoAfterTap", "demoDoSend")
+    need("NodeQuery.sendTapPoint(root, profile)" in send_fn,
+         "找不到按钮时才用它兜底")
+    need("TextWriter.tapAt(this, point.x, point.y)" in send_fn,
+         "兜底走坐标点击（不是把 null 当按钮点）")
+    need('logAuto("这个平台没有可识别的发送键' in send_fn,
+         "兜底时必须说清用的是位置规则 —— 否则事后没人知道它怎么发的")
+
+    # 11.5 熔断：平台报警了必须停，而且落盘
+    risk_fn = between(nq, "fun riskBanner", "fun sendCandidatesDump", "riskBanner")
+    need("packed in exact" in risk_fn,
+         "风险提示用整句匹配（包含匹配会被同城那条 60 字反诈提示骗到）")
+    need("t.length > 24" in risk_fn, "限长度：长句是说明，不是告警")
+    halt_fn = between(cap, "private fun haltIfRiskBanner", "private fun demoGuardOk", "haltIfRiskBanner")
+    need("PacerGuard(this, cfg).trip(" in halt_fn,
+         "命中要熔断落盘（只停不熔断，用户随手再点一次又接着发）")
+    need("stopWork(" in halt_fn, "命中还要立刻停掉当前这轮")
+    step_fn = between(cap, "private fun batchStep", "private fun afterBatchFill", "batchStep")
+    need("haltIfRiskBanner(root, cfg)" in step_fn, "主循环每一步都查")
+    need("haltIfRiskBanner(root, cfg)" in between(cap, "private fun demoAfterTap", "private fun demoConfirmSent",
+                                                  "demoAfterTap"),
+         "点完发送后也查（告警最常在这一下冒出来）")
+
+    # 熔断必须有"看得到 + 能解除"两个出口，否则它就是一个把人锁死的黑盒
+    need("pacer.status().haltedUntil" in between(cap, "private fun demoGuardOk", "private fun armDemoSend",
+                                                 "demoGuardOk"),
+         "每一步的闸门也查熔断（刚被 trip 的那次不能再点下一个未读 / 切平台）")
+    need("haltLine" in main and "已熔断 · 还剩约" in main,
+         "首页状态行显示熔断剩余时间（不写，用户点演示没反应会以为按钮坏了）")
+    need("clearHalt()" in sets,
+         "设置页有解除熔断的出口（clearHalt 定义了却没人调，熔断就只能等到期）")
+
+    # 11.6 启动前自检：缺东西就别让它跑起来再死
+    pf_fn = between(cap, "private fun demoPreflight", "fun startDemo(", "demoPreflight")
+    need("screenBlockedReason()?.let" in pf_fn, "自检查屏幕（锁着就别开跑）")
+    need("pacer.status().haltedUntil" in pf_fn, "启动自检也查熔断（知道平台在报警还开跑＝接着点）")
+    need("it.send.isEmpty() && it.sendTapOffset == null" in pf_fn,
+         "自检查发送键：两边都没有的平台，演示必然停在第一步")
+    start_fn = between(cap, "fun startDemo(", "fun stopDemo(", "startDemo")
+    need("demoPreflight(cfg)" in start_fn, "startDemo 真的调了自检")
+    need(start_fn.find("demoPreflight(cfg)") < start_fn.find("demoActive = true"),
+         "自检必须在动状态之前（先开跑再检查，只能靠超时收场）")
+    need("fun startDemo(" in start_fn and "): String? {" in start_fn,
+         "startDemo 要返回「没开始的原因」（否则界面只能无条件写「演示开始」）")
+    need("val err = service.startDemo(" in toggle and "if (err != null)" in toggle,
+         "确认框之后的文案跟着结果走（自检没过还写「演示开始」，用户会一直等）")
+
+    # 11.7 同城的值必须有依据：dx 在按钮中心附近，dy 接近 0
+    prof = json.loads(io.open(PROFILES, encoding="utf-8").read())["com.huwei.fox"]
+    off = prof.get("sendTapOffset") or {}
+    need(0.3 <= float(off.get("dx", 0)) <= 1.2,
+         "同城 dx=%.2f 要落在输入框右侧一屏内（dump: 按钮中心在右边缘外 0.66 个输入框高）"
+         % float(off.get("dx", 0)))
+    need(-0.5 <= float(off.get("dy", 0)) <= 0.5,
+         "同城 dy=%.2f 要在输入框垂直中线附近（dump: +0.07）" % float(off.get("dy", 0)))
+
+    # 11.8 数值必须真的点到按钮上，而不是"看着差不多"
+    #      用真机 dump 里那两个矩形的实际 bounds 复刻 sendTapPoint 的算式 ——
+    #      改了 dx/dy 却没重新量，这里会当场红，而不是等真机上点空。
+    dump_path = os.path.join(ROOT, "dumps", "同城语音dump.txt")
+    if os.path.exists(dump_path):
+        dump = read(dump_path)
+        box = re.search(r"#et_content_container\s+\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]", dump)
+        need(box is not None, "同城 dump 里能找到输入框容器（sendTapOffset 的依据）")
+        if box:
+            l, t, r, b = (int(x) for x in box.groups())
+            after = dump[box.end():]
+            btn = re.search(r"FrameLayout\s+\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]", after)
+            need(btn is not None, "输入框之后能找到发送键那个 FrameLayout")
+            if btn:
+                bl, bt, br, bb = (int(x) for x in btn.groups())
+                h = float(b - t)
+                px = r + float(off.get("dx", 0)) * h
+                py = (t + b) / 2.0 + float(off.get("dy", 0)) * h
+                need(bl <= px <= br and bt <= py <= bb,
+                     "按 dx/dy 算出的点 (%.0f,%.0f) 必须落在按钮 [%d,%d,%d,%d] 内 —— "
+                     "现在是落在外面，真机上就是点空" % (px, py, bl, bt, br, bb))
+
     return bad
 
 
@@ -457,7 +616,7 @@ def main():
         print("✗ 全自动演示：%d 处不符合 —— 这是会真的发出消息的功能，别凑合" % bad)
         return 1
     print("✓ 全自动演示闭环：按钮认得准、点前确认有字、条数时长双闸、"
-          "会话与平台都能轮转、停止停得住")
+          "会话与平台都能轮转、停止停得住；真机上先自检、亮屏、按设置间隔、报警即熔断")
     return 0
 
 

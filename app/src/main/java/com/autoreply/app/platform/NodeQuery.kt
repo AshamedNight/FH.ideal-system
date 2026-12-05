@@ -1,5 +1,6 @@
 package com.autoreply.app.platform
 
+import android.graphics.PointF
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
@@ -1484,6 +1485,76 @@ object NodeQuery {
         return rest.isNotEmpty() && rest.all {
             it.isDigit() || it == '(' || it == ')' || it == '（' || it == '）'
         }
+    }
+
+    /**
+     * 按 [PlatformProfile.sendTapOffset] 算出发送键的位置；没配或读不到输入框返回 null。
+     *
+     * 只在 `findSendButton` 一个候选都找不到时兜底（同城夜聊的发送键是自绘
+     * `FrameLayout`，没有 id / 文案 / desc，语义判据永远命中不了）。
+     *
+     * 输入框优先用**容器**：同城的输入框对无障碍不可见（子树里没有 EditText），
+     * `firstEditable` 返回 null，只有 `#et_content_container` 这个容器有 bounds。
+     */
+    fun sendTapPoint(root: AccessibilityNodeInfo, profile: PlatformProfile): PointF? {
+        val off = profile.sendTapOffset ?: return null
+        val box = firstEditable(root, profile.input)
+            ?: firstMatch(root, profile.input)
+            ?: return null
+        val b = r(box)
+        if (b.width() <= 0 || b.height() <= 0) return null
+
+        val h = b.height().toFloat()
+        val x = b.right + off.dx * h
+        val y = b.exactCenterY() + off.dy * h
+
+        // 夹到窗口内：偏移配大了会点出屏幕，dispatchGesture 直接失败，
+        // 表现成"点了没反应"而不是"配置错了"。
+        val screen = r(root)
+        val maxX = if (screen.width() > 0) screen.right - 1f else x
+        val maxY = if (screen.height() > 0) screen.bottom - 1f else y
+        return PointF(
+            x.coerceIn(1f, maxX),
+            y.coerceIn(1f, maxY),
+        )
+    }
+
+    /**
+     * 页面上有没有**平台的风险提示**。有就返回那句话（最多 24 字），没有返回 null。
+     *
+     * 用于演示模式：真机被限流/被封的时候，界面上会出现「操作频繁」「请稍后再试」
+     * 「发送失败」这类横幅。继续发只会把账号彻底做死，所以命中就整段熔断。
+     *
+     * **为什么必须限长度**：同城聊天页顶部常驻一条反诈提示
+     * 「解锁联系方式后，不得以无法显示号码、图片显示违规、号码发送失败等理由欺骗男用户」——
+     * 里面同时含「违规」和「发送失败」。只按包含判，一进聊天页就会熔断。
+     * 真正的告警横幅都是短句（≤24 字），长提示语一律不是。
+     */
+    fun riskBanner(root: AccessibilityNodeInfo): String? {
+        // **必须是整句**（去掉空格和句末标点后完全相等）。
+        // 用"包含"会踩两类误报：
+        //   1. 同城聊天页顶部常驻反诈提示（60+ 字）里同时有「违规」「发送失败」；
+        //   2. 对方调侃「你操作太频繁了吧」。
+        // 真正的告警横幅都是短句，整句匹配既够用，也不会把聊天内容当告警。
+        val exact = setOf(
+            "操作频繁", "操作过于频繁", "操作太频繁",
+            "发送过于频繁", "发送太频繁", "发送失败", "消息发送失败",
+            "请稍后再试", "稍后再试", "发送失败请稍后再试",
+            "内容违规", "涉嫌违规", "账号异常", "账号存在风险",
+            "请完成验证", "安全验证", "你已被禁言", "暂时无法发送",
+        )
+        var hit: String? = null
+        collect(root, maxDepth = 40) { n ->
+            if (hit != null) return@collect false
+            val t = (n.text?.toString() ?: n.contentDescription?.toString())
+                ?.replace("\n", "")?.trim() ?: return@collect false
+            if (t.isEmpty() || t.length > 24) return@collect false
+            val packed = t.replace(" ", "").replace("\u00A0", "")
+                .trimEnd('。', '！', '!', '.', '，', ',', '~')
+            if (packed in exact) hit = t
+            false
+        }
+        return hit
     }
 
     /**

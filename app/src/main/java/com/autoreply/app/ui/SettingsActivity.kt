@@ -198,6 +198,22 @@ class SettingsActivity : Activity() {
             Toast.makeText(this@SettingsActivity, "冷却已清除，可以继续了", Toast.LENGTH_SHORT).show()
         })
 
+        // 熔断是"平台已经报警了"，和冷却（程序自己歇一会儿）性质完全不同。
+        // 没有这个出口的话，熔断一落盘就只剩等时间 —— 用户会以为程序坏了，
+        // 或者去清 App 数据（那会连带清掉人设、会话记忆）。
+        // 所以按钮要有，但必须写清"确认平台恢复正常再用"。
+        root.addView(
+            note(
+                "「熔断」是页面上真的出现了「操作频繁 / 发送失败 / 请完成验证」，" +
+                    "程序自己停 30 分钟。不要急着解除 —— 平台还在报警的时候继续发，" +
+                    "换来的通常不是恢复，而是更长的限制。"
+            )
+        )
+        root.addView(action("解除熔断（确认平台已恢复正常）") {
+            com.autoreply.app.core.guard.PacerGuard(this@SettingsActivity, config).clearHalt()
+            Toast.makeText(this@SettingsActivity, "熔断已解除", Toast.LENGTH_SHORT).show()
+        })
+
         root.addView(section("剪贴板交付（抓不到输入框时用）"))
         root.addView(
             check("只生成到剪贴板，不写输入框", config.clipboardOnly) { config.clipboardOnly = it }

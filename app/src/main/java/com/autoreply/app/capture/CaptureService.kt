@@ -1,10 +1,12 @@
 package com.autoreply.app.capture
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -432,6 +434,9 @@ class CaptureService : AccessibilityService() {
         unregisterClipListener()
         MessageNotificationListener.removeListener(hitListener)
         MessageNotificationListener.diag = null
+        // 服务被系统回收时 WakeLock 必须放掉 —— 否则屏幕会一直被这个进程占着
+        // （用户会看到"没开演示，屏幕却永远不灭"，而且找不到原因）
+        releaseDemoWakeLock()
         super.onDestroy()
     }
 
@@ -739,6 +744,156 @@ class CaptureService : AccessibilityService() {
     // ---- 演示模式的入口与刹车 ----
 
     /**
+     * 演示期间的屏幕常亮锁。
+     *
+     * 真机上演示跑起来，用户不会盯着屏幕，系统到点就息屏 —— 用户以为它还在跑，
+     * 实际后面每一下手势都落在锁屏上，表现是"演示一直不动，最后被时长闸收掉"。
+     * 所以开启演示时拿一把 SCREEN_BRIGHT_WAKE_LOCK（带 ACQUIRE_CAUSES_WAKEUP，
+     * 屏幕本来就灭着也能点亮），停止时立刻释放。
+     *
+     * 超时时间 = 时长上限 + 1 分钟：即使代码里有路径漏了 release，
+     * 系统也会到点自动收回，不会让屏幕永久不灭。
+     */
+    private var demoWakeLock: PowerManager.WakeLock? = null
+
+    private fun acquireDemoWakeLock(minutes: Int) {
+        releaseDemoWakeLock()
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        demoWakeLock = pm.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "AutoReply:demo",
+        ).also {
+            it.setReferenceCounted(false)
+            it.acquire((minutes + 1) * 60_000L)
+        }
+    }
+
+    private fun releaseDemoWakeLock() {
+        val lock = demoWakeLock ?: return
+        demoWakeLock = null
+        try {
+            if (lock.isHeld) lock.release()
+        } catch (_: Exception) {
+            // 已经超时被系统收回 / 进程状态不一致 —— 都当"已经放掉了"
+        }
+    }
+
+    /**
+     * 屏幕现在能不能让手势生效。能 → null；不能 → 一句给人看的原因。
+     *
+     * 两个判据缺一不可：
+     *   - `isInteractive` 抓的是**息屏**（黑屏，手势直接丢弃）
+     *   - `isKeyguardLocked` 抓的是**锁屏但屏幕还亮**（有密码界面挡着，
+     *     手势落在锁屏界面上 —— 这一种 isInteractive 是 true，只查它会漏）
+     */
+    private fun screenBlockedReason(): String? {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm != null && !pm.isInteractive) return "屏幕已熄灭"
+        val km = getSystemService(KeyguardManager::class.java)
+        if (km != null && km.isKeyguardLocked) return "屏幕已锁定"
+        return null
+    }
+
+    /**
+     * 填完到点发送之间该等多久 —— 按字数算，模拟"看一眼再发"。
+     *
+     * 演示的意义就是让人看到它能像个人一样跑；固定 1.2 秒、每条都一样的节奏，
+     * 一眼就是脚本。真机上这几十秒也不算浪费：它同时降低了连发的机械特征。
+     *
+     * 上限 6.5 秒封顶：再长用户会以为卡死了（这段时间界面是静止的）。
+     * 演练模式（沙盒）压到几百毫秒，跑回归不用等。
+     */
+    private fun typingDelayMs(draft: String?): Long {
+        if (config?.drillMode == true) return 300L + kotlin.random.Random.nextLong(400L)
+        val n = draft?.trim()?.length ?: 8
+        val perChar = 60L + kotlin.random.Random.nextLong(60L)
+        return (n * perChar).coerceIn(1_800L, 6_500L)
+    }
+
+    /**
+     * 两条消息之间该等多久（跨会话时的主间隔）。
+     *
+     * 直接接 [PacerGuard.randomizedGapMs]：它用的就是设置里的「两条之间最短间隔」
+     * （默认 45 秒，范围 30~300）× [0.7, 1.8] 随机。
+     *
+     * 为什么必须接：演示原来的循环是"切会话 0.8 秒 → 生成 → 填 → 1.2 秒点发送 → 0.6 秒"，
+     * 全程 5 秒一条。连着 30 条等于"一分钟给 12 个人发消息" —— 那不是演示，
+     * 那是给平台递证据。用户在设置里填的间隔，演示必须遵守，跟连点是两回事。
+     */
+    private fun demoGapMs(): Long {
+        val cfg = config ?: return 30_000L
+        if (cfg.drillMode) return 500L + kotlin.random.Random.nextLong(700L)
+        return PacerGuard(this, cfg).randomizedGapMs()
+    }
+
+    /**
+     * 演示启动前的自检。返回空 = 可以跑；非空 = 每一句都是一个"跑不起来"的原因。
+     *
+     * 为什么要在启动前做完：演示最长 90 分钟，而它一旦开跑，用户就去干别的了。
+     * 缺无障碍、缺包名、屏幕锁着、发送键根本定位不了 —— 这些在 5 秒后就会卡住，
+     * 但用户可能要过半小时才回来看。**先说清楚，不要让它跑起来再死。**
+     *
+     * 发送键那条只在**所有可用平台都定位不了**时才拦：有的平台能靠文案兜底
+     *（`findSendButton`），有的靠 `sendTapOffset`；两边都没有的平台，
+     * 演示必然停在第一步，不如直接说。
+     */
+    private fun demoPreflight(cfg: AppConfig): List<String> {
+        val problems = ArrayList<String>()
+
+        val pkgs = cfg.targetPackages.filter { it.isNotBlank() }
+        if (pkgs.isEmpty()) {
+            problems.add("设置里没填目标应用（要填包名，不是应用名）")
+            return problems
+        }
+
+        val pm = packageManager
+        val installed = pkgs.filter {
+            try {
+                pm.getPackageInfo(it, 0)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+        if (installed.isEmpty()) {
+            problems.add("填的 ${pkgs.size} 个包名一个都没装：${pkgs.joinToString("、")}")
+            return problems
+        }
+
+        screenBlockedReason()?.let { problems.add("$it —— 请先解锁并让屏幕亮着再点开始") }
+
+        // 已经熔断还开演示，等于"知道平台在报警还接着点"。
+        // ReplyFlow 会在生成那一步拦住，但演示在此之前已经点了「下一个未读」、
+        // 切了平台 —— 那些也是对外行为，所以入口直接拒。
+        val pacer = PacerGuard(this, cfg)
+        val haltedUntil = pacer.status().haltedUntil
+        if (haltedUntil > System.currentTimeMillis()) {
+            val left = ((haltedUntil - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+            problems.add(
+                "已熔断：还剩约 $left 分钟" +
+                    (pacer.haltReason().takeIf { it.isNotEmpty() }?.let { "（$it）" } ?: "") +
+                    " —— 确认平台恢复正常后去 设置 → 节奏护栏 解除"
+            )
+        }
+
+        val usable = installed.mapNotNull { Profiles.forPackage(it) }.filter {
+            it.message.isNotEmpty() && !it.clipboardPreferred && !it.readFallback
+        }
+        if (usable.isEmpty()) {
+            problems.add("没有一个平台能自动读会话（缺 message 选择器，或只支持剪贴板交付）")
+        } else {
+            val cannotSend = usable.filter { it.send.isEmpty() && it.sendTapOffset == null }
+            if (cannotSend.size == usable.size) {
+                problems.add(
+                    "发送键定位不了：${cannotSend.joinToString("、") { it.label.ifEmpty { it.pkg } }}" +
+                        " 既没配 send，也没配 sendTapOffset —— 演示会在第一步停下"
+                )
+            }
+        }
+        return problems
+    }
+
+    /**
      * 开始全自动演示。
      *
      * 它会**代替人点发送**，所以三道闸一个都不能少：
@@ -747,10 +902,21 @@ class CaptureService : AccessibilityService() {
      *   - 面板上的「停止」（[stopDemo]）
      *
      * 界面上还要求二次确认（MainActivity），这里只负责把话说清楚。
+     *
+     * @return null = 真的开跑了；非 null = 没开始的原因（界面直接显示，别让用户以为在跑）
      */
-    fun startDemo(limit: Int = config?.demoMaxSends ?: 30) {
-        if (demoActive) return
-        val cfg = config ?: return
+    fun startDemo(limit: Int = config?.demoMaxSends ?: 30): String? {
+        if (demoActive) return "演示已经在跑"
+        val cfg = config ?: return "配置还没加载好，稍等一下再点"
+        // 自检必须在动任何状态之前：下面一旦把 batchActive 打开，
+        // 心跳就开始跑了，此时再发现"包名没装"只能靠超时收场。
+        val problems = demoPreflight(cfg)
+        if (problems.isNotEmpty()) {
+            logAuto("演示没有开始，先处理这几项：\n" + problems.joinToString("\n") { " · $it" })
+            // 返回给界面：确认框点了「开始」之后，首页不能还写着"演示开始"。
+            // 那种"文案说在跑、实际没动"是最难自查的一类故障。
+            return "演示没有开始：\n" + problems.joinToString("\n") { " · $it" }
+        }
         // 两个循环共用 batchActive，同时开就是两个 batchStep 抢同一棵节点树 ——
         // 表现是同一句话被填两遍、发送点两次。先停连点。
         if (batchActive) stopBatch("切到演示模式，先停掉连点")
@@ -759,6 +925,8 @@ class CaptureService : AccessibilityService() {
         demoSent = 0
         demoLimit = limit.coerceIn(1, 200)
         demoDeadline = SystemClock.elapsedRealtime() + cfg.demoMaxMinutes * 60_000L
+        // 屏幕常亮：真机上没人盯着屏幕，不拿锁就是"跑到一半被息屏打断"
+        acquireDemoWakeLock(cfg.demoMaxMinutes)
         demoServedPeer = ""
         demoServedAt = 0L
         demoTriedPkgs.clear()
@@ -782,6 +950,7 @@ class CaptureService : AccessibilityService() {
         val err = bringTargetToFront()
         if (err != null) logAuto("切到目标应用失败：$err")
         mainHandler.postDelayed({ batchStep() }, 1200L)
+        return null
     }
 
     /**
@@ -813,6 +982,7 @@ class CaptureService : AccessibilityService() {
      */
     private fun clearDemoState() {
         demoActive = false
+        releaseDemoWakeLock()
         demoPendingSend = false
         demoOwnBefore = -1
         demoServedPeer = ""
@@ -830,6 +1000,27 @@ class CaptureService : AccessibilityService() {
     }
 
     /**
+     * 页面上出现平台的风险提示（「操作频繁」「发送失败」「请完成验证」…）→ 整段熔断。
+     *
+     * 返回 true = 已经熔断并停下了，调用方直接 return。
+     *
+     * **熔断和停止是两件事，都要做**：
+     *   - 停止是"这一次不跑了"；
+     *   - `PacerGuard.trip` 落盘是"接下来 30 分钟都不许发"，重启 App 也绕不过。
+     * 只停不熔断的话，用户看它停了，随手再点一次，它又接着给已经报警的平台发 ——
+     * 那是最糟的一种"帮忙"。
+     */
+    private fun haltIfRiskBanner(root: AccessibilityNodeInfo, cfg: AppConfig): Boolean {
+        val banner = NodeQuery.riskBanner(root) ?: return false
+        PacerGuard(this, cfg).trip("页面提示「$banner」", minutes = 30)
+        stopWork(
+            "演示停下：页面出现「$banner」。已熔断 30 分钟，期间不会再发任何消息" +
+                "（首页状态行能看到剩余时间；确认平台没问题后去设置里解除）"
+        )
+        return true
+    }
+
+    /**
      * 演示的两道闸门。返回 false 表示已经停了，调用方直接 return。
      *
      * 每一步开头都查一次，而不是只在发送后查：卡在"找不到按钮"的那次
@@ -844,6 +1035,24 @@ class CaptureService : AccessibilityService() {
         }
         if (SystemClock.elapsedRealtime() > demoDeadline) {
             stopDemo("演示结束：到了 ${cfg.demoMaxMinutes} 分钟上限（已发 $demoSent 条）")
+            return false
+        }
+        // 屏幕这一条放在两道闸**之后**：已经发够了就报"结束"，
+        // 不要因为此刻正好锁屏就报成"被锁屏打断"。
+        screenBlockedReason()?.let {
+            stopDemo("演示停下：$it。手势只会落在锁屏上 —— 演示期间要保持亮屏（已申请常亮，手动锁屏仍会打断）")
+            return false
+        }
+        // 熔断之后每一步都该停：即使演示是"刚刚才被 trip 的"，
+        // 也不能再点「下一个未读」或切平台 —— 那些同样是这个账号在动。
+        val pacer = PacerGuard(this, cfg)
+        val haltedUntil = pacer.status().haltedUntil
+        if (haltedUntil > System.currentTimeMillis()) {
+            val left = ((haltedUntil - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+            stopDemo(
+                "演示停下：已熔断，还剩约 $left 分钟" +
+                    (pacer.haltReason().takeIf { it.isNotEmpty() }?.let { "（$it）" } ?: "")
+            )
             return false
         }
         return true
@@ -865,7 +1074,16 @@ class CaptureService : AccessibilityService() {
      */
     private fun armDemoSend(attempt: Int = 0) {
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
-        val delay = if (attempt == 0) 1_200L + kotlin.random.Random.nextLong(800L) else 1_500L
+        // 第一次按字数等（"看一眼再发"），重试用短的固定值 —— 重试时界面已经
+        // 稳定了，再等几秒只会让用户以为卡住。
+        val delay = if (attempt == 0) {
+            val draft = targetRoot()?.let { r ->
+                Profiles.forPackage(r.packageName?.toString() ?: "")?.let { NodeQuery.inputText(r, it) }
+            }
+            typingDelayMs(draft)
+        } else {
+            1_500L
+        }
         val task = Runnable { demoDoSend(attempt) }
         demoSendTask = task
         mainHandler.postDelayed(task, delay)
@@ -900,15 +1118,30 @@ class CaptureService : AccessibilityService() {
 
         val btn = NodeQuery.findSendButton(root, profile)
         if (btn == null) {
-            // 把候选打出来：用户照抄一个 id 进 profiles.json 的 send，下次就不会再停在这
-            logAuto("发送按钮没找到。输入框附近可点的节点：" + NodeQuery.sendCandidatesDump(root, profile))
-            stopDemo(
-                "演示停下：找不到「发送」按钮。上面那行是候选 —— " +
-                    "把其中一个 id 填进 profiles.json 的 send，再开演示"
-            )
-            return
-        }
-        if (!com.autoreply.app.platform.TextWriter.tapNode(this, btn)) {
+            // 语义判据一个都没命中 —— 这类平台的发送键是自绘 View
+            // （同城：`FrameLayout [924,1992,1044,2106]`，无 id / 文案 / desc）。
+            // 有 sendTapOffset 就按 dump 里量出来的相对位置点，没有才停。
+            val point = NodeQuery.sendTapPoint(root, profile)
+            if (point == null) {
+                // 把候选打出来：用户照抄一个 id 进 profiles.json 的 send，下次就不会再停在这
+                logAuto("发送按钮没找到。输入框附近可点的节点：" + NodeQuery.sendCandidatesDump(root, profile))
+                stopDemo(
+                    "演示停下：找不到「发送」按钮。上面那行是候选 —— " +
+                        "把其中一个 id 填进 profiles.json 的 send，或按同城那样配 sendTapOffset"
+                )
+                return
+            }
+            logAuto("这个平台没有可识别的发送键，按 sendTapOffset 点（输入框右侧）")
+            if (!com.autoreply.app.platform.TextWriter.tapAt(this, point.x, point.y)) {
+                if (attempt < 2) {
+                    logAuto("点发送没派发出去，重试一次")
+                    armDemoSend(attempt + 1)
+                } else {
+                    stopDemo("演示停下：点了发送，但手势没派发出去（检查无障碍的手势权限）")
+                }
+                return
+            }
+        } else if (!com.autoreply.app.platform.TextWriter.tapNode(this, btn)) {
             if (attempt < 2) {
                 logAuto("点发送没派发出去，重试一次")
                 armDemoSend(attempt + 1)
@@ -954,6 +1187,10 @@ class CaptureService : AccessibilityService() {
             }
             return
         }
+        // 点完发送最容易冒出告警横幅（「发送失败」「操作频繁」）——
+        // 这一下就是平台明确说"别再发了"，比后面任何判据都硬。
+        val cfg = config
+        if (cfg != null && haltIfRiskBanner(root, cfg)) return
 
         val draft = NodeQuery.inputText(root, profile)
         when {
@@ -1012,7 +1249,13 @@ class CaptureService : AccessibilityService() {
             scheduleNextSegment()
             return
         }
-        mainHandler.postDelayed({ batchStep() }, 600L + kotlin.random.Random.nextLong(600L))
+        // 跨会话的主间隔：按设置里的「两条之间最短间隔」随机化（默认 30~81 秒）。
+        // 演示必须遵守它 —— 5 秒一条的循环在真机上就是"给平台递证据"。
+        val gap = demoGapMs()
+        if (config?.drillMode != true) {
+            logAuto("下一条约 ${(gap / 1000).coerceAtLeast(1)} 秒后（设置里的最短间隔是 ${config?.minGapSeconds ?: 0} 秒）")
+        }
+        mainHandler.postDelayed({ batchStep() }, gap)
     }
 
     /**
@@ -1307,6 +1550,9 @@ class CaptureService : AccessibilityService() {
             stopWork("这个平台没有配置（profiles.json 里没有它的包名）")
             return
         }
+        // 平台已经在页面上报警（限流/验证/发送失败）—— 一步都不要再走。
+        // 放在最前面：后面每一个动作（生成、填草稿、点下一个未读）都是"对外行为"。
+        if (haltIfRiskBanner(root, cfg)) return
         // 剪贴板交付靠人粘贴、人点发送，没有"检测到发送 → 自动切下一个"这条链，
         // 连点在这里只会空转。明确停掉并说清该用什么，比让它撞墙好。
         // 演示模式同理，而且它更没得救：剪贴板模式下草稿根本不在输入框里，

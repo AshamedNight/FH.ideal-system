@@ -779,13 +779,20 @@ class MainActivity : Activity() {
             .setTitle(R.string.demo_confirm_title)
             .setMessage(getString(R.string.demo_confirm_body, maxSends, maxMinutes))
             .setPositiveButton("开始") { _, _ ->
-                service.startDemo(maxSends)
-                output.text = buildString {
-                    append("演示开始：最多 $maxSends 条 / $maxMinutes 分钟\n\n")
-                    append("流程：当前会话有没回的就回一条 → 替你点发送 → 切下一个会话 → ")
-                    append("这个平台没有未读了就切下一个平台\n")
-                    append("遇到找不到「发送」按钮、输入框是空的、填不进去，都会立刻停下并说明原因。\n")
-                    append("随时点「停止演示」。")
+                // startDemo 会返回"没开始的原因"（自检没过 / 已熔断 / 包名没装）。
+                // 原来这里无条件写"演示开始"，于是自检拦下来之后首页还写着在跑 ——
+                // 用户会一直等一个根本没开始的演示。
+                val err = service.startDemo(maxSends)
+                output.text = if (err != null) {
+                    err
+                } else {
+                    buildString {
+                        append("演示开始：最多 $maxSends 条 / $maxMinutes 分钟\n\n")
+                        append("流程：当前会话有没回的就回一条 → 替你点发送 → 切下一个会话 → ")
+                        append("这个平台没有未读了就切下一个平台\n")
+                        append("遇到找不到「发送」按钮、输入框是空的、填不进去，都会立刻停下并说明原因。\n")
+                        append("随时点「停止演示」。")
+                    }
                 }
                 refresh()
             }
@@ -1261,6 +1268,19 @@ class MainActivity : Activity() {
         // 否则反复调人设试十次就把额度用光了，而对方一条都没收到。
         val ps = PacerGuard(this, config).status()
         val sendLine = "已发 ${ps.usedThisHour}/${ps.hourlyCap} 条 · 连续 ${ps.burstCount}/${ps.burstLimit}"
+        // 熔断状态必须在首页看得到。
+        // 演示遇到「操作频繁」会熔断 30 分钟并停下，此时用户点「演示」会被
+        // 平台闸门直接拒绝 —— 状态行不写清楚，那个"点了没反应"就会被当成按钮坏了。
+        // 停止原因的文案里承诺了"首页能看到剩余时间"，这一行就是兑现。
+        val haltLine = if (ps.haltedUntil > System.currentTimeMillis()) {
+            val left = ((ps.haltedUntil - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+            val why = PacerGuard(this, config).haltReason()
+            "已熔断 · 还剩约 $left 分钟" +
+                (if (why.isNotEmpty()) " · $why" else "") +
+                "（设置 → 节奏护栏 里可解除，确认平台恢复正常后再点）"
+        } else {
+            ""
+        }
 
         // 连点/演示按钮的文字要跟着服务里的状态走 —— 用户切回来看时得知道还在不在跑。
         // 演示期间 batchActive 也是 true（共用同一个心跳），所以要先判演示，
@@ -1299,6 +1319,7 @@ class MainActivity : Activity() {
             append(statusLevel.text)
             append('\n').append(imeLine)
             append('\n').append(sendLine)
+            if (haltLine.isNotEmpty()) append('\n').append(haltLine)
             if (batchActive) {
                 append(" · 连点剩 ")
                 append(CaptureService.instance?.batchLeft ?: 0)

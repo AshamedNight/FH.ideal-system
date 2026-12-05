@@ -67,6 +67,14 @@ data class ChatMessage(
 )
 
 /**
+ * 发送键相对输入框的位置（单位：输入框高度的倍数）。
+ *
+ * 只在**演示模式**用，而且只在 `findSendButton` 找不到任何可识别按钮时兜底。
+ * 见 [PlatformProfile.sendTapOffset] 的说明：值是 dump 里量出来的，不是拍脑袋定的。
+ */
+data class TapOffset(val dx: Float, val dy: Float)
+
+/**
  * 一个平台的界面描述。**全部来自真机 dump，没有一个值是猜的。**
  *
  * 新接一个平台 = 往 profiles.json 里加一段，不改 Kotlin。
@@ -119,6 +127,24 @@ data class PlatformProfile(
      * 看不到 id 时程序会把输入框旁边所有可点的节点打出来，照抄即可。
      */
     val send: List<Selector> = emptyList(),
+
+    /**
+     * 发送键的**位置规则**：相对输入框右下角的偏移，单位是「输入框高度的倍数」。
+     *
+     * 为什么需要它：同城夜聊的输入框右侧那个发送键是自绘 `FrameLayout`
+     * `[924,1992,1044,2106]`，**没有 id、没有文案、没有 contentDescription**，
+     * 子树还全是 0×0 的 hidden View。文案兜底（`findSendButton`）永远找不到它，
+     * 演示就会停在第一步。
+     *
+     * 这不是"按位置猜"：值是 dump 里量出来的，而且是**相对输入框**的比值 ——
+     * 换分辨率、换导航栏高度都跟着输入框走，不是屏幕绝对值。
+     * 点完仍然要过「输入框清空 / 我方消息 +1」两道确认，点偏了就停，不会乱发。
+     *
+     * 同城：[924,1992,1044,2106]，输入框 [135,1989,915,2094]（高 105）
+     *   dx = (984 - 915) / 105 = 0.66（按钮中心相对输入框**右边缘**）
+     *   dy = (2049 - 2041.5) / 105 = 0.07（相对输入框垂直中心）
+     */
+    val sendTapOffset: TapOffset? = null,
 
     /**
      * 对方昵称（聊天页顶栏的标题）。
@@ -223,6 +249,12 @@ object Profiles {
                     exclude = o.strings("exclude"),
                     nextUnread = o.selectors("nextUnread"),
                     send = o.selectors("send"),
+                    sendTapOffset = o.optJSONObject("sendTapOffset")?.let {
+                        TapOffset(
+                            dx = it.optDouble("dx", 0.0).toFloat(),
+                            dy = it.optDouble("dy", 0.0).toFloat(),
+                        )
+                    },
                     peerName = o.selectors("peerName"),
                     clipboardPreferred = o.optBoolean("clipboardPreferred", false),
                     readFallback = o.optBoolean("readFallback", false),

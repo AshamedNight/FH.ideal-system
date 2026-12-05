@@ -15,7 +15,7 @@
 #   bash tools/local-dev.sh unwire     全部关掉（验证「关掉后会怎样」）
 #   bash tools/local-dev.sh start      打开主 App
 #   bash tools/local-dev.sh mock      打开假平台 A（b 则是 B）
-#   bash tools/local-dev.sh demo       沙盒全自动：清数据 + 写配置 + 开演示（到「点一下演示」为止）
+#   bash tools/local-dev.sh demo       沙盒全自动：清数据 + 写配置（演练模式，间隔压到 1 秒）+ 开演示
 #   bash tools/local-dev.sh log        跟日志（debug 包会把界面那 4 条同时打进 logcat）
 #   bash tools/local-dev.sh shot [名]  截图到 local-shots/
 #   bash tools/local-dev.sh stop       关模拟器
@@ -236,6 +236,12 @@ com.mock.chat.b</string>
     <string name="llm_model">mock</string>
     <int name="demo_max_sends" value="3" />
     <int name="demo_max_minutes" value="5" />
+    <!--
+      演练模式 = 沙盒专用。开了之后演示的两条间隔压到 0.5~1.2 秒，
+      跑回归不用等满 45 秒。真机上**必须关**（设置里能切），
+      否则它就是在用 1 秒一条的节奏对着真平台发消息。
+    -->
+    <boolean name="drill_mode" value="true" />
 </map>
 XML
   cat > "$tmp/features.xml" <<'XML'

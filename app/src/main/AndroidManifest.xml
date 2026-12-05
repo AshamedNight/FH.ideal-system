@@ -5,6 +5,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!--
+      演示模式的屏幕常亮（2026-12-05）。真机上没人盯着屏幕，系统到点息屏，
+      后面每一下手势都落在锁屏上 —— 表现是"演示不动，最后被时长闸收掉"。
+      这是普通权限，装上就有，不需要用户授权。
+    -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!--
       语音输入（2026-11-27）。用系统自带的语音识别（SpeechRecognizer），
       不接任何第三方 SDK：识别在设备/系统服务里完成，我们不录音、不存音频。
       只在用户点面板上的「说一句」时用，平时不碰麦克风。
