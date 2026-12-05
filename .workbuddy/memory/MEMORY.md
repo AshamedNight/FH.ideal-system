@@ -4,7 +4,7 @@
 
 - **本机没有 JDK / Android SDK**，编译不了。出包只能走 GitHub Actions：
   `git push` → Actions artifacts；`git tag vX.Y.Z` → 额外创建 Release。
-- **push 前跑 `bash tools/precheck.sh`**（19 步，几秒钟）。它抓不到类型/作用域错误，
+- **push 前跑 `bash tools/precheck.sh`**（40 步，十几秒）。它抓不到类型/作用域错误，
   但能抓 R 引用、漏 import、assets JSON、乱码这类"CI 会红、本地看不出"的错。
 - 需要验算纯逻辑时，用 Python 复刻同一份算法，**从 .kt 源码 regex 读常量**，不要手抄：
   `tools/verify_splitter.py`、`tools/verify_emotion.py` 是范例。
@@ -31,6 +31,20 @@
   `tools/verify_studio_app.py`（precheck 26）比对名字，编译检查不到。
 - 网页进 APK 只留一份真源（`tools/`），构建时复制进 assets；仓库不留副本，
   否则改了网页忘了同步就是两套判据。
+
+## 读消息（NodeQuery）
+
+- **「这条能不能读」只有一份判据**：`readableMessage`，读取 / 读空诊断 /
+  「是不是全被排掉」三处都走它。分开写必然给出相反结论 —— 踩过「诊断说命中
+  1 条被排掉、实际读的时候一条都没看见」（因为一个数整棵树、一个看作用域）。
+- **平台代发招呼（`来自缘分小助手`）必须读出来**：只留标签、卡片上的平台文案
+  一律不带（喂给模型只会答非所问），标 `fromAssistant` 并**强制判成对方**
+  （全宽卡片会落到「双边留白」被判成我方，那样反而不会回）。
+  整条丢掉 = 新会话永远读空（11-22 丢过一次，12-05 复发）。
+  判据只认 `startsWith`，别用 contains —— 会吞掉真人那句「缘分小助手推荐的还行」。
+- 配置里不要再写一条同名的 `exclude`：两处判据打架，改哪处都像没改。
+- **读空 ≠ 没有消息**：先上滑 1~2 页。救回来的判据是「有真人说的话」，
+  不是「非空」—— 一张招呼卡会把上面整段对话顶掉。
 
 ## 情绪与"像不像人"
 

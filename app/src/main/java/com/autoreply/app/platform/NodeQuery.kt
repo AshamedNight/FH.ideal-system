@@ -148,7 +148,16 @@ object NodeQuery {
         }
         if (!scrolled) return beforeScroll
         val afterScroll = extractMessages(root, profile)
-        return if (afterScroll.isNotEmpty()) afterScroll else beforeScroll
+        return when {
+            afterScroll.isEmpty() -> beforeScroll
+            // 滚到底以后**只剩平台代发招呼** → 底部被招呼卡占满了，
+            // 滚之前那份才有真实对话。不挡这一条，"下午平台往底部塞一张
+            // 来自缘分小助手"就会把上午聊的整段顶掉（2026-12-05 引入
+            // readableMessage 后的回归：以前那张卡被排掉、afterScroll 为空，
+            // 自然回退到 beforeScroll；现在它可读，就变成"非空即采用"）。
+            afterScroll.all { it.fromAssistant } && beforeScroll.any { !it.fromAssistant } -> beforeScroll
+            else -> afterScroll
+        }
     }
 
     /**

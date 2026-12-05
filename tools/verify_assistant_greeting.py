@@ -219,8 +219,20 @@ def main():
         if tags and need not in tags:
             bad("词表里没有「%s」—— 同城夜聊的代发招呼正是这一条" % need)
 
-    # ---- 2. 语义：只认开头 ----
+    # ---- 2. 归一判据（只认开头）----
     print("== 2. 归一判据（只认开头）==")
+    # 下面的用例是**手写的复刻**，它证明的是「这样写对」，不是「源码这样写」。
+    # 必须单独钉住源码用的是 startsWith —— 第一版漏了这条，把 Kotlin 改成
+    # contains 之后用例照样全绿（假绿，教训见 memory 里 verify 的通病）。
+    greet_body = func_body(node, "assistantGreetingOf")
+    if greet_body is None:
+        bad("找不到 assistantGreetingOf")
+    else:
+        if not re.search(r"firstOrNull\s*\{\s*t\.startsWith\(it\)\s*\}", greet_body):
+            bad("assistantGreetingOf 不是「只认开头」（startsWith）：真人说「缘分小助手推荐的还行」"
+                " 会被改写成一句招呼，正文被吞")
+        if re.search(r"t\.contains\(it\)", greet_body):
+            bad("assistantGreetingOf 里出现了 contains 判据 —— 只有开头才算代发招呼")
     judge = Judge(tags)
     cases = [
         # (输入, 期望命中, 说明)
@@ -274,6 +286,13 @@ def main():
         if not re.search(r"fromOther\s*=\s*if\s*\(\s*assistantGreeting\s*\)\s*true", extract):
             bad("代发招呼没有强制判成对方：全宽卡片会落到「双边留白」被判成我方，反而不会回")
 
+    # 滚到底以后只剩招呼卡 → 必须回退到滚之前那份（否则把整段对话顶掉）
+    read_msgs = func_body(node, "readMessages")
+    if read_msgs is None:
+        bad("找不到 readMessages")
+    elif not re.search(r"afterScroll\.all\s*\{\s*it\.fromAssistant\s*\}\s*&&\s*beforeScroll\.any", read_msgs):
+        bad("readMessages 滚到底后还是「非空即采用」：底部塞一张招呼卡就会把上面的真实对话顶掉")
+
     # hasOnlyExcludedMessages / emptyDiagnosis 与读取同源
     for fn in ("hasOnlyExcludedMessages", "emptyDiagnosis"):
         body = func_body(node, fn)
@@ -312,6 +331,16 @@ def main():
         bad("ReplyRunner 没有 onlyAssistantGreeting：只看到一张招呼卡就收工，"
             "真实消息在上面一屏也不去找")
     else:
+        # 只查名字存在等于没查 —— 第一版就是这么假绿的：把赋值改成 `= false`，
+        # 变量名还在、判据照样绿，而上滑已经不发生了。
+        # 所以查**完整条件**：给谁赋值、又被谁用来触发。
+        if not re.search(
+            r"val\s+onlyAssistantGreeting\s*=\s*messages\.isNotEmpty\(\)\s*&&\s*messages\.all\s*\{\s*it\.fromAssistant\s*\}",
+            runner,
+        ):
+            bad("onlyAssistantGreeting 的赋值不是「非空且全是代发招呼」—— 条件被改窄/改没了")
+        if not re.search(r"messages\.isEmpty\(\)\s*\|\|\s*onlyAssistantGreeting", runner):
+            bad("onlyAssistantGreeting 没进上滑的触发条件（定义了但没用 = 没做）")
         if not re.search(r"again\.any\s*\{\s*!it\.fromAssistant\s*\}", runner):
             bad("上滑的「救回来了」判据不是「有真人说的话」：空读数会顶掉原读数")
         if "只看到平台代发招呼" not in runner:
