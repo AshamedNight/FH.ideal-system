@@ -154,16 +154,24 @@ cmd_wire() {
   adb shell appops set "$PKG" ACCESS_RESTRICTED_SETTINGS allow || true
   # 先清空再写：把同一个值再写一遍**不会触发重绑**（系统当成 no-op），
   # 于是 force-stop 或重装之后无障碍一直是「未开启」，看起来像开关坏了。
-  adb shell settings put secure enabled_accessibility_services ""
+  #
+  # 清空这一句必须把整条命令当**字符串**传过去：`adb shell settings put ... ""`
+  # 里的空参数会被 adb 丢掉，远端收到 2 个参数 → "Bad arguments" + exit 255，
+  # 而脚本是 set -e，于是 wire 直接中断（表现就是「只打了一行 Bad arguments」）。
+  adb shell "settings put secure enabled_accessibility_services ''"
   adb shell settings put secure accessibility_enabled 1
   adb shell settings put secure enabled_accessibility_services "$SVC"
   sleep 1
   adb shell cmd notification allow_listener "$NLS"
   local ime
-  ime=$(adb shell ime list -s | tr -d '\r' | grep -i "$PKG" | head -1)
+  # 用 `ime list -a -s`（全部可用）而不是 `-s`（只有**已启用**的）：
+  # 简输入刚装上是未启用状态，用 -s 永远查不到自己 → ime 为空 → 后面白跑。
+  # 末尾 `|| true` 也必须有：grep 没匹配会返回 1，配合 set -o pipefail
+  # 会让这个赋值失败、set -e 直接退出 —— 表现是「wire 打了一行标题就没了」。
+  ime=$(adb shell ime list -a -s | tr -d '\r' | grep -i "$PKG" | head -1 || true)
   if [ -n "$ime" ]; then
     adb shell ime enable "$ime" > /dev/null
-    echo "IME: $ime"
+    echo "IME: $ime（已允许启用；默认输入法仍需在系统里手动选一次）"
   else
     echo "没找到简输入（不影响只走读屏的流程）"
   fi
@@ -174,7 +182,7 @@ cmd_wire() {
 cmd_unwire() {
   need_emu
   say "关掉全部服务"
-  adb shell settings put secure enabled_accessibility_services ""
+  adb shell "settings put secure enabled_accessibility_services ''"
   adb shell settings put secure accessibility_enabled 0
   adb shell cmd notification disallow_listener "$NLS" || true
   adb shell ime disable "$PKG/.ime.AutoReplyImeService" 2>/dev/null || true

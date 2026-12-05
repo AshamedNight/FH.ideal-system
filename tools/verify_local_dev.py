@@ -170,7 +170,12 @@ def main():
     # 顺序：先清空、再写。
     # 踩过：把同一个值再写一遍系统当 no-op，不触发重绑 —— force-stop 或重装之后
     # 无障碍一直显示「未开启」，而 dumpsys 里其实已经绑上了。
-    i_empty = wire.find('enabled_accessibility_services ""')
+    #
+    # 清空那句的两种写法都要认：`... ""` 里的空参数会被 adb 丢掉，远端只收到 2 个
+    # 参数 → "Bad arguments" + exit 255，配 set -e 就是「wire 打一行标题就没了」，
+    # 所以现在写的是 `adb shell "settings put ... ''"`（整条命令当字符串传）。
+    m = re.search(r"""enabled_accessibility_services\s+(""|'')""", wire)
+    i_empty = m.start() if m else -1
     i_real = wire.find('enabled_accessibility_services "$SVC"')
     if i_empty >= 0 and i_real > i_empty:
         ok("wire 先清空再写无障碍（同值重写不会重绑）")
