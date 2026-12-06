@@ -1174,7 +1174,8 @@ object NodeQuery {
         root: AccessibilityNodeInfo,
         profile: PlatformProfile,
         text: String,
-    ): FillResult = fillOnly(listOf(root), profile, text)
+        replaceExisting: Boolean = false,
+    ): FillResult = fillOnly(listOf(root), profile, text, replaceExisting)
 
     /**
      * 同上，但接受多个候选根。
@@ -1185,11 +1186,17 @@ object NodeQuery {
      * 于是「无障碍填不进去」。
      *
      * 把该 App 的所有窗口都当候选，谁有输入框就用谁。
+     *
+     * @param replaceExisting 断句的第二段必须传 true。走输入法时 `commitText`
+     *   是插入不是覆盖，不清会变成两段粘一起；走无障碍这边原来干脆**拒绝**
+     *   （"输入框已有内容，不覆盖"），于是第二段被推给输入法，
+     *   而 `commit` 是乐观返回 —— 报"已写入"，字却没上屏，第二句永远发不出去。
      */
     fun fillOnly(
         roots: List<AccessibilityNodeInfo>,
         profile: PlatformProfile,
         text: String,
+        replaceExisting: Boolean = false,
     ): FillResult {
         val input = roots.firstNotNullOfOrNull { firstEditable(it, profile.input) }
             ?: return FillResult.Unavailable(
@@ -1200,8 +1207,23 @@ object NodeQuery {
         // 提示文案（"发消息..."）不算用户内容：EditText 的 hint 在部分实现里
         // 会出现在 text 上，所以内容与提示完全相同时也视为空
         val hint = input.hintText?.toString()?.trim().orEmpty()
-        if (existing.isNotEmpty() && existing != hint) {
+        val hasText = existing.isNotEmpty() && existing != hint
+        if (hasText && !replaceExisting) {
             return FillResult.Unavailable("输入框已有内容，不覆盖")
+        }
+        if (hasText && existing == text.trim()) {
+            // 上一段恰好就是它：不必再写一遍，直接算写入成功
+            return FillResult.Ok
+        }
+        if (hasText) {
+            // 先清空再写。不先清的话 ACTION_SET_TEXT 是**覆盖**语义没错，
+            // 但有些 App 的输入框带 composing 区，会拼成"旧 + 新"。
+            input.performAction(
+                AccessibilityNodeInfo.ACTION_SET_TEXT,
+                Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                }
+            )
         }
 
         val ok = input.performAction(
@@ -1213,7 +1235,17 @@ object NodeQuery {
                 )
             }
         )
-        return if (ok) FillResult.Ok else FillResult.Unavailable("ACTION_SET_TEXT 被拒绝")
+        if (!ok) return FillResult.Unavailable("ACTION_SET_TEXT 被拒绝")
+
+        // **回读校验。** ACTION_SET_TEXT 返回 true 只代表"请求被接受"，
+        // 平台可以在 InputFilter / TextWatcher 里把它改掉或清空 ——
+        // 那种情况下后面就会对着空框点发送。
+        val back = input.text?.toString()?.trim().orEmpty()
+        val want = text.trim()
+        if (back != want) {
+            return FillResult.Mismatch(back)
+        }
+        return FillResult.Ok
     }
 
     /**
@@ -1666,6 +1698,15 @@ object NodeQuery {
         val y: Float,
         val label: String,
         val node: AccessibilityNodeInfo? = null,
+        /**
+         * 命中它的矩形，和 [x]/[y] 出自**同一次**读取。
+         *
+         * 界面正在重排（键盘/表情面板弹起、消息上屏）时，同一个节点再读一次
+         * 会拿到另一个位置 —— 真机日志里出现过 `[765,1655,885,1279]` 这种
+         * top>bottom 的负矩形，点下去落在半屏之外。所以筛选用哪份坐标、
+         * 点击就用哪份，一行里不许重读。
+         */
+        val rect: Rect = Rect(),
     )
 
     /**
@@ -1713,6 +1754,17 @@ object NodeQuery {
      *
      * 往上走 3 层找兄弟：输入框自己常被套两层（`et_content_container` 外面
      * 还有 `all_et_content_container`），只搜第一层一个都找不到。
+     *
+     * **必须是"最右边那个"，不能是"离输入框最近那个"。**
+     *
+     * 输入区那一排通常是 `语音 | 输入框 | 表情 | 加号 | 发送`，
+     * 离输入框最近的永远是表情键。2026-12-06 真机就是这么栽的：
+     * 按下"点发送"，弹出的是**表情面板** —— 手势派发成功、日志一路绿灯、
+     * 输入框里那句还在，平台一条消息都没收到。
+     *
+     * 发送键的位置特征只有一条是稳的：**它贴着屏幕右缘**（右边只剩一圈内边距，
+     * 同城 dump 里 36px ≈ 3.3%），因为它是这一排的最后一个。
+     * 所以判据是「在输入框右边 + 同一行 + 右边距 ≤ 10% 屏宽」，多个候选取最右。
      */
     fun sendAnchor(root: AccessibilityNodeInfo, profile: PlatformProfile): SendTarget? {
         val box = inputBox(root, profile) ?: return null
@@ -1720,12 +1772,12 @@ object NodeQuery {
         if (b.width() <= 0 || b.height() <= 0) return null
 
         val screen = r(root)
+        val sw = screen.width()
         val minSide = (screen.height() * 0.015f).coerceAtLeast(24f)
-        val maxGap = (screen.width() * 0.25f).coerceAtLeast(48f)
-        val maxWidth = (screen.width() * 0.4f).coerceAtLeast(120f)
+        val maxWidth = (sw * 0.4f).coerceAtLeast(120f)
+        val edge = (sw * 0.10f).coerceAtLeast(24f)
 
-        var best: AccessibilityNodeInfo? = null
-        var bestGap = Float.MAX_VALUE
+        var best: SendTarget? = null
         var cursor: AccessibilityNodeInfo? = box
         var level = 0
         while (cursor != null && level <= 3) {
@@ -1733,34 +1785,37 @@ object NodeQuery {
                 val c = cursor.getChild(i) ?: continue
                 if (c == box) continue
                 val cb = r(c)
+                // 正在重排的节点会报出 top>bottom 这种负矩形，点下去落在半屏外
+                if (cb.right <= cb.left || cb.bottom <= cb.top) continue
                 // 太小的是分隔线/角标，太大的是整行容器
                 if (cb.width() < minSide || cb.height() < minSide) continue
                 if (cb.width() > maxWidth) continue
-                // 必须在输入框右边，且不能离太远（太远就不是这一行的事了）
-                val gap = (cb.left - b.right).toFloat()
-                if (cb.right <= b.right || gap < -8f || gap > maxGap) continue
-                // 同一行：垂直至少有 40% 交集（按两者较矮的算，输入框多行时要的正是这个）
+                // 比输入框高太多的是整块区域，不是同一行的按钮
+                if (cb.height() > b.height() * 1.6f) continue
+                // 必须在输入框右边
+                if (cb.right <= b.right) continue
+                // 必须贴屏幕右缘 —— 表情键/加号键右边还排着东西，过不了这一条
+                if (sw - cb.right > edge) continue
+                // 同一行：垂直至少有 60% 交集（按两者较矮的算）
                 val overlap = minOf(cb.bottom, b.bottom) - maxOf(cb.top, b.top)
-                if (overlap < minOf(cb.height(), b.height()) * 0.4f) continue
-                if (gap < bestGap) {
-                    bestGap = gap
-                    best = c
+                if (overlap < minOf(cb.height(), b.height()) * 0.6f) continue
+                // 取最右边那个，不取最近的
+                if (best == null || cb.right > best.rect.right) {
+                    val cls = (c.className?.toString() ?: "View").substringAfterLast('.')
+                    best = SendTarget(
+                        cb.exactCenterX(),
+                        cb.exactCenterY(),
+                        "输入框右侧 $cls [${cb.left},${cb.top},${cb.right},${cb.bottom}]",
+                        c,
+                        cb,
+                    )
                 }
             }
             if (best != null) break
             cursor = cursor.parent
             level++
         }
-
-        val node = best ?: return null
-        val nb = r(node)
-        val cls = (node.className?.toString() ?: "View").substringAfterLast('.')
-        return SendTarget(
-            nb.exactCenterX(),
-            nb.exactCenterY(),
-            "输入框右侧 $cls [${nb.left},${nb.top},${nb.right},${nb.bottom}]",
-            node,
-        )
+        return best
     }
 
     /**

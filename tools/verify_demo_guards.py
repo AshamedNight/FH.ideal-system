@@ -284,35 +284,35 @@ def main():
     else:
         ok("clickListRow 点行右侧，避开头像")
 
-    # ---- 7. 没有「下一个未读」按钮时，回列表 ----
-    print("== 7. 换会话：没有入口就回列表（不能连按返回）==")
-    if "private var demoWentBack" not in cap:
-        bad("没有 demoWentBack：按返回没有次数限制，一路按下去就是退出 App")
+    # ---- 7. 换会话：只靠「下一个未读」箭头，不回列表 ----
+    #
+    # 2026-12-06 用户明确要求：右下角那个箭头就是未读的存在证明 ——
+    # 它在就还有未读，它不在就代表没有了。所以全程留在会话页里换，
+    # **不要**按返回回列表（返回按多了就是一路退出 App）。
+    print("== 7. 换会话：靠「下一个未读」箭头，不回列表 ==")
+    if "demoWentBack" in cap:
+        bad("还有 demoWentBack：演示又在按返回回列表了（用户要求不切会话列表）")
     else:
-        ok("demoWentBack 存在（一次流程只按一次）")
-    if "performGlobalAction(GLOBAL_ACTION_BACK)" not in step:
-        bad("batchStep 没有回列表动作：同城这种没有「下一个未读」的平台永远换不了会话")
+        ok("没有「按过返回」的标记：不会一路按到退出 App")
+    if "GLOBAL_ACTION_BACK" in step:
+        bad("batchStep 还在按返回：用户要求一直在会话页里换会话")
     else:
-        # 必须排在 demoRotatePlatform 之前 —— 放在后面就成了"先切平台再说"
-        e = seq(step, "performGlobalAction(GLOBAL_ACTION_BACK)", "demoRotatePlatform")
+        ok("batchStep 里没有返回动作")
+    if "没有「下一个未读」箭头了" not in step:
+        bad("箭头不在时没说清「这一轮结束」：用户只会看到程序迟迟不吭声")
+    else:
+        # 必须排在「稍微再看」的重试**之后**：刚发完那一下箭头常常还没渲染出来，
+        # 一次找不到就收工，前面的会话就白换了。
+        e = seq(step, "没看到「下一个未读」", "没有「下一个未读」箭头了")
         if e:
-            bad("按返回没有排在「切平台」之前（缺 %r）" % e)
+            bad("「箭头不在 = 这一轮结束」排在重试之前（缺 %r）：刚发完那一下会白收工" % e)
         else:
-            ok("先试回列表，再考虑切平台")
-    if "profile.listItem.isNotEmpty()" not in step:
-        bad("按返回没有「配了 listItem 才做」这个条件：没配就只会在列表页瞎转")
+            ok("箭头不在 → 先重试几次再收工，也不再回列表")
+    # 停在列表页（开始演示时可能就在那）仍要能进去：这条入口还在
+    if "profile.listItem.isEmpty()" not in step:
+        bad("batchStep 在列表页上没有「没配 listItem 就停」的分支：只会在列表里瞎转")
     else:
-        ok("只有配了 listItem 才按返回")
-    st = func_body(cap, "clearDemoState") or ""
-    if "demoWentBack = false" not in st:
-        bad("clearDemoState 没清 demoWentBack：上一次的「已经按过」会带进下一轮")
-    else:
-        ok("停止时清掉「已经按过返回」")
-    # 到了列表页必须把它清掉，否则同一轮只能换一次会话
-    if "demoWentBack = false" not in step:
-        bad("batchStep 到列表页时没清 demoWentBack：一轮只能换一次会话")
-    else:
-        ok("到列表页即清标记（下一轮还能按）")
+        ok("停在列表页时仍按 listItem 进会话（没配就停，不瞎点）")
 
     # ---- 8. 同城两份真机 dump：列表页 / 聊天页怎么分（2026-12-06） ----
     print("== 8. 两页判别：列表行 vs 消息气泡（同城的同名 id）==")

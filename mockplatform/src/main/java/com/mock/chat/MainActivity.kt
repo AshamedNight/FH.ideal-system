@@ -73,6 +73,7 @@ class MainActivity : Activity() {
     private lateinit var chatScroll: ScrollView
     private lateinit var inputRow: LinearLayout
     private lateinit var input: EditText
+    private lateinit var emojiBtn: TextView
     private lateinit var sendBtn: TextView
     private lateinit var muteBar: TextView
     private lateinit var nextBtn: TextView
@@ -192,6 +193,24 @@ class MainActivity : Activity() {
         input.textSize = 15f
         input.maxLines = 3
         inputRow.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
+
+        // 「表情键」—— 真机输入区是 输入框 | 表情 | 加号 | 发送，
+        // 离输入框最近的**永远是表情键**。主 App 的落点判据必须是"贴右缘的最右那个"，
+        // 否则点下去弹的是这个面板（2026-12-06 真机就是这么丢掉一整轮演示的）。
+        // 留着它，是为了让"取最近"这条错路在本机就能暴露出来。
+        emojiBtn = TextView(this)
+        emojiBtn.text = "\uD83D\uDE0A"
+        emojiBtn.textSize = 15f
+        emojiBtn.gravity = Gravity.CENTER
+        emojiBtn.minWidth = dp(48)
+        emojiBtn.minHeight = dp(40)
+        emojiBtn.setPadding(dp(8), dp(12), dp(8), dp(12))
+        emojiBtn.isClickable = true
+        emojiBtn.setOnClickListener {
+            title.text = "表情面板（点错了）"
+            input.requestFocus()
+        }
+        inputRow.addView(emojiBtn, LinearLayout.LayoutParams(WRAP, WRAP))
 
         sendBtn = TextView(this)
         sendBtn.textSize = 15f

@@ -298,18 +298,20 @@ def check_seams():
          "三条失败路径都是 stopDemo（空框 / 找不到按钮 / 手势没派发）")
     need("armDemoSend(attempt + 1)" in body, "点空了允许重试一次（动画会吃掉第一下）")
 
-    print("\n== 5. 发送确认：两条判据，只算一次 ==")
+    print("\n== 5. 发送确认：只认「消息区出现了刚写的那句」，只算一次 ==")
     after = between(cap, "private fun demoAfterTap", "private fun demoConfirmSent", "demoAfterTap")
-    need("tracker.confirmIfSent" in after,
-         "输入框读不到时退回 SentTracker（否则这种平台永远确认不了）")
-    need("draft.isEmpty()" in after, "输入框清空是最快的确认信号")
-    # SentTracker 要求事先钉住待发文本（markPending），演示没有这一步，
-    # 所以光靠它永远是 false —— 必须自己记一个"我方消息条数"的基线。
-    need("ownNow > demoOwnBefore" in after,
-         "读不到输入框时按「我方消息条数变多」确认（SentTracker 在这里永远是 false）")
-    need("demoOwnBefore = if (draft == null)" in body,
-         "点之前先记基线（事后拿绝对条数去比，列表一滚就全乱）")
-    need(cap.count("demoOwnBefore = -1") >= 2, "开始/清理两处各复位一次")
+    need("draft.isEmpty()" in after, "输入框清空是最快的确认信号（读得到输入框的平台）")
+    # 读不到输入框的平台（同城把整棵输入框摘掉）：原来靠"我方消息条数 +1"。
+    # 2026-12-06 真机证明它会假绿 —— 点到了表情键，消息区重排多读出一条，
+    # 条数 +1 就报「已发出」，而输入框里那句还在、对方一条没收到。
+    # 改成拿**刚写进去的原文**去消息区找：条数是"读到几条"，文本才是"是不是我写的那句"。
+    need("similar(demoDraftText, lastOwn)" in after,
+         "读不到输入框时按「消息区出现了刚写的那句」确认（数条数会被重排骗过）")
+    need("demoOwnBefore" not in cap,
+         "不许再留「我方消息条数」那套基线：两条判据并存时，假绿那条会先到")
+    need("demoDraftText = result.draft" in cap,
+         "填入时要把「写进去的是哪句」记下来，否则确认时无从比对")
+    need(cap.count('demoDraftText = ""') >= 2, "开始 / 清理两处各复位一次")
     confirm = between(cap, "private fun demoConfirmSent", "private fun demoRotatePlatform",
                       "demoConfirmSent")
     need("demoPendingSend" in confirm, "确认前先看 demoPendingSend（防两条判据重复计数）")

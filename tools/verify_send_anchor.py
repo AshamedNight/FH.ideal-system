@@ -197,36 +197,64 @@ def input_box(nodes, root, profile):
 
 
 def send_anchor(nodes, root, profile):
-    """NodeQuery.sendAnchor 的 Python 版：往上走 3 层，找输入框右边那个方块。"""
+    """NodeQuery.sendAnchor 的 Python 版：往上走 3 层，找**贴屏幕右缘、最右边**那个方块。"""
     box = input_box(nodes, root, profile)
     if box is None:
         return None
     b = box.box
+    sw = root.width
     min_side = max(root.height * 0.015, 24)
-    max_gap = max(root.width * 0.25, 48)
-    max_width = max(root.width * 0.4, 120)
-    best, best_gap = None, float("inf")
+    max_width = max(sw * 0.4, 120)
+    edge = max(sw * 0.10, 24)
+    best = None
     cursor, level = box, 0
     while cursor is not None and level <= 3:
         for c in cursor.children:
             if c is box:
                 continue
             cb = c.box
+            if cb[2] <= cb[0] or cb[3] <= cb[1]:
+                continue
             if c.width < min_side or c.height < min_side:
                 continue
             if c.width > max_width:
                 continue
-            gap = cb[0] - b[2]
-            if cb[2] <= b[2] or gap < -8 or gap > max_gap:
+            if c.height > box.height * 1.6:
+                continue
+            if cb[2] <= b[2]:
+                continue
+            if sw - cb[2] > edge:
                 continue
             overlap = min(cb[3], b[3]) - max(cb[1], b[1])
-            if overlap < min(c.height, box.height) * 0.4:
+            if overlap < min(c.height, box.height) * 0.6:
                 continue
-            if gap < best_gap:
-                best_gap, best = gap, c
+            if best is None or cb[2] > best.box[2]:
+                best = c
         if best is not None:
             break
         cursor, level = cursor.parent, level + 1
+    return best
+
+
+def nearest_anchor(nodes, root, profile):
+    """**旧的**判据（离输入框最近那个）—— 只用来反证它会在真机上选中表情键。"""
+    box = input_box(nodes, root, profile)
+    if box is None:
+        return None
+    b = box.box
+    max_width = max(root.width * 0.4, 120)
+    best, best_gap = None, float("inf")
+    for c in box.parent.children:
+        if c is box or c.width > max_width or c.width < 24 or c.height < 24:
+            continue
+        gap = c.box[0] - b[2]
+        if c.box[2] <= b[2] or gap < -8:
+            continue
+        overlap = min(c.box[3], b[3]) - max(c.box[1], b[1])
+        if overlap < min(c.height, box.height) * 0.4:
+            continue
+        if gap < best_gap:
+            best_gap, best = gap, c
     return best
 
 
@@ -304,8 +332,50 @@ def main():
             ok("拿整行容器当基准 → (%.0f,%.0f) 落在按钮外 + 屏幕右缘，"
                "正对 2026-12-06 那次「已点发送、什么都没发」" % (rx, ry))
 
-    # ---- 2. Kotlin 接线：只查名字不算 ----
-    print("== 2. 接线（函数体里的顺序和条件）==")
+    # ---- 2. 真机的真实形态：输入框右边排着三个键 ----
+    #
+    # 同城 dump 那一份里，输入框右边**只有**发送键，所以"取最近的"恰好也对。
+    # 真机不是这样：2026-12-06 截图里输入区是「输入框 | 表情 | 加号 | 发送」，
+    # 取最近的必然选中表情键 —— 点下去弹出表情面板，一条消息都没发出去。
+    # 这一段就是给那种形态钉的判据。
+    print("== 2. 合成界面：输入框右边排着表情 / 加号 / 发送 ==")
+    three = """
+# 合成：一排三个键
+FrameLayout [0,0,1080,2248]
+  LinearLayout #ll_edit_input [0,1895,1080,2045]
+    LinearLayout #all_et_content_container [80,1925,700,2030]
+      RelativeLayout #et_content_container [80,1925,700,2030]
+    FrameLayout #fl_emoji [710,1928,806,2032] noimp
+    FrameLayout #fl_plus [812,1928,908,2032] noimp
+    FrameLayout #fl_send [914,1928,1052,2032] noimp
+"""
+    tmp = os.path.join(ROOT, ".verify-send-anchor.tmp.txt")
+    io.open(tmp, "w", encoding="utf-8").write(three)
+    try:
+        tnodes = parse_dump(tmp)
+    finally:
+        os.unlink(tmp)
+    troot = tnodes[0]
+    tbox = input_box(tnodes, troot, fox)
+    if tbox is None or tbox.vid != "all_et_content_container":
+        bad("合成界面上复刻版没找到输入框本体（%r）" % (tbox,))
+    else:
+        tanchor = send_anchor(tnodes, troot, fox)
+        if tanchor is None or tanchor.vid != "fl_send":
+            bad("一排三个键时选错了：选到 %r，应该是最右边那个 fl_send"
+                % (tanchor.vid if tanchor is not None else None,))
+        else:
+            ok("一排三个键 → 选中贴右缘的 fl_send（不是离得最近的表情键）")
+        tnear = nearest_anchor(tnodes, troot, fox)
+        if tnear is None or tnear.vid == "fl_send":
+            bad("「取最近」居然也选中了发送键 —— 这段合成界面证明不了"
+                "「取最近会点表情键」，得照真机改成三连排")
+        else:
+            ok("反证：「取最近」选中 %s（表情键）—— 正是真机弹表情面板那一下"
+               % tnear.vid)
+
+    # ---- 3. Kotlin 接线：只查名字不算 ----
+    print("== 3. 接线（函数体里的顺序和条件）==")
     ib = func_body(nodeq, "inputBox") or ""
     if not ib:
         bad("NodeQuery.inputBox 不存在：发送落点又回到「随手取第一个命中」")
@@ -324,12 +394,17 @@ def main():
     else:
         if "cursor.parent" not in sa:
             bad("sendAnchor 不往上走：输入框常被套两层，只在第一层找兄弟一个都找不到")
-        elif "overlap" not in sa:
-            bad("sendAnchor 没有「同一行」判据：屏幕上任何右边的方块都会被选走")
-        elif "cb.right <= b.right" not in sa:
-            bad("sendAnchor 没排除「在输入框左边/里面」的节点")
+        elif "sw - cb.right > edge" not in sa:
+            bad("sendAnchor 没有「贴屏幕右缘」判据：表情键、加号键也在输入框右边，"
+                "分不开它们，点下去弹的是表情面板")
+        elif "cb.right > best.rect.right" not in sa:
+            bad("sendAnchor 不是「取最右边那个」：取最近的必然是表情键")
+        elif "bestGap" in sa:
+            bad("sendAnchor 里还留着「按间隙取最近」的旧判据：两套判据并存，改哪处都像没改")
+        elif "cb.right <= cb.left" not in sa:
+            bad("sendAnchor 没丢掉失效矩形（top>bottom）：界面重排时节点会报负矩形，点出去落在半屏外")
         else:
-            ok("sendAnchor：往上走 3 层 + 只看右边 + 同一行（40% 垂直交集）")
+            ok("sendAnchor：贴屏幕右缘 + 取最右 + 丢掉失效矩形 + 同一行（60% 交集）")
 
     st = func_body(nodeq, "sendTarget") or ""
     if not st:
@@ -372,6 +447,25 @@ def main():
         else:
             ok("demoAfterTap：先多等两拍，确认没反应才换招")
 
+    if "demoOwnBefore" in cap:
+        bad("CaptureService 里还留着「我方消息 +1」这条确认判据：消息区一重排就会多读出一条，"
+            "日志写「已发出」而输入框里那句还在（2026-12-06 真机）")
+    elif "similar(demoDraftText, lastOwn)" not in at:
+        bad("demoAfterTap 没拿「刚写进去的那句」去消息区找：确认发出又回到数条数")
+    elif "消息区出现了刚写的那句" not in at:
+        bad("demoAfterTap 没把确认理由写进日志：事后分不清是真看到了还是猜的")
+    else:
+        ok("demoAfterTap：只认「消息区出现了刚写的那句」，不数条数")
+
+    bs = func_body(cap, "batchStep") or ""
+    if "GLOBAL_ACTION_BACK" in cap or "demoWentBack" in cap:
+        bad("演示还在按返回回会话列表：用户明确要求不要切列表"
+            "（右下角箭头不在 = 没有未读，一直在会话页里换就行）")
+    elif "没有「下一个未读」箭头了" not in bs:
+        bad("batchStep 没把「箭头不在 = 这一轮结束」说出来：会白等到超时")
+    else:
+        ok("演示不回列表：箭头不在就结束，一直在会话页里换会话")
+
     perf = func_body(ime, "performSendAction") or ""
     if "canSendViaEditorAction" not in ime or "performEditorAction" not in ime:
         bad("输入法没有「替用户按发送」的通道：自绘按钮的平台上第三种点法无从谈起")
@@ -396,6 +490,44 @@ def main():
         bad("同城的 _note 没说清「基准不能取整行容器」—— 这正是这次点空的原因")
     else:
         ok("同城的 _note 记下了：锚点优先、比例兜底、基准只能是输入框本体")
+
+    # ---- 4. 断句的第二段：replaceExisting 是不是真的接到了无障碍那条通道 ----
+    #
+    # TextWriter 有两条通道（无障碍 / 输入法）。`replaceExisting` 原来只给输入法那条，
+    # 无障碍那条一律"框里有内容就不覆盖" —— 于是第二段被推给输入法，
+    # 而输入法的 commit 是**乐观返回**：报"已写入"，字没上屏，
+    # 下一轮读到空框 → 演示停在「输入框是空的，没敢点发送」。
+    # 2026-12-06 本机实测就是这样丢的第二句。
+    print("== 4. 断句第二段：replaceExisting 真的接上了吗 ==")
+    sink_if = strip_comments(read(os.path.join(
+        ROOT, "app/src/main/java/com/autoreply/app/platform/ReplySink.kt")))
+    if "fun fill(text: String, replaceExisting: Boolean" not in sink_if:
+        bad("ReplySink.fill 没有 replaceExisting 参数：断句第二段只能靠输入法插进去")
+    else:
+        ok("ReplySink.fill 带 replaceExisting")
+    sink = strip_comments(read(os.path.join(
+        ROOT, "app/src/main/java/com/autoreply/app/platform/AccessibilityReplySink.kt")))
+    tw = strip_comments(read(os.path.join(
+        ROOT, "app/src/main/java/com/autoreply/app/platform/TextWriter.kt")))
+    fill_only = func_body(nodeq, "fillOnly") or ""
+    if "NodeQuery.fillOnly(roots, profile, text, replaceExisting)" not in sink:
+        bad("AccessibilityReplySink 没把 replaceExisting 传给 fillOnly：参数收下了却没用")
+    elif "sink.fill(text, replaceExisting)" not in tw:
+        bad("TextWriter 还是 sink.fill(text)：replaceExisting 又只喂给输入法那条通道")
+    elif "hasText && !replaceExisting" not in fill_only:
+        bad("fillOnly 没按 replaceExisting 决定覆不覆盖：框里有字就一律拒绝")
+    elif "back != want" not in fill_only:
+        bad("fillOnly 写完没回读校验：ACTION_SET_TEXT 返回 true 只代表请求被接受，"
+            "平台可以在 TextWatcher 里改掉")
+    else:
+        ok("replaceExisting 一路接到无障碍 setText（带回读校验）")
+    fn = func_body(cap, "fillNextSegment") or ""
+    # 查**完整条件**：只查 `demoDraftText = next` 的话，把条件改成 `if (false)` 照样绿
+    #（这个坑在 verify_greeting_resume 上踩过）。
+    if "if (res.written && next.isNotBlank()) demoDraftText = next" not in fn:
+        bad("fillNextSegment 没更新 demoDraftText：确认发出时拿上一段的文本去找，永远找不到")
+    else:
+        ok("填下一段时同步换了「刚写进去的那句」")
 
     print()
     if bad_n == 0:

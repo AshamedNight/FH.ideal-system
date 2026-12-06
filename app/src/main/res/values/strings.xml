@@ -45,7 +45,7 @@
     <string name="btn_demo">演示（替我发送）</string>
     <string name="btn_demo_stop">停止演示</string>
     <string name="demo_confirm_title">开始全自动演示？</string>
-    <string name="demo_confirm_body">这一轮里程序会替你做这些事：\n\n· 生成回复，并且替你点发送 —— 这是整套流程里唯一有对外后果、撤回不了的动作\n· 每个会话只回一条，回完自动切到下一个会话\n· 这个平台没有未读会话了，自动切到下一个平台\n· 最多发 %1$d 条，或跑 %2$d 分钟，到点自己停\n\n会话内容会真的发给对方。随时可以点「停止演示」。\n两个上限在 设置 → 高级 → 节奏护栏 里调。</string>
+    <string name="demo_confirm_body">这一轮里程序会替你做这些事：\n\n· 生成回复，并且替你点发送 —— 这是整套流程里唯一有对外后果、撤回不了的动作\n· 每个会话只回一条，回完自动切到下一个会话\n· 没会话了就停手 —— 右下角那个「下一个未读」箭头在，就还有未读；它不在就代表没有未读了。全程留在会话页，不回列表\n· 最多发 %1$d 条，或跑 %2$d 分钟，到点自己停\n\n会话内容会真的发给对方。随时可以点「停止演示」。\n两个上限在 设置 → 高级 → 节奏护栏 里调。</string>
     <string name="hint_delayed">「延时填」倒计时 5 秒后执行 —— 这段时间里切回目标 App、点一下输入框，让光标留在里面。切回来点按钮会让输入焦点丢失，这是本机唯一能保住焦点的方式。「下一个未读」会切换会话。</string>
     <string name="btn_settings">设置</string>
     <string name="btn_stop">停止</string>

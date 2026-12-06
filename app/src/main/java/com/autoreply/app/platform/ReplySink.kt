@@ -50,7 +50,7 @@ interface ReplySink {
      * 实现方必须：写入后延时回读确认；不一致时最多重试一次；
      * 仍然失败就退化成写剪贴板（用户长按粘贴），绝不能反复硬写。
      */
-    fun fill(text: String): FillResult
+    fun fill(text: String, replaceExisting: Boolean = false): FillResult
 
     /**
      * 填不进去时的兜底：放进剪贴板，由用户自己粘。

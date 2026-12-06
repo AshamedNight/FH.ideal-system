@@ -50,7 +50,10 @@ object TextWriter {
         com.autoreply.app.core.guard.EchoGuard.remember(text)
 
         val sink = AccessibilityReplySink(service, profile)
-        val fill = sink.fill(text)
+        // replaceExisting 必须真的传下去。原来只给了输入法那条通道，
+        // 无障碍通道一律"框里有内容就不覆盖" —— 于是断句的第二段在可读输入框的平台上
+        // 直接退到输入法（commit 乐观返回 true、却没上屏），表现为「第二句永远发不出去」。
+        val fill = sink.fill(text, replaceExisting)
         if (fill is FillResult.Ok) {
             return Outcome(true, false, "已写入输入框（未发送）")
         }

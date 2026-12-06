@@ -614,7 +614,7 @@ class CaptureService : AccessibilityService() {
     // 和连点的关系：**同一套心跳（batchStep），多了三个动作** ——
     //   1. 填完自己点发送；
     //   2. 一个会话只回一条，回完就走（连点会一直跟同一个人聊）；
-    //   3. 这个平台没未读了，自动切下一个平台（连点刻意不切）。
+    //   3. 「下一个未读」箭头不在（= 这个平台没未读了）就收工，不回列表。
     //
     // 为什么复用而不是另写一套循环：切会话、等渲染、验证"真的换过去了"、
     // 前台丢失重试 —— 这些坑连点已经踩完了，另写一份只会多一份不一致。
@@ -661,23 +661,16 @@ class CaptureService : AccessibilityService() {
     private var demoPendingSend = false
 
     /**
-     * 这一轮演示已经按过一次「返回」了。
+     * 刚填进输入框的那句话 —— 确认"发出去没有"的唯一硬证据。
      *
-     * 没有「下一个未读」按钮的平台（同城）要靠"回列表 → 点带红点的行"换会话，
-     * 回列表就是按返回。**一次流程只能按一次**：按完没到列表页说明这一下
-     * 没生效或者走到了别的页面，再按下去就一路退出 App 了 ——
-     * 那时候用户看到的是"程序自己把我的聊天关掉了"。
-     */
-    private var demoWentBack = false
-
-    /**
-     * 点发送**之前**消息列表里有几条我方消息。-1 = 没记。
+     * 原来用的是"我方消息条数变多了"。2026-12-06 真机：点到了表情键（不是发送键），
+     * 表情面板弹起把消息区顶得重排，`readMessages` 多读出一条 —— 条数+1，
+     * 于是日志写「已发出 1/30 条」，输入框里那句**还在**，对方一条都没收到。
      *
-     * 只给"读不到输入框内容"的平台用（有的平台把输入框整棵摘掉，`inputText` 返回 null）：
-     * 那种平台上"框变空"这条判据根本用不了，只能看"我方消息条数变多了"。
-     * 必须先读一次当基线 —— 事后拿绝对条数去比，列表一滚动就全乱。
+     * 条数是"读到的内容有几个"，文本是"读到的内容是不是我写的那句"。
+     * 只有后者能挡住这种假绿。
      */
-    private var demoOwnBefore = -1
+    private var demoDraftText = ""
 
     /**
      * 这一次发送确认已经看过几眼了。
@@ -1030,7 +1023,7 @@ class CaptureService : AccessibilityService() {
         demoServedAt = 0L
         demoTriedPkgs.clear()
         demoPendingSend = false
-        demoOwnBefore = -1
+        demoDraftText = ""
         demoPolls = 0
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
         demoRestTask?.let { mainHandler.removeCallbacks(it) }
@@ -1044,7 +1037,7 @@ class CaptureService : AccessibilityService() {
         batchResumeUntil = 0L
         logAuto(
             "演示开始：最多 $demoLimit 条 / ${cfg.demoMaxMinutes} 分钟。" +
-                "会替你点发送、自己切会话、没会话了切下一个平台。点「停止」立刻结束"
+                "会替你点发送、自己在会话页里切下一个。右下角「下一个未读」箭头不在就收工。点「停止」立刻结束"
         )
         // 上一句还在生成（往往是通知刚来）时说清现状：接下来主循环会在
         // "等上一步"上转一两圈。不写这一句，用户只会看到界面静止。
@@ -1092,11 +1085,10 @@ class CaptureService : AccessibilityService() {
         demoActive = false
         releaseDemoWakeLock()
         demoPendingSend = false
-        demoOwnBefore = -1
+        demoDraftText = ""
         demoPolls = 0
         demoServedPeer = ""
         demoServedAt = 0L
-        demoWentBack = false
         demoTriedPkgs.clear()
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
         demoRestTask?.let { mainHandler.removeCallbacks(it) }
@@ -1339,9 +1331,15 @@ class CaptureService : AccessibilityService() {
             return
         }
         // draft == null：这个平台把输入框摘掉了，读不到内容。**照点，但记一行** ——
-        // 不点的话这类平台永远演示不了；而"有没有字"事后还能用消息条数补证
-        // （见 demoAfterTap / demoOwnBefore）。
-        if (draft == null) logAuto("输入框读不到内容，按已填入处理（点完用消息条数确认）")
+        // 不点的话这类平台永远演示不了；而"有没有字"事后用**刚写进去的那句原文**
+        // 去消息区里找（见 demoAfterTap），不靠条数。
+        if (draft == null) {
+            logAuto("输入框读不到内容（这个平台的输入框不在无障碍树里），按已填入处理")
+            if (demoDraftText.isEmpty()) {
+                stopDemo("演示停下：读不到输入框，也不知道刚才写了什么，没法确认发出没有")
+                return
+            }
+        }
 
         val btn = NodeQuery.findSendButton(root, profile)
         var how = ""
@@ -1419,15 +1417,6 @@ class CaptureService : AccessibilityService() {
 
         demoPendingSend = true
         demoPolls = 0
-        demoOwnBefore = if (draft == null) {
-            // 读不到输入框：先数一下现在有几条我方消息。点完再数，
-            // 多一条就是发出去了。不先数基线的话，那条判据永远无从比较 ——
-            // SentTracker 走不通（它要求事先钉住待发文本，演示没有这一步）。
-            NodeQuery.readMessages(root, profile, scrollToBottom = false)
-                .count { !it.fromOther }
-        } else {
-            -1
-        }
         logAuto("已点发送（第 ${demoSent + 1}/$demoLimit 条，$how），等平台确认…")
         // 2.5 秒后看输入框：空了就是发出去了。
         // 不只看 SentTracker：它要等界面事件，而演示不能等着界面自己动。
@@ -1475,15 +1464,19 @@ class CaptureService : AccessibilityService() {
                 // 读不到输入框：退回"我方消息条数变多"这条判据。
                 // batchStep 也会走同一套，但演示不能等界面事件来叫醒自己 ——
                 // 有些平台发完消息不产生无障碍事件，干等下去就是永远。
-                val peer = NodeQuery.peerName(root, profile)
+                // **只认「消息区里出现了我刚写的那句」。**
+                //
+                // 不再数「我方消息 +1」：2026-12-06 真机，那一下点到了**表情键**
+                // （不是发送键），表情面板弹起把消息区顶得重排，readMessages
+                // 多读出一条 —— 条数 +1，日志写「已发出 1/30 条」，
+                // 输入框里那句还在，对方一条都没收到。条数是"读到了几条"，
+                // 文本才是"读到的是不是我写的那句"。
                 val messages = NodeQuery.readMessages(root, profile)
-                val ownNow = messages.count { !it.fromOther }
-                val tracker = com.autoreply.app.core.guard.SentTracker(this)
+                val lastOwn = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
+                val seen = demoDraftText.isNotEmpty() && lastOwn.isNotEmpty() &&
+                    com.autoreply.app.core.guard.GreetingProgress.similar(demoDraftText, lastOwn)
                 when {
-                    demoOwnBefore >= 0 && ownNow > demoOwnBefore ->
-                        demoConfirmSent("消息列表里多了一条我方消息")
-                    tracker.confirmIfSent(messages, peer, System.currentTimeMillis()) ->
-                        demoConfirmSent("消息列表出现了我方新气泡")
+                    seen -> demoConfirmSent("消息区出现了刚写的那句")
                     // 先多看几眼再换招：有的平台点完要三四秒才上屏，
                     // 一眼没看到就当失败，换招那一下会变成第二条一样的消息。
                     demoPolls < 2 -> {
@@ -1491,14 +1484,14 @@ class CaptureService : AccessibilityService() {
                         mainHandler.postDelayed({ demoAfterTap(attempt) }, 2_000L)
                     }
                     attempt < 2 -> {
-                        logAuto("没看到新消息，换一种方式点发送")
+                        logAuto("没看到刚写的那句上屏，换一种方式点发送")
                         demoDoSend(attempt + 1)
                     }
                     else -> {
                         demoPendingSend = false
                         stopDemo(
-                            "演示停下：输入框读不到内容，也没看到新消息，无法确认这条发出去了" +
-                                "（三种点法都试过了）"
+                            "演示停下：点了三次发送，消息区始终没出现「${demoDraftText.take(12)}…」—— " +
+                                "上面几行写着每次点的是哪儿，把它发我"
                         )
                     }
                 }
@@ -1602,16 +1595,11 @@ class CaptureService : AccessibilityService() {
             val leftNow = targetRoot()?.let { r -> pf?.let { NodeQuery.unreadLeft(r, it) } }
             val leftWhy = when {
                 leftNow != null && leftNow > 0 ->
-                    // 已经配了 listItem 的平台，回列表也点不到红点，多半是红点 id 变了。
-                    // 再说一句"去配 listItem"只会把人引到已经配好的地方。
-                    if (pf?.listItem?.isNotEmpty() == true)
-                        "顶栏还剩 $leftNow 条未读，但「下一个未读」和列表红点都没认出来 —— " +
-                            "「抓取界面」看一眼列表页，红点还是不是 profiles.json 里 listUnread 那个 id"
-                    else
-                        "顶栏还剩 $leftNow 条未读，但没找到「下一个未读」入口 —— " +
-                            "这个平台要回列表点带红点的那行（配 profiles.json 的 listItem / listUnread）"
+                    // 向量已经不看列表页了，顶栏是唯一还能说清"还有几条"的地方。
+                    "顶栏还剩 $leftNow 条未读，但「下一个未读」箭头没认出来 —— " +
+                        "「抓取界面」看一眼聊天页右下角那颗球，viewId 还是不是 profiles.json 里 nextUnread 那个"
                 leftNow != null -> "顶栏未读数是 0，确实没有未读了"
-                else -> "${all.size} 个平台都没找到「下一个未读」入口（这不等于真的没有未读）"
+                else -> "${all.size} 个平台都没找到「下一个未读」箭头（这不等于真的没有未读）"
             }
             logAuto("演示：$leftWhy —— 等 ${waitMs / 1000} 秒再看")
             demoRestTask?.let { mainHandler.removeCallbacks(it) }
@@ -1925,9 +1913,8 @@ class CaptureService : AccessibilityService() {
         // 真机 2026-12-05 用户看到的「草稿填了、没发出去、还直接退出了会话」
         // 就是这两件事叠在一起。
         if (!NodeQuery.hasComposer(root, profile)) {
-            // 到列表页了 —— 不管是怎么来的（自己按的返回、用户手动切、平台自己弹回），
-            // "这一轮已经按过返回"的标记就作废，下次没有入口时还能再按一次。
-            demoWentBack = false
+            // 到列表页了 —— 只可能是「开始演示时就停在列表上」或者用户自己切过去的。
+            // 运行中演示不再主动回列表（见 batchStep 尾部），所以这里只负责"进去"。
             val listRoots = allTargetRoots().filter { it.packageName?.toString() == profile.pkg }
                 .ifEmpty { listOf(root) }
             val row = listRoots.firstNotNullOfOrNull { NodeQuery.listUnreadRow(it, profile) }
@@ -1981,7 +1968,11 @@ class CaptureService : AccessibilityService() {
         // 场景：我的回复被拆成 2~3 段，第 1 段刚发出去，对方就说了新话。
         // 这时再把第 2 段填进去，答的是**上一句**，看起来像没在听。
         // 清空之后会针对对方的新话重新生成。
-        if (com.autoreply.app.core.guard.DraftQueue.size() > 0 &&
+        // 同一条保护（见 maybeAutoReplyOnChange）：填入后 8 秒内读到的那条
+        // "对方消息"多半就是生成时用的那条，不是新插话。
+        val justFilled = lastFillAt > 0L &&
+            SystemClock.elapsedRealtime() - lastFillAt < 8_000L
+        if (!justFilled && com.autoreply.app.core.guard.DraftQueue.size() > 0 &&
             messages.lastOrNull()?.fromOther == true
         ) {
             com.autoreply.app.core.guard.DraftQueue.clear()
@@ -2084,32 +2075,18 @@ class CaptureService : AccessibilityService() {
             }
             nextMiss = 0
 
-            // ---- 演示：没有「下一个未读」按钮 → 回列表，点下一个带红点的会话 ----
+            // ---- 演示：没有「下一个未读」箭头 → 这个平台就没有未读了 ----
             //
-            // 同城夜聊、心遇的真实形态就是这样：聊天页里**没有**"下一个未读"
-            // （同城那个 `#tv_next` 是悬浮球，只在平台觉得该给你快捷回复时才挂），
-            // 真实入口是回列表、点带红点的那一行。
-            //
-            // 只在 `listItem` 配了才做 —— 没配就没有"点哪一行"的判据，按返回
-            // 也只会让程序在列表页上瞎转。一次流程只按一次：按了没到列表页就停，
-            // 绝不连按（连按会一路退出 App）。
-            if (demoActive && !demoWentBack && profile.listItem.isNotEmpty()) {
-                demoWentBack = true
-                logAuto("这个平台没有「下一个未读」按钮 —— 按一次返回，回列表点未读会话")
-                if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
-                    stopDemo("演示停下：想按返回回列表，但返回动作没派发出去（检查无障碍手势权限）")
-                } else {
-                    mainHandler.postDelayed({ if (demoActive) batchStep() }, 900L)
-                }
-                return
-            }
-
-            // 演示：这个平台确实没有下一个未读了 → 切下一个平台。
-            //
-            // 放在 3 次重试**之后**：刚发完消息那一下按钮还没渲染出来，
-            // 立刻切平台会把"还有会话"的平台当成"没有"，白切一趟。
+            // 同城右下角那颗悬浮球（`#tv_next`）**本身就是未读的存在证明**：
+            // 还有别的未读会话它才挂出来，没有就消失。所以一直留在会话页、
+            // 用箭头换会话，**不回列表** —— 回列表要按一次返回，返回按多了
+            // 就直接退出 App；"程序把我的聊天关了"是最难解释的那种副作用
+            // （2026-12-06 用户明确要求：箭头不在就等于没有未读）。
             if (demoActive) {
-                demoRotatePlatform("当前平台没有下一个未读")
+                stopDemo(
+                    "演示结束：已发 $demoSent/$demoLimit 条。没有「下一个未读」箭头了 —— " +
+                        "这个平台用它表示还有未读，它不在就说明这一轮会话都处理完了"
+                )
                 return
             }
 
@@ -2243,6 +2220,11 @@ class CaptureService : AccessibilityService() {
             // 把"这条不用回"错报成"按钮坏了"，是最难查的一类假故障。
             // 正确动作是往下走（下一步会点「下一个未读」，没有就切平台）。
             // 只认 filled：copied（复制到剪贴板）时输入框还是空的，点了等于对着空框点。
+            // 记下**写进去的是哪句**：确认发出时拿它去消息区里找原文，
+            // 不靠"我方消息条数 +1"（那个会被重排/多读一条骗过）。
+            if ((result.filled || result.pending) && result.draft.isNotBlank()) {
+                demoDraftText = result.draft
+            }
             if (result.filled) {
                 armDemoSend()
             } else if (result.pending) {
@@ -2293,12 +2275,12 @@ class CaptureService : AccessibilityService() {
         when {
             draft == null -> {
                 // 容器在、读不到字（同城这种）。再等一轮，然后按"已填入"处理：
-                // demoDoSend 对 draft==null 是"照点 + 用消息条数确认"，
+                // demoDoSend 对 draft==null 是"照点 + 用**刚写的那句原文**去确认"，
                 // 它前面那道 hasComposer 闸门保证不会对着列表乱点。
                 if (attempt < 3) {
                     mainHandler.postDelayed({ demoAwaitFill(attempt + 1) }, 1_200L)
                 } else {
-                    logAuto("读不到输入框内容，按已填入处理（点完用消息条数确认）")
+                    logAuto("读不到输入框内容（这个平台的输入框不在无障碍树里），按已填入处理")
                     armDemoSend(0, 1_200L)
                 }
             }
@@ -2509,8 +2491,15 @@ class CaptureService : AccessibilityService() {
         )
         // 新的一段等于重新开始等发送，看门狗要重新计时
         if (batchActive) {
-            // 演示：下一段也是自己点发送，不是等人按
-            if (demoActive) armDemoSend() else armBatchWatchdog()
+            // 演示：下一段也是自己点发送，不是等人按。
+            // 同时把"刚写进去的是哪句"换成这一段 —— 不换的话，确认发出时
+            // 拿上一段的文本去找，永远找不到（于是重试、换招、最后停下）。
+            if (demoActive) {
+                if (res.written && next.isNotBlank()) demoDraftText = next
+                armDemoSend()
+            } else {
+                armBatchWatchdog()
+            }
         }
         // 队列里还有就为它排兜底。
         //
@@ -2576,7 +2565,13 @@ class CaptureService : AccessibilityService() {
         }
 
         // 对方插话 → 断句的后几段立刻作废（自动触发这条路也要，不能只写在连点里）
-        if (com.autoreply.app.core.guard.DraftQueue.size() > 0 &&
+        //
+        // **刚填完这几秒不算插话。** 填入本身就会改变界面，这个回调立刻重进一次，
+        // 那时读到的还是同一条旧消息 —— 不分青红皂白清队列，第 2 段就永远发不出去，
+        // 表现为「回复只剩半句」。2026-12-06 实测：填入后 231 毫秒就被清掉了。
+        val justFilled = lastFillAt > 0L &&
+            SystemClock.elapsedRealtime() - lastFillAt < 8_000L
+        if (!justFilled && com.autoreply.app.core.guard.DraftQueue.size() > 0 &&
             messages.lastOrNull()?.fromOther == true
         ) {
             com.autoreply.app.core.guard.DraftQueue.clear()

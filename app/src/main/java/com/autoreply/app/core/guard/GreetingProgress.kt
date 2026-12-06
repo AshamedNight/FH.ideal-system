@@ -160,7 +160,9 @@ class GreetingProgress(context: Context) {
         return null
     }
 
-    private companion object {
+    companion object {
+        // 不再 private：`similar` 现在有两个外部用户 —— 多发开场白的续发判据，
+        // 和演示「这条到底发出去没有」的确认（靠文本比，不靠消息条数）。
         const val SP_NAME = "greeting_progress"
         const val KEY_KEY = "key"
         const val KEY_NEXT = "next"
