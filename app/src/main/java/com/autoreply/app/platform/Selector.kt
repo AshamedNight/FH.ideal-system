@@ -188,6 +188,29 @@ data class PlatformProfile(
     val sendTapOffset: TapOffset? = null,
 
     /**
+     * 「发送键就在屏幕右缘、输入框那一行」—— 只有量过布局的平台才打开。
+     *
+     * 为什么需要它（2026-12-06 真机，同城）：
+     * 输入框**空着**时 `ll_edit_input` 里是「输入框 | 发送键」两个子节点，
+     * 发送键 `FrameLayout [924,1928,1044,2042]` 还老老实实挂在树里；
+     * 一旦框里**有字**，输入行变成「输入框 | 表情 | 发送」，发送键在树里
+     * 退化成一个 0×0 的 `View`（dump 里只剩 `View [0,0,0,0] hidden`）——
+     * 于是 `sendAnchor` 找不到任何"贴右缘的方块"，`sendTapOffset` 那条比例
+     * 又因为输入框右缘从 915 缩到 756 而算到 (825,1985) = **表情键的中心**。
+     * 点下去弹表情面板：手势派发成功、日志全绿、框里那句还在。
+     *
+     * 打开后 `NodeQuery.sendEdgePoint` 只认两条，且都不依赖节点树：
+     *   · y = 输入框那一行的垂直中心（输入框容器读得到）
+     *   · x = 屏幕右缘往左 10%（发送键永远是这一排的最后一个）
+     * 1080 宽算出来是 (972, 1985)：两次 dump 里发送键中心分别是 984 / 约 965，
+     * 都在按钮里面；而表情键 [765..885] 在旁边，够不着。
+     *
+     * **这是全项目唯一按屏幕比例猜的落点**，猜错就是当着人点到别处，
+     * 所以默认关闭、只给量过布局的平台打开（同城）。
+     */
+    val sendEdgeTap: Boolean = false,
+
+    /**
      * 对方昵称（聊天页顶栏的标题）。
      *
      * **只用于区分会话，不用于内容判断。** 为什么必须有它：
@@ -301,6 +324,7 @@ object Profiles {
                         )
                     },
                     peerName = o.selectors("peerName"),
+                    sendEdgeTap = o.optBoolean("sendEdgeTap", false),
                     clipboardPreferred = o.optBoolean("clipboardPreferred", false),
                     readFallback = o.optBoolean("readFallback", false),
                     areaTop = o.selectors("areaTop"),

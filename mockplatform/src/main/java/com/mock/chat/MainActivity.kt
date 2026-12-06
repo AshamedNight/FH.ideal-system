@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -65,6 +66,7 @@ class MainActivity : Activity() {
     private var sending = false
     /** 发送键做成「自绘」的样子：无 id、无文案、无 desc，只剩一块矩形（同城的真身）。 */
     private var customSend = false
+    private var hiddenSend = false
 
     private lateinit var title: TextView
     private lateinit var listHolder: LinearLayout
@@ -95,6 +97,11 @@ class MainActivity : Activity() {
             intent.getBooleanExtra("customSend", false)
         } else {
             prefs().getBoolean("custom_send", false)
+        }
+        hiddenSend = if (intent?.hasExtra("hiddenSend") == true) {
+            intent.getBooleanExtra("hiddenSend", false)
+        } else {
+            prefs().getBoolean("hidden_send", false)
         }
         setContentView(buildUi())
         load()
@@ -223,13 +230,43 @@ class MainActivity : Activity() {
         sendBtn.minHeight = dp(40)
         sendBtn.isClickable = true
         sendBtn.isFocusable = true
-        sendBtn.setOnClickListener { doSend() }
+        // 用 OnTouchListener 而不是 OnClickListener —— OnClick 会把 clickable 打开，
+        // 而 `hiddenSend` 恰好要一个"不宣称可点"的控件（见 applySendLook）。
+        sendBtn.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_UP) doSend()
+            true
+        }
+        // `hiddenSend` 时把上报给无障碍的矩形改成 0×0 —— 这是同城「框里有字」的**真形态**：
+        // 那块「发送」在屏幕上照画、照点，节点树里却只剩 `View [0,0,0,0] hidden`。
+        //
+        // 为什么非要在**矩形**上做手脚：主 App 的 `sendAnchor` 靠"矩形失效就丢掉"
+        // 把这类节点排掉（`right <= left`），排完才是「屏幕右缘那一行」那条路。
+        // 只要矩形是真的，锚点就总能命中，`sendEdgePoint` 在沙盒里永远走不到 ——
+        // 而那条路正是真机上唯一能用的那条，不验一遍等于没写。
+        //
+        // 放在 delegate 里而不是改可见性：可见性一变控件就不画了，
+        // 而真机那块按钮是**在的**，只是它不告诉无障碍自己在哪。
+        sendBtn.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(
+                host: View,
+                info: android.view.accessibility.AccessibilityNodeInfo,
+            ) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                if (hiddenSend) {
+                    info.setBoundsInScreen(android.graphics.Rect(0, 0, 0, 0))
+                }
+            }
+        }
         applySendLook()
         inputRow.addView(sendBtn, LinearLayout.LayoutParams(WRAP, WRAP))
         col.addView(inputRow, LinearLayout.LayoutParams(MATCH, WRAP))
 
-        // 悬浮的「下一个未读」。真平台本来就有这个入口（同城 #tv_next），
+        // 悬浮的「下一个未读」。真平台本来就有这个入口（同城右下角那颗 `>>` 球），
         // 主 App 的会话轮转**只会**点它 —— 没有它，演示只能在一个会话里打转。
+        //
+        // **位置必须是右下角。** 2026-12-06 用户指出：真机上这颗球永远浮在
+        // 输入区上方、屏幕右侧（同一位置还会轮播广告）；原来沙盒把它摆在右上角，
+        // 于是"按位置找它"这条在沙盒里永远验不出来。
         nextBtn = TextView(this)
         nextBtn.id = Skin.nextId
         nextBtn.text = Skin.NEXT_TEXT
@@ -241,8 +278,9 @@ class MainActivity : Activity() {
         nextBtn.isClickable = true
         nextBtn.setOnClickListener { openNextUnread() }
         val np = FrameLayout.LayoutParams(WRAP, WRAP)
-        np.gravity = Gravity.TOP or Gravity.END
-        np.topMargin = dp(56)
+        // 右下角、压在输入区上方 —— 和真机那颗球同一片区域
+        np.gravity = Gravity.BOTTOM or Gravity.END
+        np.bottomMargin = dp(160)
         np.rightMargin = dp(10)
         root.addView(nextBtn, np)
 
@@ -480,7 +518,9 @@ class MainActivity : Activity() {
         }
         if (slow) {
             sending = true
-            sendBtn.text = "发送中…"
+            // hiddenSend 时不能往上写文案：一有字它就又变成"重要节点"、
+            // 又回到无障碍树里 —— 那个开关立刻失效，主 App 又走回锚点那条路。
+            if (!hiddenSend) sendBtn.text = "发送中…"
             main.postDelayed({
                 sending = false
                 applySendLook()
@@ -531,7 +571,23 @@ class MainActivity : Activity() {
      * 它一旦退化回"写死的比例"，在假平台上照样能点中，只有真机才点空。
      */
     private fun applySendLook() {
-        prefs().edit().putBoolean("custom_send", customSend).apply()
+        prefs().edit()
+            .putBoolean("custom_send", customSend)
+            .putBoolean("hidden_send", hiddenSend)
+            .apply()
+        // **对无障碍不可见** —— 同城"框里有字"时就是这样：屏幕上那块紫色
+        // 「发送」明明在，节点树里只剩 `View [0,0,0,0] hidden`。
+        // 主 App 对这种情况只能按屏幕右缘量（NodeQuery.sendEdgePoint）；
+        // 没有这个开关，那条路在沙盒里永远走不到（节点在树里，锚点总能命中）。
+        //
+        // 具体做法在 sendBtn 的 accessibilityDelegate 里 —— 把上报的矩形报成 0×0。
+        // 试过两条不管用的路，写在这里省下一次重复：
+        //   · `importantForAccessibility = NO / NO_HIDE_DESCENDANTS` → 节点照样在树里；
+        //   · 关掉 clickable、清空文案 → 也照样在。
+        // 而主 App 的锚点真正的判据是"矩形失效就丢掉"，所以要在**矩形**上动手。
+        sendBtn.isClickable = !hiddenSend
+        sendBtn.isFocusable = !hiddenSend
+        if (hiddenSend) customSend = true
         if (customSend) {
             sendBtn.id = View.NO_ID
             sendBtn.text = ""
@@ -557,6 +613,7 @@ class MainActivity : Activity() {
             "恢复出厂种子（清掉全部会话）",
             "按真实 dump 重建界面：${onOff(sceneOn)}（切换）",
             "发送键无 id / 无文案（模拟同城自绘）：${onOff(customSend)}（切换）",
+            "发送键对无障碍不可见（模拟同城「框里有字」）：${onOff(hiddenSend)}（切换）",
         )
         AlertDialog.Builder(this)
             .setTitle("沙盒控制台 · " + Skin.LABEL)
@@ -597,6 +654,10 @@ class MainActivity : Activity() {
             10 -> toggleScene()
             11 -> {
                 customSend = !customSend
+                applySendLook()
+            }
+            12 -> {
+                hiddenSend = !hiddenSend
                 applySendLook()
             }
         }

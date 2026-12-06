@@ -24,21 +24,42 @@
 x = 1080 + 0.66×150 = 1179 → 夹回屏幕右缘 1079，正好落在
 输入框和按钮之间那 11px 的空隙里。**这就是本脚本要盯住的东西。**
 
+## 2026-12-06 第二轮：框里有字时，那一行会多出个表情键
+
+用户后来又抓了一份**填了回复**的页（`dumps/同城聊天页-有字.txt`）：
+
+    ll_edit_input              [0,1895,1080,2045]
+      all_et_content_container [135,1925,756,2030]    ← 输入框缩窄了 159px
+      FrameLayout              [765,1928,885,2042]    ← 表情键（这一份里才出现）
+      View                     [0,0,0,0] hidden       ← 发送键退化成 0×0，树里点不到
+
+于是：`sendAnchor` 一个候选都没有（表情键过不了"贴右缘"那条），
+旧比例算出来 x = 756 + 0.66×105 = 825 → **表情键正中心**。
+点下去弹表情面板：手势派发成功、日志全绿、框里那句还在 —— 用户看到的就是"填了不发送"。
+
+所以同城改用 `sendEdgeTap`：x = 屏宽 × 0.90 = 972，y = 输入框那一行的中心 1985。
+这一节就是钉住这三点：
+  · 新 dump 上 `sendAnchor` 必须返回 **None**（不许退化成表情键）
+  · 旧比例点 (825,1985) 必须**落在表情键里**（反证旧配置就是元凶）
+  · 新落点必须**在表情键右边、且在发送键那一段里**
+
 ## 判据分两层
 
-1. **离线复刻**：把 `inputBox` / `sendAnchor` 的算法用 Python 重写一遍，
-   喂同城的真机 dump，要求选中的矩形**就是**那个 FrameLayout，中心 (984,1985)。
-   同时算出"如果基准取整行容器"的点，要求它**在按钮外** —— 证明这条判据不是自娱自乐。
+1. **离线复刻**：把 `inputBox` / `sendAnchor` / `sendEdgePoint` 的算法用 Python 重写一遍，
+   喂两份同城真机 dump，要求选中的矩形/坐标就是那个按钮，**并且反例必须点空**。
 2. **接线**：Kotlin 里那个函数是不是真的按这个顺序、这个条件在跑
    （只查名字存在 = 没查，这是本项目已经踩过四次的坑）。
 
 ## 反向验证（写完必须做过，否则等于没写）
 
     a. 把 sendAnchor 的 `cursor = cursor.parent` 删掉 → 找不到兄弟，返回 null
-    b. 把 sendTapPoint 的基准从 inputBox 换回 firstMatch → 用整行容器，点空
-    c. 把 sendTarget 里 sendAnchor / sendTapOffset 的顺序对调 → 退回比例优先
-    d. 把 demoAfterTap 里的 demoPolls 判断删掉 → 一眼没清空就重点一次（两条一样的话）
-    e. 把 IME 的 IME_ACTION_SEND 判据去掉 → 多行输入框里 insert 一个换行
+    b. 把 sendEdgePoint 的 y 从输入框中心改成 `screen.height * 0.5` → 点到半屏
+    c. 把 sendTarget 里 sendAnchor / sendEdgePoint 的顺序对调 → 表情键先被点到
+    d. 把 demoDoSend 的 `if (profile.sendEdgeTap) null else findSendButton` 去掉
+       → 又回到"文案兜底命中别的节点、把会话点走"
+    e. 把 demoAfterTap 开头的 hasComposer 判断删掉 → 点走了会话还在说"已发出"
+    f. 把 demoAfterTap 里的 demoPolls 判断删掉 → 一眼没清空就重点一次（两条一样的话）
+    g. 把 IME 的 IME_ACTION_SEND 判据去掉 → 多行输入框里 insert 一个换行
 """
 
 import io
@@ -58,9 +79,16 @@ CAPTURE = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/capture/Captur
 IME = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/ime/AutoReplyImeService.kt")
 PROFILES = os.path.join(ROOT, "app/src/main/assets/profiles.json")
 DUMP = os.path.join(ROOT, "dumps", "同城聊天页.txt")
+# 2026-12-06 第二轮真机：输入框里**填着回复**时抓的那一份（多出个表情键，
+# 发送键在树里退化成 0×0）。这份是 sendEdgeTap 的唯一依据。
+DUMP_FILLED = os.path.join(ROOT, "dumps", "同城聊天页-有字.txt")
 
 ok_n = 0
 bad_n = 0
+
+# 落点比例：从 NodeQuery.kt 里读，读不到就用一个必然不对的值，让判据当场红。
+_m = re.search(r"EDGE_TAP_X_RATIO\s*=\s*([0-9.]+)f", read(NODEQ) if os.path.exists(NODEQ) else "")
+EDGE_RATIO = float(_m.group(1)) if _m else -1.0
 
 
 def ok(msg):
@@ -268,6 +296,27 @@ def tap_point(box, off, screen):
     return (min(max(x, 1), max_x), min(max(y, 1), max_y))
 
 
+def edge_point(box, screen, ratio=None):
+    """NodeQuery.sendEdgePoint 的 Python 版：x 取屏宽比例，y 跟着输入框走。
+
+    ratio 从 .kt 源码里读（EDGE_TAP_X_RATIO），**不手抄** ——
+    手抄的常量改了源码也不会红，这条判据就成了摆设。
+    """
+    if ratio is None:
+        ratio = EDGE_RATIO
+
+    x = screen.box[0] + screen.width * ratio
+    y = (box.box[1] + box.box[3]) / 2.0
+    x = min(max(x, screen.box[0] + 1), screen.box[2] - 1)
+    y = min(max(y, screen.box[1] + 1), screen.box[3] - 1)
+    return (x, y)
+
+
+def point_in(pt, box):
+    """点是不是落在这个矩形里。"""
+    return box[0] <= pt[0] <= box[2] and box[1] <= pt[1] <= box[3]
+
+
 def main():
     nodeq = strip_comments(read(NODEQ))
     cap = strip_comments(read(CAPTURE))
@@ -310,15 +359,19 @@ def main():
             bad("锚点中心 (%.0f,%.0f) 偏离 dump 里的按钮中心 (984,1985)" % (ax, ay))
 
     # 比例兜底：基准是本体 → 落在按钮里；基准是整行 → 落在按钮外
-    off = fox.get("sendTapOffset") or {}
+    #
+    # 0.66/0.07 已经**从配置里撤掉了**（它在"框里有字"的新布局上会点到表情键，
+    # 见下面第 2 节）。这里仍然按这对历史值算一遍，是因为它是这次故障的坐标 ——
+    # 留着能证明"当时的配置在当时的 dump 上是对的，坏在布局变了"。
+    off = {"dx": 0.66, "dy": 0.07}
     px, py = tap_point(box, off, root)
     if anchor is not None:
         l, t, r, b = anchor.box
         inside = l <= px <= r and t <= py <= b
         if inside:
-            ok("比例兜底 (%.0f,%.0f) 也落在按钮内（dx/dy 没跑偏）" % (px, py))
+            ok("空框那份 dump 上，0.66/0.07 落在按钮内（%.0f,%.0f）—— 当时没问题" % (px, py))
         else:
-            bad("比例兜底 (%.0f,%.0f) 落在按钮 [%d,%d,%d,%d] 外" % (px, py, l, t, r, b))
+            bad("空框那份 dump 上 0.66/0.07 就点空了（%.0f,%.0f）" % (px, py))
     row = next((n for n in nodes if n.vid == "ll_edit_input"), None)
     if row is None:
         bad("dump 里没有 ll_edit_input：这条反例没有依据")
@@ -332,13 +385,74 @@ def main():
             ok("拿整行容器当基准 → (%.0f,%.0f) 落在按钮外 + 屏幕右缘，"
                "正对 2026-12-06 那次「已点发送、什么都没发」" % (rx, ry))
 
-    # ---- 2. 真机的真实形态：输入框右边排着三个键 ----
+    # ---- 2. 填了字的那一份：表情键挤进来，发送键从树里消失 ----
+    #
+    # 这一节是本轮真正的修复依据。"按键不在树里"和"按键在树里但宽度变了"
+    # 是两种完全不同的故障，前者靠 anchor 永远救不回来，只能按屏幕右缘量。
+    print("== 2. 有字那一份 dump：落点必须在表情键右边 ==")
+    if not os.path.exists(DUMP_FILLED):
+        bad("没有 dumps/同城聊天页-有字.txt：sendEdgeTap 没有依据（这份是用户 2026-12-06 抓的）")
+    else:
+        fnodes = parse_dump(DUMP_FILLED)
+        froot = fnodes[0]
+        fbox = input_box(fnodes, froot, fox)
+        if fbox is None:
+            bad("「有字」dump 上找不到输入框：input 选择器和真机对不上")
+            return 1
+        if abs(fbox.width - 621) > 2:
+            bad("「有字」dump 的输入框取错了：宽 %d，dump 里本体是 621"
+                "（[135,1925,756,2030]）" % fbox.width)
+        else:
+            ok("「有字」dump：输入框本体宽 621（比空框时窄了 159 —— 表情键挤进来了）")
+
+        emoji = next((n for n in fnodes if n.box == (765, 1928, 885, 2042)), None)
+        if emoji is None:
+            bad("「有字」dump 里没有那个表情键 [765,1928,885,2042]：反证没有依据")
+        fanchor = send_anchor(fnodes, froot, fox)
+        if fanchor is None:
+            ok("「有字」dump：sendAnchor 返回空（表情键过不了「贴右缘」那条，没被当成发送键）")
+        elif emoji is not None and fanchor.box == emoji.box:
+            bad("「有字」dump：sendAnchor 选中了表情键 %s —— 点下去是弹表情面板" % (fanchor.box,))
+        else:
+            bad("「有字」dump：sendAnchor 选中了 %s，而这一份里发送键根本不在树里"
+                "（真身是 0×0 的 View），它只可能是别的东西" % (fanchor.box,))
+
+        # 反证：旧比例在新布局上正好落到表情键中心
+        fx, fy = tap_point(fbox, off, froot)
+        if emoji is not None and point_in((fx, fy), emoji.box):
+            ok("反证：旧比例 0.66/0.07 在新布局上算到 (%.0f,%.0f)，正落在表情键 %s 里 —— "
+               "「填了不发送」就是这么来的" % (fx, fy, emoji.box))
+        else:
+            bad("旧比例 (%.0f,%.0f) 居然没落在表情键 %s 上 —— "
+                "这份 dump 证明不了「旧配置点到表情键」" %
+                (fx, fy, emoji.box if emoji else "?"))
+
+        # 新落点：必须在表情键右边，且在发送键那一段里
+        ex, ey = edge_point(fbox, froot)
+        if emoji is not None and ex <= emoji.box[2]:
+            bad("sendEdgeTap 落点 x=%.0f 没越过表情键右缘 %d —— 还是会点到表情" %
+                (ex, emoji.box[2]))
+        elif not (900 <= ex <= 1044):
+            bad("sendEdgeTap 落点 x=%.0f 不在发送键那一段 [900..1044] 里" % ex)
+        elif not (fbox.box[1] <= ey <= fbox.box[3]):
+            bad("sendEdgeTap 落点 y=%.0f 不在输入框那一行 [%d..%d] 里"
+                % (ey, fbox.box[1], fbox.box[3]))
+        else:
+            ok("sendEdgeTap 落点 (%.0f,%.0f)：在表情键右边、在发送键那一段里、"
+               "和输入框同高" % (ex, ey))
+        if fox.get("sendEdgeTap") is not True:
+            bad("profiles.json 里同城没打开 sendEdgeTap：上面那些判据跑的是一个不存在的配置")
+        else:
+            ok("同城 profiles.json：sendEdgeTap = true，sendTapOffset 已撤（%s）"
+               % ("还留着" if "sendTapOffset" in fox else "没留"))
+
+    # ---- 3. 真机的真实形态：输入框右边排着三个键 ----
     #
     # 同城 dump 那一份里，输入框右边**只有**发送键，所以"取最近的"恰好也对。
     # 真机不是这样：2026-12-06 截图里输入区是「输入框 | 表情 | 加号 | 发送」，
     # 取最近的必然选中表情键 —— 点下去弹出表情面板，一条消息都没发出去。
     # 这一段就是给那种形态钉的判据。
-    print("== 2. 合成界面：输入框右边排着表情 / 加号 / 发送 ==")
+    print("== 3. 合成界面：输入框右边排着表情 / 加号 / 发送 ==")
     three = """
 # 合成：一排三个键
 FrameLayout [0,0,1080,2248]
@@ -374,8 +488,8 @@ FrameLayout [0,0,1080,2248]
             ok("反证：「取最近」选中 %s（表情键）—— 正是真机弹表情面板那一下"
                % tnear.vid)
 
-    # ---- 3. Kotlin 接线：只查名字不算 ----
-    print("== 3. 接线（函数体里的顺序和条件）==")
+    # ---- 4. Kotlin 接线：只查名字不算 ----
+    print("== 4. 接线（函数体里的顺序和条件）==")
     ib = func_body(nodeq, "inputBox") or ""
     if not ib:
         bad("NodeQuery.inputBox 不存在：发送落点又回到「随手取第一个命中」")
@@ -410,11 +524,28 @@ FrameLayout [0,0,1080,2248]
     if not st:
         bad("NodeQuery.sendTarget 不存在：调用方又要自己拼「先树里找、再按比例」")
     else:
-        e = seq(st, "sendAnchor(root, profile)", "profile.sendTapOffset")
+        e = seq(st, "sendAnchor(root, profile)", "sendEdgePoint(root, profile)",
+                "profile.sendTapOffset")
         if e:
-            bad("sendTarget 的顺序反了（缺 %r）：比例优先 = 按钮一变宽就点空" % e)
+            bad("sendTarget 的顺序不对（缺 %r）：三档必须是 树里的方块 → 屏幕右缘那一行 "
+                "→ 旧的比例" % e)
         else:
-            ok("sendTarget：先找树里的方块，再退回比例")
+            ok("sendTarget：先找树里的方块，再退回屏幕右缘那一行，最后才是比例")
+
+    ep = func_body(nodeq, "sendEdgePoint") or ""
+    if not ep:
+        bad("NodeQuery.sendEdgePoint 不存在：同城框里有字时发送键不在树里，只能按屏幕右缘量")
+    elif "profile.sendEdgeTap" not in ep:
+        bad("sendEdgePoint 没有按平台开关：所有平台都会被按屏幕比例猜一个点，点错了没处说理")
+    elif "inputBox(root, profile)" not in ep or "b.exactCenterY()" not in ep:
+        bad("sendEdgePoint 的 y 没跟着输入框走：键盘弹起/消息上屏一挪就点到别处"
+            "（必须取 inputBox 的 exactCenterY）")
+    elif "EDGE_TAP_X_RATIO" not in ep:
+        bad("sendEdgePoint 的 x 不是屏幕右缘比例：写死 972 换分辨率就偏")
+    elif not (0.80 <= EDGE_RATIO <= 0.97):
+        bad("EDGE_TAP_X_RATIO=%.2f 不在 0.80~0.97 之间：往左会点表情键、往右出屏幕" % EDGE_RATIO)
+    else:
+        ok("sendEdgePoint：按平台开关 + y 跟输入框 + x 走屏幕右缘比例（%.2f）" % EDGE_RATIO)
 
     tp = func_body(nodeq, "sendTapPoint") or ""
     if "inputBox(root, profile)" not in tp:
@@ -422,22 +553,38 @@ FrameLayout [0,0,1080,2248]
     elif "profile.sendTapOffset ?: return null" not in tp:
         bad("sendTapPoint 没配 sendTapOffset 时应该明确返回 null")
     else:
-        ok("sendTapPoint：基准走 inputBox，没配就返回 null")
+        ok("sendTapPoint（旧的比例兜底）：基准走 inputBox，没配就返回 null")
 
     send = func_body(cap, "demoDoSend") or ""
     if "NodeQuery.sendTarget(root, profile)" not in send:
         bad("demoDoSend 没换成 sendTarget：还是那条会点空的旧路")
     elif "target.label" not in send:
         bad("demoDoSend 点完没把落点写进日志：下次还得靠猜")
+    elif "NodeQuery.describeAt(root, target.x, target.y)" not in send:
+        bad("demoDoSend 只写了坐标，没写「那个位置压着什么」："
+            "点歪了还是分不清落在表情键还是空处")
+    elif ("if (profile.sendEdgeTap) null else "
+          "NodeQuery.findSendButton(root, profile)") not in send:
+        bad("demoDoSend 在 sendEdgeTap 的平台上仍然先走文案兜底："
+            "同城的发送键不在树里，兜底只会命中别的东西（真机上那一下把会话点走了）")
     elif "ACTION_CLICK" not in send:
         bad("demoDoSend 只有坐标手势一种注入方式：只认点击回调的自绘控件点不动")
     elif "performSendAction()" not in send:
         bad("demoDoSend 没有第三条路（输入法发送动作）：前两种都没反应时只能停")
     else:
-        ok("demoDoSend：树里找方块 → 坐标点 / 节点点击 / 输入法发送，三档都接了")
+        ok("demoDoSend：量过的平台直接点右缘 → 坐标点 / 节点点击 / 输入法发送，三档都接了")
 
     at = func_body(cap, "demoAfterTap") or ""
-    if "demoPolls" not in at:
+    has_c = "NodeQuery.hasComposer(root, profile)" in at
+    e = seq(at, "NodeQuery.hasComposer(root, profile)",
+            "NodeQuery.inputText(root, profile)")
+    if not has_c:
+        bad("demoAfterTap 没查「还在不在聊天页」：点走了会话还会说已发出")
+    elif e:
+        bad("demoAfterTap 里 hasComposer 必须排在读输入框之前（缺 %r）" % e)
+    elif "那一下把会话点走了" not in at:
+        bad("demoAfterTap 停下来的那句话没说清是「会话被点走了」：用户分不清是没发还是点歪了")
+    elif "demoPolls" not in at:
         bad("demoAfterTap 没有「多看几眼」：一眼没清空就重点一次 = 对方收到两条一样的话")
     else:
         e = seq(at, "demoPolls < 2", "demoDoSend(attempt + 1)")
@@ -445,7 +592,17 @@ FrameLayout [0,0,1080,2248]
             bad("demoAfterTap 里「再看一眼」必须排在「换一种点法」之前（缺 %r）；"
                 "反过来的话，平台慢一点就会连发两条" % e)
         else:
-            ok("demoAfterTap：先多等两拍，确认没反应才换招")
+            ok("demoAfterTap：先确认还在聊天页 → 再看几眼 → 才换招")
+
+    # 演示的"已发出"不许走条数判据 —— 这是 2026-12-06 那次假绿的根因。
+    mo = func_body(cap, "maybeAutoReplyOnChange") or ""
+    if "if (demoActive) sentByText else (sentByCount || sentByText)" not in mo:
+        bad("演示的「已发出」又退回条数判据了：表情面板弹起把消息区顶得重排 → 条数 +1 → "
+            "日志写「已发出」、对方一个字都没收到（2026-12-06 真机原样）")
+    elif "if (demoPendingSend) demoConfirmSent(\"消息区出现了刚写的那句\")" not in (func_body(cap, "onBatchSent") or ""):
+        bad("onBatchSent 的演示分支没写上「是文本命中的」—— 日志会说不清这条凭什么算发出")
+    else:
+        ok("演示只认文本判据（条数判据只服务连点）")
 
     if "demoOwnBefore" in cap:
         bad("CaptureService 里还留着「我方消息 +1」这条确认判据：消息区一重排就会多读出一条，"
@@ -461,8 +618,8 @@ FrameLayout [0,0,1080,2248]
     if "GLOBAL_ACTION_BACK" in cap or "demoWentBack" in cap:
         bad("演示还在按返回回会话列表：用户明确要求不要切列表"
             "（右下角箭头不在 = 没有未读，一直在会话页里换就行）")
-    elif "没有「下一个未读」箭头了" not in bs:
-        bad("batchStep 没把「箭头不在 = 这一轮结束」说出来：会白等到超时")
+    elif "找不到「下一个未读」入口" not in bs:
+        bad("batchStep 没把「找不到箭头 = 这一轮结束」说出来：会白等到超时")
     else:
         ok("演示不回列表：箭头不在就结束，一直在会话页里换会话")
 
@@ -491,14 +648,14 @@ FrameLayout [0,0,1080,2248]
     else:
         ok("同城的 _note 记下了：锚点优先、比例兜底、基准只能是输入框本体")
 
-    # ---- 4. 断句的第二段：replaceExisting 是不是真的接到了无障碍那条通道 ----
+    # ---- 5. 断句的第二段：replaceExisting 是不是真的接到了无障碍那条通道 ----
     #
     # TextWriter 有两条通道（无障碍 / 输入法）。`replaceExisting` 原来只给输入法那条，
     # 无障碍那条一律"框里有内容就不覆盖" —— 于是第二段被推给输入法，
     # 而输入法的 commit 是**乐观返回**：报"已写入"，字没上屏，
     # 下一轮读到空框 → 演示停在「输入框是空的，没敢点发送」。
     # 2026-12-06 本机实测就是这样丢的第二句。
-    print("== 4. 断句第二段：replaceExisting 真的接上了吗 ==")
+    print("== 5. 断句第二段：replaceExisting 真的接上了吗 ==")
     sink_if = strip_comments(read(os.path.join(
         ROOT, "app/src/main/java/com/autoreply/app/platform/ReplySink.kt")))
     if "fun fill(text: String, replaceExisting: Boolean" not in sink_if:

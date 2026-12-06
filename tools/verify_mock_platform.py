@@ -348,6 +348,26 @@ def main():
     else:
         bad("来历不明的场景：%s（测试数据生成的？）" % ", ".join(stray))
 
+    # 14. 必须能复现「发送键在树里、但矩形是 0×0」（同城「框里有字」的真形态）。
+    #
+    # 主 App 对这种情况只能按屏幕右缘量（NodeQuery.sendEdgePoint）。沙盒不给这个态，
+    # 那条路在本机就永远走不到 —— 而它正是真机上唯一能用的那条。
+    # 试过两条不管用的路（importantForAccessibility / 关掉 clickable），
+    # 都不影响节点是否出现；真正能被主 App 判掉的是**矩形失效**。
+    if "setBoundsInScreen(android.graphics.Rect(0, 0, 0, 0))" in main_kt:
+        ok("沙盒能把发送键的上报矩形压成 0×0（复刻同城「框里有字」）")
+    else:
+        bad("沙盒没有把发送键的矩形压成 0×0 这条路 —— sendEdgePoint 在真机上唯一的"
+            "指望，在本机永远验不到")
+    if re.search(r'hasExtra\("hiddenSend"\)', main_kt) and 'hiddenSend = !hiddenSend' in main_kt:
+        ok("hiddenSend 既能从 am start 注入，也能在控制台里切换")
+    else:
+        bad("hiddenSend 缺注入入口或控制台开关：跑一遍就得改一次代码")
+    if (pa.get("sendEdgeTap") is True):
+        ok("假平台A 打开了 sendEdgeTap（否则锚点命中，右缘那条路走不到）")
+    else:
+        bad("假平台A 没开 sendEdgeTap —— 满屏节点下锚点总能命中，sendEdgePoint 永远不跑")
+
     if fail:
         print()
         print("沙盒接缝有 %d 处对不上。" % fail)

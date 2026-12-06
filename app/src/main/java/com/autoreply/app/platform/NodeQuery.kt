@@ -1819,19 +1819,99 @@ object NodeQuery {
     }
 
     /**
-     * 演示点发送用哪一个点：**先找树里的方块，再退回量出来的比例**。
+     * 演示点发送用哪一个点：**先找树里的方块 → 再退回"屏幕右缘那一行" → 最后才是旧的比例**。
      *
      * 顺序不能反。比例是"某一张 dump 上量出来的"，一旦这个平台换了按钮宽度
      * （空框时是图标、有字时是"发送"两个字），比例就偏了；而树里那个方块
-     * 每次都是现读的，永远落在按钮上。
+     * 每次都是现读的，永远落在按钮上。同城 2026-12-06 就是这么栽的：
+     * 框里一有字，输入行多出个表情键，输入框右缘从 915 缩到 756 ——
+     * 0.66/dx 算出来的点正好挪到表情键中心上。
      *
-     * 两边都拿不到才返回 null —— 那时候调用方会停，不会瞎点。
+     * 三档都拿不到才返回 null —— 那时候调用方会停，不会瞎点。
      */
     fun sendTarget(root: AccessibilityNodeInfo, profile: PlatformProfile): SendTarget? {
         sendAnchor(root, profile)?.let { return it }
+        sendEdgePoint(root, profile)?.let { return it }
         val off = profile.sendTapOffset ?: return null
         val point = sendTapPoint(root, profile) ?: return null
         return SendTarget(point.x, point.y, "画出来的点（sendTapOffset ${off.dx}/${off.dy}）")
+    }
+
+    /** 屏幕右缘那一行的落点：x 取屏宽的 0.90，正好是 1080 宽下 (972, …)。 */
+    private const val EDGE_TAP_X_RATIO = 0.90f
+
+    /**
+     * 「发送键就在屏幕右缘、输入框那一行」的落点 —— 树里连方块都找不到时的最后一招。
+     *
+     * 完整来历见 [PlatformProfile.sendEdgeTap] 的说明。这里只说两条判据为什么稳：
+     *   · **y 跟着输入框走**，不用屏幕比例 —— 键盘弹起、消息上屏都会挪动输入行，
+     *     而输入框容器在树里、每次现读，所以这一半永远是对的。
+     *   · **x 取屏幕右缘往左 10%**，因为发送键是那一排的最后一个，右边只剩内边距。
+     *     同城两次 dump 的发送键分别是 `[924,1928,1044,2042]`（中心 984）和
+     *     约 `[890,1928,1040,2042]`（中心 965），972 落在两者的交集里。
+     *
+     * 读不到输入框（整行都被摘掉的平台）就返回 null —— 那时候连"哪一行"都不知道，
+     * 点屏幕右下角只是碰运气，宁可停下来说清楚。
+     */
+    fun sendEdgePoint(root: AccessibilityNodeInfo, profile: PlatformProfile): SendTarget? {
+        if (!profile.sendEdgeTap) return null
+        val screen = r(root)
+        if (screen.width() <= 0 || screen.height() <= 0) return null
+        val box = inputBox(root, profile) ?: return null
+        val b = r(box)
+        if (b.width() <= 0 || b.height() <= 0) return null
+
+        val x = (screen.left + screen.width() * EDGE_TAP_X_RATIO)
+            .coerceIn(screen.left + 1f, screen.right - 1f)
+        val y = b.exactCenterY().coerceIn(screen.top + 1f, screen.bottom - 1f)
+        return SendTarget(
+            x,
+            y,
+            "屏幕右缘那一行 x=${x.toInt()} y=${y.toInt()}（树里没有发送键）",
+            null,
+            Rect(x.toInt() - 1, y.toInt() - 1, x.toInt() + 1, y.toInt() + 1),
+        )
+    }
+
+    /**
+     * 屏幕上 (x,y) 压着的**最小**那个节点，只为写日志 —— 不参与任何判据。
+     *
+     * 为什么值这一个函数：点发送失败时，"点了哪个坐标"是不够的 ——
+     * 2026-12-06 两次真机都只留下「已点发送」，谁也不知道那个点落在了
+     * 表情键、广告位还是根本什么都没有。有了这一行，一眼就能看出点到了什么。
+     */
+    fun describeAt(root: AccessibilityNodeInfo, x: Float, y: Float): String {
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        for (n in collect(root, maxDepth = 40) { true }) {
+            val b = r(n)
+            if (b.width() <= 0 || b.height() <= 0) continue
+            if (!b.contains(x.toInt(), y.toInt())) continue
+            val area = b.width().toLong() * b.height().toLong()
+            if (area < bestArea) {
+                bestArea = area
+                best = n
+            }
+        }
+        val n = best ?: return "那个点上没有任何节点（平台自己画的）"
+        return describeNode(n)
+    }
+
+    /** 一个节点的人话描述：`#id Class[l,t,r,b] "文案"`。日志专用。 */
+    fun describeNode(node: AccessibilityNodeInfo): String {
+        val b = r(node)
+        val id = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
+        val cls = (node.className?.toString() ?: "View").substringAfterLast('.')
+        val text = node.text?.toString()?.trim()?.replace("\n", " ")?.take(10).orEmpty()
+        val desc = node.contentDescription?.toString()?.trim()?.take(10).orEmpty()
+        val sb = StringBuilder(64)
+        if (id.isNotEmpty()) sb.append('#').append(id).append(' ')
+        sb.append(cls)
+        sb.append(" [").append(b.left).append(',').append(b.top).append(',')
+            .append(b.right).append(',').append(b.bottom).append(']')
+        if (text.isNotEmpty()) sb.append(" 「").append(text).append('」')
+        if (desc.isNotEmpty()) sb.append(" desc=").append(desc)
+        return sb.toString()
     }
 
     /**

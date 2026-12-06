@@ -541,8 +541,13 @@ def check_seams():
          "找不到按钮时才用它兜底")
     need("TextWriter.tapAt(this, target.x, target.y)" in send_fn,
          "兜底走坐标点击（不是把 null 当按钮点）")
-    need('logAuto("这个平台没有可识别的发送键' in send_fn,
-         "兜底时必须说清用的是位置规则 —— 否则事后没人知道它怎么发的")
+    # 日志必须同时带"落点"和"那个位置压着什么"：只写"已点发送"的话，
+    # 2026-12-06 两次真机都没法判断它到底点在了表情键、广告位还是空处。
+    need('logAuto(\n                "点发送：${target.label}"' in send_fn
+         or '"点发送：${target.label}"' in send_fn,
+         "兜底时必须把落点写进日志 —— 否则事后没人知道它怎么发的")
+    need("NodeQuery.describeAt(root, target.x, target.y)" in send_fn,
+         "日志里还要写「那个位置压着什么」：点歪了才能一眼看出落在谁身上")
 
     # 11.5 熔断：平台报警了必须停，而且落盘
     risk_fn = between(nq, "fun riskBanner", "fun sendCandidatesDump", "riskBanner")
@@ -572,8 +577,9 @@ def check_seams():
     pf_fn = between(cap, "private fun demoPreflight", "fun startDemo(", "demoPreflight")
     need("screenBlockedReason()?.let" in pf_fn, "自检查屏幕（锁着就别开跑）")
     need("pacer.status().haltedUntil" in pf_fn, "启动自检也查熔断（知道平台在报警还开跑＝接着点）")
-    need("it.send.isEmpty() && it.sendTapOffset == null" in pf_fn,
-         "自检查发送键：两边都没有的平台，演示必然停在第一步")
+    need("it.send.isEmpty() && it.sendTapOffset == null && !it.sendEdgeTap" in pf_fn,
+         "自检查发送键：三样（send / sendEdgeTap / sendTapOffset）都没有的平台，"
+         "演示必然停在第一步")
     start_fn = between(cap, "fun startDemo(", "fun stopDemo(", "startDemo")
     need("demoPreflight(cfg)" in start_fn, "startDemo 真的调了自检")
     need(start_fn.find("demoPreflight(cfg)") < start_fn.find("demoActive = true"),
@@ -583,36 +589,18 @@ def check_seams():
     need("val err = service.startDemo(" in toggle and "if (err != null)" in toggle,
          "确认框之后的文案跟着结果走（自检没过还写「演示开始」，用户会一直等）")
 
-    # 11.7 同城的值必须有依据：dx 在按钮中心附近，dy 接近 0
+    # 11.7 同城必须按"有字那一份 dump"配置
+    #
+    # 这些值不再走 sendTapOffset：框里有字时输入行多出个表情键，输入框右缘
+    # 从 915 缩到 756，旧比例算出来的点 (825,1985) 正是表情键中心。
+    # **数值判据只有一份**，在 verify_send_anchor.py 第 2 节（拿两份真机 dump
+    # 复刻落点、还要反证旧配点空）—— 这里只查"配置确实换了",不重复算一遍。
     prof = json.loads(io.open(PROFILES, encoding="utf-8").read())["com.huwei.fox"]
-    off = prof.get("sendTapOffset") or {}
-    need(0.3 <= float(off.get("dx", 0)) <= 1.2,
-         "同城 dx=%.2f 要落在输入框右侧一屏内（dump: 按钮中心在右边缘外 0.66 个输入框高）"
-         % float(off.get("dx", 0)))
-    need(-0.5 <= float(off.get("dy", 0)) <= 0.5,
-         "同城 dy=%.2f 要在输入框垂直中线附近（dump: +0.07）" % float(off.get("dy", 0)))
-
-    # 11.8 数值必须真的点到按钮上，而不是"看着差不多"
-    #      用真机 dump 里那两个矩形的实际 bounds 复刻 sendTapPoint 的算式 ——
-    #      改了 dx/dy 却没重新量，这里会当场红，而不是等真机上点空。
-    dump_path = os.path.join(ROOT, "dumps", "同城语音dump.txt")
-    if os.path.exists(dump_path):
-        dump = read(dump_path)
-        box = re.search(r"#et_content_container\s+\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]", dump)
-        need(box is not None, "同城 dump 里能找到输入框容器（sendTapOffset 的依据）")
-        if box:
-            l, t, r, b = (int(x) for x in box.groups())
-            after = dump[box.end():]
-            btn = re.search(r"FrameLayout\s+\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]", after)
-            need(btn is not None, "输入框之后能找到发送键那个 FrameLayout")
-            if btn:
-                bl, bt, br, bb = (int(x) for x in btn.groups())
-                h = float(b - t)
-                px = r + float(off.get("dx", 0)) * h
-                py = (t + b) / 2.0 + float(off.get("dy", 0)) * h
-                need(bl <= px <= br and bt <= py <= bb,
-                     "按 dx/dy 算出的点 (%.0f,%.0f) 必须落在按钮 [%d,%d,%d,%d] 内 —— "
-                     "现在是落在外面，真机上就是点空" % (px, py, bl, bt, br, bb))
+    need(prof.get("sendEdgeTap") is True,
+         "同城要打开 sendEdgeTap：框里有字时发送键退化成 0×0，树里没有坐标")
+    need("sendTapOffset" not in prof,
+         "同城不能留着 sendTapOffset：框里有字时输入框变窄，它算出来的点落在表情键上"
+         "（2026-12-06 真机「填了不发送」就是这一下）")
 
     # 11.9 主循环不许有"静默死路"
     #

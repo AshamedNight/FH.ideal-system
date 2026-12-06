@@ -926,8 +926,8 @@ class CaptureService : AccessibilityService() {
      * 但用户可能要过半小时才回来看。**先说清楚，不要让它跑起来再死。**
      *
      * 发送键那条只在**所有可用平台都定位不了**时才拦：有的平台能靠文案兜底
-     *（`findSendButton`），有的靠 `sendTapOffset`；两边都没有的平台，
-     * 演示必然停在第一步，不如直接说。
+     *（`findSendButton`），同城这种按钮不在树里的靠 `sendEdgeTap`（屏幕右缘那一行），
+     * 老平台还能靠 `sendTapOffset`；三样都没有，演示必然停在第一步，不如直接说。
      */
     private fun demoPreflight(cfg: AppConfig): List<String> {
         val problems = ArrayList<String>()
@@ -974,11 +974,15 @@ class CaptureService : AccessibilityService() {
         if (usable.isEmpty()) {
             problems.add("没有一个平台能自动读会话（缺 message 选择器，或只支持剪贴板交付）")
         } else {
-            val cannotSend = usable.filter { it.send.isEmpty() && it.sendTapOffset == null }
+            // sendEdgeTap 也算"知道发送键在哪儿" —— 同城的按钮不在树里，
+            // 但它量过布局（屏幕右缘那一行）。漏掉这个字段会把同城报成"演示必停"。
+            val cannotSend = usable.filter {
+                it.send.isEmpty() && it.sendTapOffset == null && !it.sendEdgeTap
+            }
             if (cannotSend.size == usable.size) {
                 problems.add(
                     "发送键定位不了：${cannotSend.joinToString("、") { it.label.ifEmpty { it.pkg } }}" +
-                        " 既没配 send，也没配 sendTapOffset —— 演示会在第一步停下"
+                        " 既没配 send，也没配 sendEdgeTap / sendTapOffset —— 演示会在第一步停下"
                 )
             }
         }
@@ -1341,7 +1345,13 @@ class CaptureService : AccessibilityService() {
             }
         }
 
-        val btn = NodeQuery.findSendButton(root, profile)
+        // 量过布局的平台（`sendEdgeTap`，同城）**跳过文案兜底**。
+        //
+        // 它的发送键本来就不在树里：框里一有字，输入行是「输入框 | 表情 | 发送」，
+        // 发送键退化成一个 0×0 的 View，表情键倒好好地挂着。这种界面上
+        // 「按文案找发送」只能命中别的东西 —— 2026-12-06 真机，
+        // 日志写着"命中了「发送」按钮"，点下去**会话直接被点走了**。
+        val btn = if (profile.sendEdgeTap) null else NodeQuery.findSendButton(root, profile)
         var how = ""
         if (btn != null) {
             if (!com.autoreply.app.platform.TextWriter.tapNode(this, btn)) {
@@ -1353,27 +1363,32 @@ class CaptureService : AccessibilityService() {
                 }
                 return
             }
-            how = "命中了「发送」按钮（文案 / id）"
+            how = "命中了「发送」按钮（文案 / id）：${NodeQuery.describeNode(btn)}"
         } else if (attempt <= 1) {
             // 语义判据一个都没命中 —— 这类平台的发送键是自绘 View
             // （同城：`FrameLayout`，无 id / 文案 / desc）。改从**节点树里**
             // 把"输入框右边那个方块"找出来点它的中心：
             // 比例是某一张 dump 量出来的，兄弟关系是每次现读的（见 NodeQuery.sendAnchor）。
+            // 树里连方块都没有（同城框里有字时就是这样）才退回"屏幕右缘那一行"。
             val target = NodeQuery.sendTarget(root, profile)
             if (target == null) {
                 // 把候选打出来：用户照抄一个 id 进 profiles.json 的 send，下次就不会再停在这
                 logAuto("发送按钮没找到。输入框附近可点的节点：" + NodeQuery.sendCandidatesDump(root, profile))
                 stopDemo(
                     "演示停下：找不到「发送」按钮。上面那行是候选 —— " +
-                        "把其中一个 id 填进 profiles.json 的 send，或按同城那样配 sendTapOffset"
+                        "把其中一个 id 填进 profiles.json 的 send；" +
+                        "或者量一下按钮在哪、给这个平台打开 sendEdgeTap"
                 )
                 return
             }
-            if (attempt == 0) {
-                logAuto("这个平台没有可识别的发送键，点输入框右侧那个方块：${target.label}")
-            } else {
-                logAuto("第二次点发送：改用节点点击（${target.label}）")
-            }
+            // 落点 + **那个位置压着什么**一起写。
+            //
+            // 只写坐标不够：2026-12-06 两次真机日志都只有「已点发送」，
+            // 事后谁也说不清那一下点在了表情键、广告位还是空处。
+            logAuto(
+                "点发送：${target.label}" +
+                    "｜那个位置上是 ${NodeQuery.describeAt(root, target.x, target.y)}"
+            )
             // 第一轮：坐标手势（走完整触摸分发，自绘控件认）；
             // 第二轮：ACTION_CLICK（只认点击回调、不认触摸的那种控件认）。
             // 两种都试比原地重复一次有用 —— 而且这个按钮**没有语义**，
@@ -1448,20 +1463,30 @@ class CaptureService : AccessibilityService() {
         val cfg = config
         if (cfg != null && haltIfRiskBanner(root, cfg)) return
 
+        // **先看还在不在聊天页。**
+        //
+        // 点歪了最典型的后果就是这个：那一下落在返回键 / 广告位 / 列表某一行上，
+        // 界面直接离开会话。这时候再往下数消息、比文本，全是拿别的页面的内容
+        // 当证据 —— 2026-12-06 真机就是"点完回到会话列表"，日志还在说已发出。
+        // 一旦离开就立刻停，并且说清楚"这一条不算发出"。
+        if (!NodeQuery.hasComposer(root, profile)) {
+            demoPendingSend = false
+            stopDemo(
+                "演示停下：点完发送以后界面上没有输入框了 —— 那一下把会话点走了" +
+                    "（上面的日志里写着点的是哪个坐标、那个位置压着什么），" +
+                    "这一条没发出去。把上一行发我，我按落点改配置"
+            )
+            return
+        }
+
         val draft = NodeQuery.inputText(root, profile)
         when {
             draft == null -> {
-                // 读不到输入框：先确认是"同城这种容器在、只是没有可编辑节点"，
-                // 还是"压根不在聊天页"（列表页也有消息文本，数条数会数到列表行上）。
-                if (!NodeQuery.hasComposer(root, profile)) {
-                    demoPendingSend = false
-                    stopDemo(
-                        "演示停下：点了发送以后界面上找不到输入框 —— " +
-                            "可能那一下把会话点走了，没法确认这条发出去没有"
-                    )
-                    return
-                }
-                // 读不到输入框：退回"我方消息条数变多"这条判据。
+                // 读不到输入框：这个平台把输入框摘掉了，但**容器还在**（同城），
+                // 所以「在不在聊天页」只能靠上面那道 hasComposer 判 ——
+                // 走到这里说明还在聊天页。
+                //
+                // 退回「消息区里出现了我刚写的那句」这条判据。
                 // batchStep 也会走同一套，但演示不能等界面事件来叫醒自己 ——
                 // 有些平台发完消息不产生无障碍事件，干等下去就是永远。
                 // **只认「消息区里出现了我刚写的那句」。**
@@ -2075,17 +2100,31 @@ class CaptureService : AccessibilityService() {
             }
             nextMiss = 0
 
-            // ---- 演示：没有「下一个未读」箭头 → 这个平台就没有未读了 ----
+            // ---- 演示：找不到「下一个未读」入口 → 停在这里，不回列表 ----
             //
-            // 同城右下角那颗悬浮球（`#tv_next`）**本身就是未读的存在证明**：
-            // 还有别的未读会话它才挂出来，没有就消失。所以一直留在会话页、
-            // 用箭头换会话，**不回列表** —— 回列表要按一次返回，返回按多了
-            // 就直接退出 App；"程序把我的聊天关了"是最难解释的那种副作用
+            // 同城右下角那颗 `>>` 悬浮球**本身就是未读的存在证明**：还有别的
+            // 未读会话它才挂出来，没有就消失。所以一直留在会话页、用箭头换会话，
+            // **不回列表** —— 回列表要按一次返回，返回按多了就直接退出 App；
+            // "程序把我的聊天关了"是最难解释的那种副作用
             // （2026-12-06 用户明确要求：箭头不在就等于没有未读）。
+            //
+            // **措辞必须留余地**：2026-12-06 那份 dump 里那颗球**压根不在无障碍树里**
+            // （右下角 `#fl_bannner` 是个三页轮播，一页广告、一页才是球），
+            // 而屏幕上它明明就在。所以不能说"这个平台没有未读了"——
+            // 那是把"我看不到"说成"它不存在"，用户看着球会以为程序坏了。
             if (demoActive) {
+                val left = NodeQuery.unreadLeft(root, profile)
                 stopDemo(
-                    "演示结束：已发 $demoSent/$demoLimit 条。没有「下一个未读」箭头了 —— " +
-                        "这个平台用它表示还有未读，它不在就说明这一轮会话都处理完了"
+                    when {
+                        left != null && left > 0 ->
+                            "演示结束：已发 $demoSent/$demoLimit 条。顶栏还剩 $left 条未读，" +
+                                "但找不到「下一个未读」入口 —— 它可能不进无障碍树（这个平台上它是画的），" +
+                                "演示点不到它，先停在这里，你手动点右下角那颗球换个会话再续上"
+                        else ->
+                            "演示结束：已发 $demoSent/$demoLimit 条。找不到「下一个未读」入口 —— " +
+                                "如果屏幕上右下角那颗球还在，说明还有未读，但它不进无障碍树（抓一份 dump 看看）；" +
+                                "它不在就说明这一轮都处理完了。全程没回列表"
+                    }
                 )
                 return
             }
@@ -2329,7 +2368,9 @@ class CaptureService : AccessibilityService() {
         // 不是我们点的那条（demoPendingSend=false）就忽略 —— 演示期间人手动发的
         // 消息不该让程序以为"该切下一个会话了"，那会把正在等的发送确认搅乱。
         if (demoActive) {
-            if (demoPendingSend) demoConfirmSent("消息列表出现了我方新气泡")
+            // 能走到这里说明 SentTracker 的**文本**判据命中了
+            //（条数判据在演示里已经不算数，见上面 sentConfirmed 那一段）。
+            if (demoPendingSend) demoConfirmSent("消息区出现了刚写的那句")
             return
         }
         batchWatchdog?.let { mainHandler.removeCallbacks(it) }
@@ -2601,11 +2642,18 @@ class CaptureService : AccessibilityService() {
         val sentByText = !sentByCount && pendingRecent &&
             tracker.confirmIfSent(messages, peer, nowWall)
 
-        if (sentByCount || sentByText) {
-            // 条数判据已经确认发出去了，pending 就没用了。
-            // 不清的话，它会在 10 分钟窗口里继续挂着，
-            // 之后填一句内容相同的新草稿时可能被误认成"已经发过"。
-            if (sentByCount) tracker.clear()
+        // **演示只认文本。**
+        //
+        // 条数判据在演示里靠不住：2026-12-06 真机，那一下点到了表情键，
+        // 表情面板弹起来把消息区顶得重排，readMessages 多读出一条 →
+        // 条数 +1 → 日志写「已发出 1/30 条」，框里那句还在、对方一条没收到。
+        // 「条数是读到了几条，文本才是读到的是不是我写的那句」。
+        //
+        // 演示走自己的确认（demoAfterTap，宽松到 similar ≥ 0.55），
+        // 这里只把「文本命中」当成推进信号；命中不了的交给那边的轮询。
+        if (sentByCount) tracker.clear()
+        val sentConfirmed = if (demoActive) sentByText else (sentByCount || sentByText)
+        if (sentConfirmed) {
             PacerGuard(this, cfg).recordSent(nowWall)
             // 记下"我说了什么、有没有带问号"，这些都是回复率的分析维度
             val myLastSent = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
