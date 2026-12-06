@@ -186,7 +186,7 @@
     ]
   },
   "com.huwei.fox": {
-    "_note": "**同城夜聊**（这个名字在设备上不显示，只写包名 —— 2026-12-05 用户确认）。2026-11-17 文字页 / 2026-11-18 语音页 / **2026-12-06 会话列表页 + 聊天页两份真机 dump（1080x2248）**。id 是语义化全名，但 `tv_content` 在列表行、聊天气泡、快捷回复里**三处同名**，必须靠 messageList 作用域隔离。**语音是主形态**：对方语音正文在 `#tv_audio_to_text`。**列表页**：行 = `#ll_root_view`（click），昵称 `#tv_nickname`，最后一条 `#tv_content`，红点 `#tv_unread_count`（和聊天页顶栏总未读**同名**，靠 listItem 祖先区分）。**聊天页**：昵称 `#txt_top_center`，顶栏总未读 `#tv_unread_count`，「下一个未读」是 `#tv_next` 悬浮球（时有时无）。输入框对无障碍不可见（全树 0 个可编辑），写只能走输入法；发送键无 id，按输入框右缘算坐标（见 sendTapOffset 备注）。",
+    "_note": "**同城夜聊**（这个名字在设备上不显示，只写包名 —— 2026-12-05 用户确认）。2026-11-17 文字页 / 2026-11-18 语音页 / **2026-12-06 会话列表页 + 聊天页两份真机 dump（1080x2248）**。id 是语义化全名，但 `tv_content` 在列表行、聊天气泡、快捷回复里**三处同名**，必须靠 messageList 作用域隔离。**语音是主形态**：对方语音正文在 `#tv_audio_to_text`。**列表页**：行 = `#ll_root_view`（click），昵称 `#tv_nickname`，最后一条 `#tv_content`，红点 `#tv_unread_count`（和聊天页顶栏总未读**同名**，靠 listItem 祖先区分）。**聊天页**：昵称 `#txt_top_center`，顶栏总未读 `#tv_unread_count`，「下一个未读」是 `#tv_next` 悬浮球（时有时无）。输入框对无障碍不可见（全树 0 个可编辑），写只能走输入法；发送键是自绘 `FrameLayout`（无 id / 文案 / desc），演示**先按节点树找「输入框右边那个方块」**（`NodeQuery.sendAnchor`，同一次 dump 里它是 `all_et_content_container` 的兄弟，兄弟关系每次现读，分辨率/按钮宽度变了都不用改配置），树里找不到才退回 sendTapOffset。**sendTapOffset 的基准只能是输入框本体**（`#et_content_container`，宽 780），不能是整行容器 `#ll_edit_input`（宽 1080）—— 后者的右缘就是屏幕边，按它算出来的点会被夹到屏幕右缘，落在输入框和发送键之间的空隙里：点下去不报错、不发送（2026-12-06 真机「日志说已点发送、框里那句还在」就是这个形状）。",
     "label": "同城夜聊",
     "sendTapOffset": {
       "dx": 0.66,

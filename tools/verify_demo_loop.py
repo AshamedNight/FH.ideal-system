@@ -517,22 +517,27 @@ def check_seams():
     arm_fn = between(cap, "private fun armDemoSend", "private fun demoDoSend", "armDemoSend")
     need("typingDelayMs(draft)" in arm_fn, "armDemoSend 真的用了它（定义了不调用等于没做）")
 
-    # 11.4 发送键兜底：语义判据找不到时，按 dump 量出来的相对位置点
+    # 11.4 发送键兜底：语义判据找不到时，按**树里那个方块**点，比例只作最后退路
     nq_fn = between(nq, "fun sendTapPoint", "fun riskBanner", "sendTapPoint")
     need("profile.sendTapOffset ?: return null" in nq_fn,
          "没配 sendTapOffset 就明确返回 null（不许瞎猜一个坐标）")
-    need("firstMatch(root, profile.input)" in nq_fn,
-         "输入框退到容器：同城的输入框在无障碍树里没有 EditText，firstEditable 是 null")
+    need("inputBox(root, profile)" in nq_fn,
+         "基准必须是输入框本体（inputBox）：整行容器 [0,1895,1080,2045] 的右缘就是屏幕边，"
+         "按它算出来的点会被夹到屏幕边缘，落进输入框和按钮之间的空隙 —— 2026-12-06 真机"
+         "「日志说已点发送、框里那句还在」就是这么来的")
     need("coerceIn(1f, maxX)" in nq_fn, "坐标夹到窗口内（越界时 dispatchGesture 静默失败）")
+    anchor_fn = between(nq, "fun sendAnchor", "fun sendTarget", "sendAnchor")
+    need("cursor.parent" in anchor_fn,
+         "sendAnchor 要往上找兄弟：输入框被套两层容器，只在第一层找永远找不到那个 FrameLayout")
     sel = strip_comments(read(SELECTOR))
     need('o.optJSONObject("sendTapOffset")' in sel, "profiles.json 的 sendTapOffset 被解析了")
     need("val sendTapOffset: TapOffset? = null" in sel, "PlatformProfile 有这个字段")
     tw = strip_comments(read(TEXT_WRITER))
     need("fun tapAt(" in tw and "moveTo(x, y)" in tw, "TextWriter 有坐标点击")
     send_fn = between(cap, "private fun demoDoSend", "private fun demoAfterTap", "demoDoSend")
-    need("NodeQuery.sendTapPoint(root, profile)" in send_fn,
+    need("NodeQuery.sendTarget(root, profile)" in send_fn,
          "找不到按钮时才用它兜底")
-    need("TextWriter.tapAt(this, point.x, point.y)" in send_fn,
+    need("TextWriter.tapAt(this, target.x, target.y)" in send_fn,
          "兜底走坐标点击（不是把 null 当按钮点）")
     need('logAuto("这个平台没有可识别的发送键' in send_fn,
          "兜底时必须说清用的是位置规则 —— 否则事后没人知道它怎么发的")

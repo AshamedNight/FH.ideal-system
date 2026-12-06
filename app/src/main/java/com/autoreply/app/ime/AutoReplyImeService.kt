@@ -1427,6 +1427,7 @@ class AutoReplyImeService : InputMethodService() {
      */
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        rememberEditorAction(attribute)
         // 延时 350ms 再写，不是立刻写。
         // 有些 App 在输入框获得焦点的同一帧里会先清空内容（`setText("")`），
         // 立刻 commit 进去的内容会被那次清空吞掉 —— 表现就是
@@ -1438,6 +1439,7 @@ class AutoReplyImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         // 先记下"现在连的是哪个 App 的输入框"，commit 前要拿它做校验
         boundPkg = info?.packageName?.toString().orEmpty()
+        rememberEditorAction(info)
         // 设置里改过常用短语或插件页改过开关 → 重建面板，否则要等输入法被系统重启才看得到
         val sig = panelSig()
         if (sig != phraseSig) {
@@ -1455,6 +1457,40 @@ class AutoReplyImeService : InputMethodService() {
 
     /** 当前绑定的包名（可能是空串 = 未知）。给 TextWriter 判断"是不是写错地方了"。 */
     fun boundPackage(): String = boundPkg
+
+    /**
+     * 当前输入框自己声明的"回车键"是什么（`imeOptions` 的 action 位）。
+     *
+     * 记它是为了少一条瞎猜：聊天 App 十有八九把回车键声明成 actionSend，
+     * 那时候"发送"是**编辑器动作**，不经过屏幕坐标、也不经过按钮的触摸逻辑。
+     * 演示点不动那个自绘发送键时（同城 2026-12-06），这是唯一还没试过的通道。
+     *
+     * 别的动作一律不自己触发：多行输入框的默认回车是插入换行，
+     * 我们替它按一下只会把草稿改坏。
+     */
+    private var editorAction: Int = EditorInfo.IME_ACTION_NONE
+
+    private fun rememberEditorAction(info: EditorInfo?) {
+        val opts = info?.imeOptions ?: return
+        editorAction = opts and EditorInfo.IME_MASK_ACTION
+    }
+
+    /** 这个输入框的发送键是不是标准的 actionSend。 */
+    fun canSendViaEditorAction(): Boolean = editorAction == EditorInfo.IME_ACTION_SEND
+
+    /**
+     * 替用户按一下"键盘上的发送"。
+     *
+     * 只有 [canSendViaEditorAction] 为真时才有效；否则直接返回 false，
+     * 绝不拿别的动作去凑 —— `performEditorAction(IME_ACTION_SEND)` 对没声明
+     * 它的输入框可能什么也不做，也可能插入一个换行，两种都不该发生。
+     */
+    fun performSendAction(): Boolean {
+        if (!canSendViaEditorAction()) return false
+        val ic = currentInputConnection ?: return false
+        return runCatching { ic.performEditorAction(EditorInfo.IME_ACTION_SEND) }
+            .getOrDefault(false)
+    }
 
     /**
      * 把挂起的文本写进当前输入框。

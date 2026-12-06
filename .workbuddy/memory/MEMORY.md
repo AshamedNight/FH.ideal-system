@@ -155,4 +155,16 @@
   → 查**完整条件**和**赋值链**（`greetingIndex = draftRes.greetingIndex`）。
   每个新 verify 写完必须做反向验证（至少三向），不做就等于没写。
 
+## 演示点发送（2026-12-06）
 
+- **"点发送"只认两个东西**：树里「输入框右边那个方块」（`NodeQuery.sendAnchor`，往上 3 层找兄弟，
+  右边 + 同一行 + 尺寸合理），和比例兜底（`sendTapOffset`，**基准必须是输入框本体**
+  `inputBox`，宽度 < 92% 屏宽）。基准取成整行容器 → 点会夹到屏幕右缘，落进缝里：
+  派发成功、日志全绿、什么也不发生。真机 12-06「已点发送、框里那句还在」就是这个。
+- 点不动就换注入方式（坐标手势 → ACTION_CLICK → 输入法 `IME_ACTION_SEND`），
+  但**输入法那一路只在 imeOptions 真声明了 actionSend 时才能用**，否则是多行框插换行。
+- 确认阶段**先多看几眼再换招**（`demoPolls`）：一眼没清空就重点一次 = 对方收到两条一样的。
+- 假平台用「发送键无 id / 无文案」开关模拟同城自绘键，本机可闭环
+  （`verify_send_anchor.py` 是 precheck 43）。
+- 老坑：`getBooleanExtra(default=false)` 缺 key 返回 false 不是 null，`?:` 兜底是死代码；
+  `func_body()` 对表达式体函数会返回**下一个函数**的函数体（判据会假绿）。

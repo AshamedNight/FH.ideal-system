@@ -63,6 +63,8 @@ class MainActivity : Activity() {
     private var slow = false
     private var autoReply = false
     private var sending = false
+    /** 发送键做成「自绘」的样子：无 id、无文案、无 desc，只剩一块矩形（同城的真身）。 */
+    private var customSend = false
 
     private lateinit var title: TextView
     private lateinit var listHolder: LinearLayout
@@ -82,6 +84,17 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 用 am start --ez customSend true 直接起成「自绘发送键」，省一次长按调控制台。
+        // 这条只给本机联调用，不进任何判据。**要落盘**：演示切平台时会对这个 App
+        // 再 am start 一次，点不持久的话那一轮就退回"有 id 的发送键"，测了个空。
+        // getBooleanExtra 缺 key 时返回 false，**不是 null** —— 用 ?: 兜底永远兜不到，
+        // 于是「按 prefs 记住」这条等于没写（第一版就这么栽的：开关明明开着，
+        // 重启后又变成有 id 的发送键，锚点那条路一次都没被走过）。
+        customSend = if (intent?.hasExtra("customSend") == true) {
+            intent.getBooleanExtra("customSend", false)
+        } else {
+            prefs().getBoolean("custom_send", false)
+        }
         setContentView(buildUi())
         load()
         if (convs.isEmpty()) seed()
@@ -181,16 +194,18 @@ class MainActivity : Activity() {
         inputRow.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
 
         sendBtn = TextView(this)
-        sendBtn.id = Skin.sendId
-        sendBtn.text = Skin.SEND_TEXT
         sendBtn.textSize = 15f
         sendBtn.gravity = Gravity.CENTER
         sendBtn.setTextColor(Color.WHITE)
         sendBtn.setBackgroundColor(Color.parseColor("#FF6B81"))
-        sendBtn.setPadding(dp(16), dp(10), dp(16), dp(10))
+        sendBtn.setPadding(dp(16), dp(12), dp(16), dp(12))
+        // 自绘态下没有文案撑宽高，得自己给一个最小尺寸 —— 真机上那块矩形是 40dp 见方
+        sendBtn.minWidth = dp(56)
+        sendBtn.minHeight = dp(40)
         sendBtn.isClickable = true
         sendBtn.isFocusable = true
         sendBtn.setOnClickListener { doSend() }
+        applySendLook()
         inputRow.addView(sendBtn, LinearLayout.LayoutParams(WRAP, WRAP))
         col.addView(inputRow, LinearLayout.LayoutParams(MATCH, WRAP))
 
@@ -449,7 +464,7 @@ class MainActivity : Activity() {
             sendBtn.text = "发送中…"
             main.postDelayed({
                 sending = false
-                sendBtn.text = Skin.SEND_TEXT
+                applySendLook()
                 commitSend(t)
             }, 3_000L)
             return
@@ -487,6 +502,28 @@ class MainActivity : Activity() {
 
     private fun onOff(v: Boolean) = if (v) "开" else "关"
 
+    /**
+     * 发送键的两种长相。
+     *
+     * 正常态：有 id、有「发送」两个字 —— 主 App 的语义判据能直接命中。
+     * 自绘态：**id 和文案都摘掉**，只剩一块矩形 —— 同城夜聊的真身就是这样，
+     * `findSendButton` 一个候选都命中不了，只能靠"输入框右边那个方块"去找。
+     * 留着这个开关，是因为那条路（NodeQuery.sendAnchor）没有别的地方能验证：
+     * 它一旦退化回"写死的比例"，在假平台上照样能点中，只有真机才点空。
+     */
+    private fun applySendLook() {
+        prefs().edit().putBoolean("custom_send", customSend).apply()
+        if (customSend) {
+            sendBtn.id = View.NO_ID
+            sendBtn.text = ""
+            sendBtn.contentDescription = null
+        } else {
+            sendBtn.id = Skin.sendId
+            sendBtn.text = Skin.SEND_TEXT
+            sendBtn.contentDescription = null
+        }
+    }
+
     private fun showConsole() {
         val items = arrayOf<CharSequence>(
             "对方现在回一句",
@@ -500,6 +537,7 @@ class MainActivity : Activity() {
             "所有会话重新置为未读",
             "恢复出厂种子（清掉全部会话）",
             "按真实 dump 重建界面：${onOff(sceneOn)}（切换）",
+            "发送键无 id / 无文案（模拟同城自绘）：${onOff(customSend)}（切换）",
         )
         AlertDialog.Builder(this)
             .setTitle("沙盒控制台 · " + Skin.LABEL)
@@ -538,6 +576,10 @@ class MainActivity : Activity() {
                 openList()
             }
             10 -> toggleScene()
+            11 -> {
+                customSend = !customSend
+                applySendLook()
+            }
         }
     }
 

@@ -679,6 +679,16 @@ class CaptureService : AccessibilityService() {
      */
     private var demoOwnBefore = -1
 
+    /**
+     * 这一次发送确认已经看过几眼了。
+     *
+     * 点完发送不能只看一眼就换招：有的平台点下去先显示「发送中…」，
+     * 输入框要 3~5 秒后才清空。一眼没清空就再点一次 = 对方收到两条一模一样的话
+     * （2026-12-06 之前 attempt 既是"看第几眼"又是"换第几种点法"，就是这个问题）。
+     * 现在两者分开：先多看几眼，确认真的没反应才换招（见 [demoAfterTap]）。
+     */
+    private var demoPolls = 0
+
     private var demoSendTask: Runnable? = null
     private var demoRestTask: Runnable? = null
 
@@ -1021,6 +1031,7 @@ class CaptureService : AccessibilityService() {
         demoTriedPkgs.clear()
         demoPendingSend = false
         demoOwnBefore = -1
+        demoPolls = 0
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
         demoRestTask?.let { mainHandler.removeCallbacks(it) }
         demoSendTask = null
@@ -1082,6 +1093,7 @@ class CaptureService : AccessibilityService() {
         releaseDemoWakeLock()
         demoPendingSend = false
         demoOwnBefore = -1
+        demoPolls = 0
         demoServedPeer = ""
         demoServedAt = 0L
         demoWentBack = false
@@ -1332,22 +1344,9 @@ class CaptureService : AccessibilityService() {
         if (draft == null) logAuto("输入框读不到内容，按已填入处理（点完用消息条数确认）")
 
         val btn = NodeQuery.findSendButton(root, profile)
-        if (btn == null) {
-            // 语义判据一个都没命中 —— 这类平台的发送键是自绘 View
-            // （同城：`FrameLayout [924,1992,1044,2106]`，无 id / 文案 / desc）。
-            // 有 sendTapOffset 就按 dump 里量出来的相对位置点，没有才停。
-            val point = NodeQuery.sendTapPoint(root, profile)
-            if (point == null) {
-                // 把候选打出来：用户照抄一个 id 进 profiles.json 的 send，下次就不会再停在这
-                logAuto("发送按钮没找到。输入框附近可点的节点：" + NodeQuery.sendCandidatesDump(root, profile))
-                stopDemo(
-                    "演示停下：找不到「发送」按钮。上面那行是候选 —— " +
-                        "把其中一个 id 填进 profiles.json 的 send，或按同城那样配 sendTapOffset"
-                )
-                return
-            }
-            logAuto("这个平台没有可识别的发送键，按 sendTapOffset 点（输入框右侧）")
-            if (!com.autoreply.app.platform.TextWriter.tapAt(this, point.x, point.y)) {
+        var how = ""
+        if (btn != null) {
+            if (!com.autoreply.app.platform.TextWriter.tapNode(this, btn)) {
                 if (attempt < 2) {
                     logAuto("点发送没派发出去，重试一次")
                     armDemoSend(attempt + 1)
@@ -1356,17 +1355,70 @@ class CaptureService : AccessibilityService() {
                 }
                 return
             }
-        } else if (!com.autoreply.app.platform.TextWriter.tapNode(this, btn)) {
-            if (attempt < 2) {
-                logAuto("点发送没派发出去，重试一次")
-                armDemoSend(attempt + 1)
-            } else {
-                stopDemo("演示停下：点了发送，但手势没派发出去（检查无障碍的手势权限）")
+            how = "命中了「发送」按钮（文案 / id）"
+        } else if (attempt <= 1) {
+            // 语义判据一个都没命中 —— 这类平台的发送键是自绘 View
+            // （同城：`FrameLayout`，无 id / 文案 / desc）。改从**节点树里**
+            // 把"输入框右边那个方块"找出来点它的中心：
+            // 比例是某一张 dump 量出来的，兄弟关系是每次现读的（见 NodeQuery.sendAnchor）。
+            val target = NodeQuery.sendTarget(root, profile)
+            if (target == null) {
+                // 把候选打出来：用户照抄一个 id 进 profiles.json 的 send，下次就不会再停在这
+                logAuto("发送按钮没找到。输入框附近可点的节点：" + NodeQuery.sendCandidatesDump(root, profile))
+                stopDemo(
+                    "演示停下：找不到「发送」按钮。上面那行是候选 —— " +
+                        "把其中一个 id 填进 profiles.json 的 send，或按同城那样配 sendTapOffset"
+                )
+                return
             }
-            return
+            if (attempt == 0) {
+                logAuto("这个平台没有可识别的发送键，点输入框右侧那个方块：${target.label}")
+            } else {
+                logAuto("第二次点发送：改用节点点击（${target.label}）")
+            }
+            // 第一轮：坐标手势（走完整触摸分发，自绘控件认）；
+            // 第二轮：ACTION_CLICK（只认点击回调、不认触摸的那种控件认）。
+            // 两种都试比原地重复一次有用 —— 而且这个按钮**没有语义**，
+            // 除了"换一种注入方式"没有别的信息可以改进。
+            val dispatched = if (attempt == 1 && target.node != null) {
+                target.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
+                    com.autoreply.app.platform.TextWriter.tapAt(this, target.x, target.y)
+            } else {
+                com.autoreply.app.platform.TextWriter.tapAt(this, target.x, target.y)
+            }
+            if (!dispatched) {
+                if (attempt < 2) {
+                    logAuto("点发送没派发出去，重试一次")
+                    armDemoSend(attempt + 1)
+                } else {
+                    stopDemo("演示停下：点了发送，但手势没派发出去（检查无障碍的手势权限）")
+                }
+                return
+            }
+            how = "按坐标点（${target.x.toInt()},${target.y.toInt()}）"
+        } else {
+            // 第三轮：让输入法替我们按"键盘上的发送键"。
+            //
+            // 这一步只在输入框自己声明了 `imeOptions=actionSend` 时才做：
+            // 那种输入框的"发送"是编辑器动作，不经过屏幕坐标，也不经过按钮的触摸逻辑 ——
+            // 前两轮都点不动的时候，这是唯一还没试过的通道。
+            // 反过来，没声明 actionSend 的输入框调它等于插入换行（多行编辑框），
+            // 所以宁可不做 —— 判据在 AutoReplyImeService.canSendViaEditorAction()。
+            val ime = com.autoreply.app.ime.AutoReplyImeService.instance
+            if (ime == null || !ime.canSendViaEditorAction() || !ime.performSendAction()) {
+                demoPendingSend = false
+                stopDemo(
+                    "演示停下：这个平台的发送键点不动（坐标手势、节点点击都试了，" +
+                        "输入框也没声明「发送」动作）—— 把上面几行发我，我按坐标补配置"
+                )
+                return
+            }
+            how = "改用输入法的「发送」动作"
+            logAuto("第三次点发送：$how")
         }
 
         demoPendingSend = true
+        demoPolls = 0
         demoOwnBefore = if (draft == null) {
             // 读不到输入框：先数一下现在有几条我方消息。点完再数，
             // 多一条就是发出去了。不先数基线的话，那条判据永远无从比较 ——
@@ -1376,7 +1428,7 @@ class CaptureService : AccessibilityService() {
         } else {
             -1
         }
-        logAuto("已点发送（第 ${demoSent + 1}/$demoLimit 条），等平台确认…")
+        logAuto("已点发送（第 ${demoSent + 1}/$demoLimit 条，$how），等平台确认…")
         // 2.5 秒后看输入框：空了就是发出去了。
         // 不只看 SentTracker：它要等界面事件，而演示不能等着界面自己动。
         mainHandler.postDelayed({ demoAfterTap(attempt) }, 2_500L)
@@ -1432,23 +1484,43 @@ class CaptureService : AccessibilityService() {
                         demoConfirmSent("消息列表里多了一条我方消息")
                     tracker.confirmIfSent(messages, peer, System.currentTimeMillis()) ->
                         demoConfirmSent("消息列表出现了我方新气泡")
-                    attempt < 3 ->
-                        mainHandler.postDelayed({ demoAfterTap(attempt + 1) }, 2_000L)
+                    // 先多看几眼再换招：有的平台点完要三四秒才上屏，
+                    // 一眼没看到就当失败，换招那一下会变成第二条一样的消息。
+                    demoPolls < 2 -> {
+                        demoPolls++
+                        mainHandler.postDelayed({ demoAfterTap(attempt) }, 2_000L)
+                    }
+                    attempt < 2 -> {
+                        logAuto("没看到新消息，换一种方式点发送")
+                        demoDoSend(attempt + 1)
+                    }
                     else -> {
                         demoPendingSend = false
-                        stopDemo("演示停下：输入框读不到内容，也没看到新消息，无法确认这条发出去了")
+                        stopDemo(
+                            "演示停下：输入框读不到内容，也没看到新消息，无法确认这条发出去了" +
+                                "（三种点法都试过了）"
+                        )
                     }
                 }
             }
             draft.isEmpty() -> demoConfirmSent("输入框已清空")
             else -> {
-                // 还有字：要么点在灰按钮上，要么动画中途吃掉了这一下。
-                if (attempt < 1) {
-                    logAuto("点完输入框里还有字，再点一次发送")
-                    demoDoSend(1)
+                // 还有字：要么点在灰按钮上，要么点在按钮外面了，要么平台在"发送中…"。
+                // 先多等两拍（这时候再点一次就是两条一样的话），
+                // 真的还是那样才换一种注入方式（见 demoDoSend 的 attempt）。
+                if (demoPolls < 2) {
+                    demoPolls++
+                    logAuto("点完输入框里还有字，再看一眼（第 ${demoPolls + 1} 次确认）")
+                    mainHandler.postDelayed({ demoAfterTap(attempt) }, 1_800L)
+                } else if (attempt < 2) {
+                    logAuto("还是没清空，换一种方式点发送")
+                    demoDoSend(attempt + 1)
                 } else {
                     demoPendingSend = false
-                    stopDemo("演示停下：点了两次发送，输入框里还有内容 —— 那个按钮可能不是发送键")
+                    stopDemo(
+                        "演示停下：三种方式都没让这一条发出去（坐标点、节点点击、输入法发送）—— " +
+                            "把上面「点发送」那几行发我"
+                    )
                 }
             }
         }

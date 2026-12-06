@@ -1654,17 +1654,145 @@ object NodeQuery {
     }
 
     /**
+     * 发送键的落点 + 一句人话（写进日志）。
+     *
+     * [label] 是给日志用的（"输入框右侧 FrameLayout [924,1928,1044,2042]"）。
+     * 只有坐标没有名字，用户把日志发过来也看不出点的是哪儿 ——
+     * 2026-12-06 那张真机截图就是这样：日志说"已点发送"，框里那句还在，
+     * 谁都不知道它到底点到了什么。
+     */
+    data class SendTarget(
+        val x: Float,
+        val y: Float,
+        val label: String,
+        val node: AccessibilityNodeInfo? = null,
+    )
+
+    /**
+     * 输入框**本体**的矩形 —— 发送键定位的基准。
+     *
+     * 为什么不能随手用 `firstMatch`：输入区那一行往往套着三层容器，
+     * 最外面那层（同城的 `#ll_edit_input`）是**整行**，右缘就在屏幕边上。
+     * 拿它当基准算 `right + dx*h`，点会落到屏幕右缘的夹紧位置 ——
+     * 也就是输入框和发送键之间的空隙里。点下去什么都不会发生，也不报错，
+     * 表现恰好是"能填入、不发送"。同理，`firstEditable` 返回的 EditText
+     * 比容器窄（右边还有内边距），拿它当基准会差十几个像素。
+     *
+     * 判据：宽度 < 92% 屏宽的候选里取面积最大的那个；都不满足才退回全部候选。
+     * 92% 是"排除整行容器"的界线 —— 输入框不会自己撑满一整行（右边还留着发送键）。
+     */
+    fun inputBox(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.input.isEmpty()) return null
+        val screen = r(root)
+        val cap = if (screen.width() > 0) screen.width() * 0.92f else Float.MAX_VALUE
+        val hits = collect(root) { n -> usableAsButton(n) && profile.input.any { it.matches(n) } }
+        val body = hits.filter {
+            val b = r(it)
+            b.width() <= cap
+        }
+        return (body.ifEmpty { hits }).maxByOrNull {
+            val b = r(it)
+            b.width().toLong() * b.height().toLong()
+        } ?: firstEditable(root, profile.input)
+    }
+
+    /**
+     * 输入框**右侧那个方块** —— 发送键在节点树里的真身。
+     *
+     * 同城的发送键是自绘 `FrameLayout`：没有 id、没有文案、没有 desc，
+     * 语义判据（[findSendButton]）永远命中不了。但它**在树里是有坐标的**，
+     * 而且就是输入框容器的兄弟节点：
+     *
+     *     ll_edit_input              [0,1895,1080,2045]
+     *       all_et_content_container [135,1925,915,2030]   ← 输入框
+     *       FrameLayout              [924,1928,1044,2042]  ← 发送键
+     *
+     * 所以"按位置猜"根本不用写死 0.66/0.07 这种比例：把这个兄弟找出来、
+     * 点它的中心就行。分辨率变了、表情键多一个、发送键由图标变成"发送"两个字，
+     * 都不用改配置 —— 比例是靠一张 dump 量出来的，兄弟关系是每次现读的。
+     *
+     * 往上走 3 层找兄弟：输入框自己常被套两层（`et_content_container` 外面
+     * 还有 `all_et_content_container`），只搜第一层一个都找不到。
+     */
+    fun sendAnchor(root: AccessibilityNodeInfo, profile: PlatformProfile): SendTarget? {
+        val box = inputBox(root, profile) ?: return null
+        val b = r(box)
+        if (b.width() <= 0 || b.height() <= 0) return null
+
+        val screen = r(root)
+        val minSide = (screen.height() * 0.015f).coerceAtLeast(24f)
+        val maxGap = (screen.width() * 0.25f).coerceAtLeast(48f)
+        val maxWidth = (screen.width() * 0.4f).coerceAtLeast(120f)
+
+        var best: AccessibilityNodeInfo? = null
+        var bestGap = Float.MAX_VALUE
+        var cursor: AccessibilityNodeInfo? = box
+        var level = 0
+        while (cursor != null && level <= 3) {
+            for (i in 0 until cursor.childCount) {
+                val c = cursor.getChild(i) ?: continue
+                if (c == box) continue
+                val cb = r(c)
+                // 太小的是分隔线/角标，太大的是整行容器
+                if (cb.width() < minSide || cb.height() < minSide) continue
+                if (cb.width() > maxWidth) continue
+                // 必须在输入框右边，且不能离太远（太远就不是这一行的事了）
+                val gap = (cb.left - b.right).toFloat()
+                if (cb.right <= b.right || gap < -8f || gap > maxGap) continue
+                // 同一行：垂直至少有 40% 交集（按两者较矮的算，输入框多行时要的正是这个）
+                val overlap = minOf(cb.bottom, b.bottom) - maxOf(cb.top, b.top)
+                if (overlap < minOf(cb.height(), b.height()) * 0.4f) continue
+                if (gap < bestGap) {
+                    bestGap = gap
+                    best = c
+                }
+            }
+            if (best != null) break
+            cursor = cursor.parent
+            level++
+        }
+
+        val node = best ?: return null
+        val nb = r(node)
+        val cls = (node.className?.toString() ?: "View").substringAfterLast('.')
+        return SendTarget(
+            nb.exactCenterX(),
+            nb.exactCenterY(),
+            "输入框右侧 $cls [${nb.left},${nb.top},${nb.right},${nb.bottom}]",
+            node,
+        )
+    }
+
+    /**
+     * 演示点发送用哪一个点：**先找树里的方块，再退回量出来的比例**。
+     *
+     * 顺序不能反。比例是"某一张 dump 上量出来的"，一旦这个平台换了按钮宽度
+     * （空框时是图标、有字时是"发送"两个字），比例就偏了；而树里那个方块
+     * 每次都是现读的，永远落在按钮上。
+     *
+     * 两边都拿不到才返回 null —— 那时候调用方会停，不会瞎点。
+     */
+    fun sendTarget(root: AccessibilityNodeInfo, profile: PlatformProfile): SendTarget? {
+        sendAnchor(root, profile)?.let { return it }
+        val off = profile.sendTapOffset ?: return null
+        val point = sendTapPoint(root, profile) ?: return null
+        return SendTarget(point.x, point.y, "画出来的点（sendTapOffset ${off.dx}/${off.dy}）")
+    }
+
+    /**
      * 按 [PlatformProfile.sendTapOffset] 算出发送键的位置；没配或读不到输入框返回 null。
      *
-     * 只在 `findSendButton` 一个候选都找不到时兜底（同城夜聊的发送键是自绘
-     * `FrameLayout`，没有 id / 文案 / desc，语义判据永远命中不了）。
+     * [sendAnchor] 的兜底：树里连一个"右边的方块"都找不到时（按钮是画在
+     * 输入框同一个 View 里的），才按 dump 里量出来的相对位置点。
      *
-     * 输入框优先用**容器**：同城的输入框对无障碍不可见（子树里没有 EditText），
-     * `firstEditable` 返回 null，只有 `#et_content_container` 这个容器有 bounds。
+     * 基准**只能是输入框本体**（[inputBox]）：同城的输入框对无障碍不可见
+     * （子树里没有 EditText），`firstEditable` 返回 null，只有
+     * `#et_content_container` 这个容器有 bounds；而整行容器
+     * （`#ll_edit_input`）的右缘在屏幕边上，拿它算必然点空。
      */
     fun sendTapPoint(root: AccessibilityNodeInfo, profile: PlatformProfile): PointF? {
         val off = profile.sendTapOffset ?: return null
-        val box = firstEditable(root, profile.input)
+        val box = inputBox(root, profile)
             ?: firstMatch(root, profile.input)
             ?: return null
         val b = r(box)
