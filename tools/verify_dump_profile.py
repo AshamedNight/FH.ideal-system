@@ -251,6 +251,54 @@ def parse(path):
     return pkg, seq, width, order
 
 
+def report_list_page(pkg, prof, seq, rows, width):
+    """会话列表页：判"能不能从列表进入未读会话"。
+
+    这一页和聊天页的判据完全不同 —— 没有输入框是**正常的**，
+    所以绝不能拿聊天页那套（list_node + input_node）来判它。
+    """
+    print(f"平台：{prof.get('label')}（{pkg}）  屏宽 {width}")
+    print(f"  页面类型 : 会话列表页（命中 listItem {len(rows)} 行）")
+
+    rows = sorted(rows, key=lambda n: n['t'])
+    unread_rows = []
+    for row in rows:
+        inside = [n for n in seq if row['start'] <= n['pos'] <= row['end']]
+        marked = any(any(matches(n, s) for s in prof.get('listUnread', [])) for n in inside) \
+            if prof.get('listUnread') else \
+            any(('未读' in n['text']) or ('未读' in n.get('desc', '')) for n in inside)
+        name = ''
+        for n in inside:
+            if any(matches(n, s) for s in prof.get('listName', [])):
+                name = n['text'].strip()
+                break
+        if marked:
+            unread_rows.append((name, row))
+
+    print(f"  未读行   : {'✓ ' + str(len(unread_rows)) + ' 行' if unread_rows else '✗ 一行都没认出来'}")
+    for name, row in unread_rows:
+        print(f"      · 「{name or '（读不到昵称）'}」  y={row['t']}~{row['b']}")
+    if prof.get('listName'):
+        named = sum(1 for n, _ in unread_rows if n)
+        print(f"  行昵称   : {'✓ ' + str(named) + '/' + str(len(unread_rows)) if named else '✗ 读不到（只影响日志）'}")
+
+    # 点哪：行右侧 62%、垂直中心（避开最左的头像、最右的时间列）
+    if unread_rows:
+        row = unread_rows[0][1]
+        x = row['l'] + int((row['r'] - row['l']) * 0.62)
+        y = (row['t'] + row['b']) // 2
+        hit = [n for n in seq if row['start'] <= n['pos'] <= row['end']
+               and n['l'] <= x <= n['r'] and n['t'] <= y <= n['b']
+               and n['pos'] != row['pos'] and (n.get('vid') or n['text'])]
+        print(f"  点击点   : ({x},{y}) 落在 {[ (n.get('vid') or n['text'][:8]) for n in hit ] or '行容器自身（整行可点）'}")
+
+    print("\n  说明：列表页本身没有输入框（这是对的）。App 靠 hasComposer 认出这一页、"
+          "\n        点行进入会话，绝不会把每行的预览当成聊天内容。")
+    ok = bool(unread_rows)
+    print("\n结论：", "可以从列表进入未读会话" if ok else "进不去：listItem/listUnread 配置不对")
+    return 0 if ok else 1
+
+
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else '伊对dump.txt'
     pkg, seq, width, _order = parse(path)
@@ -266,6 +314,27 @@ def main():
     input_node = first(None, prof.get('input'), seq)
     peer_node = first(None, prof.get('peerName'), seq)
     hint = any(first(None, [s], seq) for s in prof.get('pageHint', []))
+
+    # ---- 先分清这是聊天页还是会话列表页 ----
+    #
+    # Kotlin 侧（hasComposer / isChatPage）就是靠"树里有没有 listItem 行"分的，
+    # 这里必须用同一判据。之前只用 pageHint 判：同城的列表页也有 `#recyclerview`，
+    # 于是脚本在列表页上打印"聊天页判据 ✓"，而真机上同一份树会把每一行的
+    # "最后一条消息"读成会话内容（2026-12-06 两份 dump）。
+    # 和 Kotlin 的 looksLikeConversationList 同一条规则：行子树里不能有消息气泡。
+    # 心遇/同城共用 SDK（行都叫 #ll_root_view），万一聊天页也用这个 id 包消息行，
+    # 只看 id 就会把聊天页判成列表页。气泡 id 从 .kt 现读，不在这里抄。
+    bubble_ids = content_box_ids()
+    list_rows = []
+    for n in seq:
+        if not any(matches(n, s) for s in prof.get('listItem', [])):
+            continue
+        inner = [m for m in seq if n['start'] <= m['pos'] <= n['end']]
+        if any((m.get('vid') or '') in bubble_ids for m in inner):
+            continue
+        list_rows.append(n)
+    if list_rows and not input_node:
+        return report_list_page(pkg, prof, seq, list_rows, width)
 
     print(f"平台：{prof.get('label')}（{pkg}）  屏宽 {width}")
     print(f"  消息容器 : {'✓ ' + (list_node.get('vid') or list_node['cls']) if list_node else '✗ 没找到'}")

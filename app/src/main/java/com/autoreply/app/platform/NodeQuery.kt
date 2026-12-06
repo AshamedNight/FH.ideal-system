@@ -91,12 +91,43 @@ object NodeQuery {
 
     /** 页面是不是聊天页。pageHint 为空时视为"不做判断"。 */
     fun isChatPage(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
-        if (profile.pageHint.isEmpty()) return true
+        if (profile.pageHint.isEmpty() && profile.listItem.isEmpty()) return true
+        // 树里有"会话列表行" → 这是列表页，不是聊天页。**必须排在 pageHint 之前**：
+        // 同城的 pageHint 里有 `recyclerview`，而列表页也有同一个 id（2026-12-06 dump）。
+        if (looksLikeConversationList(root, profile)) return false
         if (firstMatch(root, profile.pageHint) != null) return true
         // 有的平台把整棵树标成 importantForAccessibility=no（他趣就是这样，
         // 根节点 View [0,0,0] noimp，全树只剩 1 个节点），pageHint 永远找不到。
         // 但输入焦点仍能拿到那个 EditText —— 能拿到就说明在聊天页。
         return firstEditable(root, profile.input) != null
+    }
+
+    /**
+     * 树里有没有"会话列表行"（`listItem`）。
+     *
+     * 这是**结构上**区分列表页和聊天页的唯一可靠判据：聊天页的消息气泡是
+     * `#ccv_content` / `#tv_content`，没有 `#ll_root_view`。而 pageHint 里的
+     * `recyclerview` 两边都有 —— 同城夜聊 2026-12-06 两份 dump 实测，
+     * 列表页也是 `RecyclerView #recyclerview`。
+     */
+    private fun looksLikeConversationList(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+    ): Boolean {
+        if (profile.listItem.isEmpty()) return false
+        val rows = collect(root) { n -> profile.listItem.any { it.matches(n) } }
+        if (rows.isEmpty()) return false
+        // 再加一道：**列表行的子树里不该有消息气泡**。
+        //
+        // 心遇、同城用的是同一套 SDK（行容器都叫 `#ll_root_view`），现在聊天页
+        // 里没有这个名字；但万一哪个平台在聊天页也用它包消息行，光看 id 就会
+        // 把聊天页判成列表页 —— 后果是演示「点开一个未读会话」结果每轮都在
+        // 原地打转。气泡（`ccv_content`）是聊天页独有的结构，用它排除最稳。
+        return rows.any { row ->
+            collect(row, maxDepth = 6) { n ->
+                n.viewIdResourceName?.substringAfterLast('/').orEmpty() in CONTENT_BOX_IDS
+            }.isEmpty()
+        }
     }
 
     /**
@@ -118,12 +149,18 @@ object NodeQuery {
         if (profile.input.isEmpty()) return true
         if (firstMatch(root, profile.input) != null) return true
         if (firstEditable(root, profile.input) != null) return true
-        // 第三道：pageHint 里**按 id 声明的锚点**（同城的 `#chat_input`）。
+        // 第二道（结构）：树里有会话列表行 → 列表页。**必须排在 pageHint 之前** ——
+        // 同城的 pageHint 含 `recyclerview`，那份声明在列表页同样命中，
+        // 于是这一道变成永远返回 true（2026-12-06 用真机 dump 跑出来的假绿）。
+        if (looksLikeConversationList(root, profile)) return false
+        // 第三道：pageHint 里**按 id 声明的、且不是消息容器的锚点**（同城的 `#chat_input`）。
         // 加这一条是因为前两道都依赖"输入框自己还在树里" —— 同城改版把
         // `et_content_container` 换掉时，前两道会同时失效，演示就会误报
-        // "你停在列表页"。而按 id 的 pageHint 是聊天页独有的，列表页没有。
-        // 按 className 的 pageHint（recyclerview）刻意不算 —— 列表页也有。
-        val idHints = profile.pageHint.filter { it.by == "viewId" || it.by == "viewIdEnds" }
+        // "你停在列表页"。而 `#chat_input` 是聊天页独有的。
+        // **同时排除与 messageList 相同的选择器**：那是消息列表，列表页也有。
+        val idHints = profile.pageHint
+            .filter { it.by == "viewId" || it.by == "viewIdEnds" }
+            .filter { h -> profile.messageList.none { it == h } }
         if (idHints.isEmpty()) return false
         return firstMatch(root, idHints) != null
     }
@@ -1817,11 +1854,52 @@ object NodeQuery {
      */
     fun unreadLeft(root: AccessibilityNodeInfo, profile: PlatformProfile): Int? {
         if (profile.unreadCount.isEmpty()) return null
-        val node = firstMatch(root, profile.unreadCount) ?: return null
-        val raw = node.text?.toString()?.trim().orEmpty()
-        val digits = raw.takeWhile { it.isDigit() }
-        if (digits.isEmpty()) return null
-        return digits.toIntOrNull()
+        // **同城那个 id 在两处复用**：列表页每行红点、聊天页顶栏总未读，
+        // 都叫 `#tv_unread_count`（2026-12-06 dump 实测）。只看不在 listItem
+        // 里的那一个，否则在列表页会把"第一行有 1 条"读成"总共还剩 1 条" ——
+        // 数字看着正常、结论完全相反，是这份代码里最贵的一类错。
+        val nodes = collect(root) { n -> profile.unreadCount.any { it.matches(n) } }
+        for (node in nodes) {
+            if (insideListItem(node, profile)) continue
+            val raw = node.text?.toString()?.trim().orEmpty()
+            val digits = raw.takeWhile { it.isDigit() }
+            if (digits.isEmpty()) continue
+            return digits.toIntOrNull()
+        }
+        return null
+    }
+
+    /** 这个节点是不是挂在某个会话列表行里面（用来拆"同名不同义"的 id）。 */
+    private fun insideListItem(node: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        if (profile.listItem.isEmpty()) return false
+        var cur: AccessibilityNodeInfo? = node.parent
+        var depth = 0
+        while (depth < 8) {
+            val p = cur ?: break
+            if (profile.listItem.any { it.matches(p) }) return true
+            cur = p.parent
+            depth++
+        }
+        return false
+    }
+
+    /**
+     * 列表页上"还有几个带红点的会话"。
+     *
+     * 顶栏未读数只在聊天页存在；停在列表页时，这个数才能回答
+     * 「是真没有未读了，还是我没找到入口」。数不出来返回 null（不编 0）。
+     */
+    fun listUnreadCount(root: AccessibilityNodeInfo, profile: PlatformProfile): Int? {
+        if (profile.listItem.isEmpty()) return null
+        val rows = collect(root) { n -> profile.listItem.any { it.matches(n) } }
+        if (rows.isEmpty()) return null
+        return rows.count { rowHasUnreadMark(it, profile) }
+    }
+
+    /** 列表行上的昵称，只用于日志（"点开的是谁"）。读不到返回空串。 */
+    fun listRowName(row: AccessibilityNodeInfo, profile: PlatformProfile): String {
+        if (profile.listName.isEmpty()) return ""
+        return firstMatch(row, profile.listName)?.text?.toString()?.trim().orEmpty()
     }
 
     fun hasNextUnread(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {

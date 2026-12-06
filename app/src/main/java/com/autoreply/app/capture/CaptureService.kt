@@ -751,6 +751,13 @@ class CaptureService : AccessibilityService() {
     private val nextMissLimit = 3
 
     /**
+     * 从会话列表点进会话后，最多看几眼才判"没进去"（每眼 700ms，约 2.8 秒）。
+     *
+     * 一次判死太短：同城从列表进会话要加载历史消息，首屏常超过 0.9 秒。
+     */
+    private val DEMO_ENTER_CHAT_TRIES = 4
+
+    /**
      * 连点「待命」的起点：一轮处理完、暂时没有新未读时记下时刻。
      *
      * 0 表示不在待命。存在的理由是真机上的一段时间差：
@@ -1243,9 +1250,44 @@ class CaptureService : AccessibilityService() {
         val r = Rect()
         row.getBoundsInScreen(r)
         if (r.width() <= 0 || r.height() <= 0) return false
+        // 点**行右侧 62%**、行的垂直中心。
+        //
+        // 62% 是躲两个东西：最左边是头像（点进去是个人主页，不是会话），
+        // 最右边是时间/温度列（同城 `#tv_time` 在 874~1032，正好落在 80% 之后）。
+        // 中间那段是行容器自己的空白区 —— 点它等价于点整行（`#ll_root_view` 是 clickable）。
         val x = r.left + (r.width() * 0.62f).toInt()
         val y = r.centerY()
         return com.autoreply.app.platform.TextWriter.tapAt(this, x.toFloat(), y.toFloat())
+    }
+
+    /**
+     * 从列表点进会话后，等它真的渲染出来。
+     *
+     * 原来是"900ms 后看一眼，没到就停" —— 真机上同城从列表进会话要加载历史消息，
+     * 首屏经常超过 0.9 秒（尤其对方消息多 / 网络慢）。一次判死会让演示
+     * 停在"从列表点了一下，但没进到聊天页"，用户只能再点一次开始。
+     * 改成最多 4 次、每次 700ms，总共约 2.8 秒；期间任一次看到输入区就继续。
+     */
+    private fun enterChatFromList(attempt: Int) {
+        mainHandler.postDelayed({
+            if (!demoActive) return@postDelayed
+            val fresh = targetRoot()
+            val pf = fresh?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
+            val inChat = fresh != null && pf != null && NodeQuery.hasComposer(fresh, pf)
+            if (inChat) {
+                if (attempt > 1) logAuto("等第 $attempt 次才进到聊天页（平台渲染慢，不是点错）")
+                batchStep()
+                return@postDelayed
+            }
+            if (attempt < DEMO_ENTER_CHAT_TRIES) {
+                enterChatFromList(attempt + 1)
+                return@postDelayed
+            }
+            stopDemo(
+                "演示停下：从列表点了一下，${(DEMO_ENTER_CHAT_TRIES * 700) / 1000} 秒内没进到聊天页 —— " +
+                    "那一行可能不是会话，或者这个界面的输入区 id 改了（「抓取界面」确认一下）"
+            )
+        }, 700L)
     }
 
     private fun demoDoSend(attempt: Int) {
@@ -1488,8 +1530,14 @@ class CaptureService : AccessibilityService() {
             val leftNow = targetRoot()?.let { r -> pf?.let { NodeQuery.unreadLeft(r, it) } }
             val leftWhy = when {
                 leftNow != null && leftNow > 0 ->
-                    "顶栏还剩 $leftNow 条未读，但没找到「下一个未读」入口 —— " +
-                        "这个平台要回列表点带红点的那行（配 profiles.json 的 listItem / listUnread）"
+                    // 已经配了 listItem 的平台，回列表也点不到红点，多半是红点 id 变了。
+                    // 再说一句"去配 listItem"只会把人引到已经配好的地方。
+                    if (pf?.listItem?.isNotEmpty() == true)
+                        "顶栏还剩 $leftNow 条未读，但「下一个未读」和列表红点都没认出来 —— " +
+                            "「抓取界面」看一眼列表页，红点还是不是 profiles.json 里 listUnread 那个 id"
+                    else
+                        "顶栏还剩 $leftNow 条未读，但没找到「下一个未读」入口 —— " +
+                            "这个平台要回列表点带红点的那行（配 profiles.json 的 listItem / listUnread）"
                 leftNow != null -> "顶栏未读数是 0，确实没有未读了"
                 else -> "${all.size} 个平台都没找到「下一个未读」入口（这不等于真的没有未读）"
             }
@@ -1812,6 +1860,9 @@ class CaptureService : AccessibilityService() {
                 .ifEmpty { listOf(root) }
             val row = listRoots.firstNotNullOfOrNull { NodeQuery.listUnreadRow(it, profile) }
             if (row == null) {
+                val leftOnList = listRoots.firstNotNullOfOrNull {
+                    NodeQuery.listUnreadCount(it, profile)
+                }
                 if (profile.listItem.isEmpty()) {
                     logAuto("现在停在会话列表页（这个界面没有输入框）—— 这个平台没配 listItem，没法从列表进入未读会话")
                     stopDemo(
@@ -1820,26 +1871,29 @@ class CaptureService : AccessibilityService() {
                             "之后演示就能自己从列表点进去"
                     )
                 } else {
-                    logAuto("会话列表页上没找到带「未读」标记的行 —— 可能角标没有无障碍文本，需要配 listUnread")
-                    stopDemo("演示停下：列表上没有可识别的未读会话。把未读角标的 id 填进 profiles.json 的 listUnread 再试")
+                    // 数得出几行、和一行都数不出来，是两种完全不同的故障。
+                    // 前者多半是角标没配（或翻到了没有未读的那一屏），
+                    // 后者是 listItem 本身没命中 —— 说清楚，别让用户去猜。
+                    logAuto(
+                        "会话列表页上没找到带「未读」标记的行" +
+                            (if (leftOnList == null) "（listItem 一行都没命中）" else "（命中 $leftOnList 行）")
+                    )
+                    stopDemo(
+                        if (leftOnList == null)
+                            "演示停下：listItem 没命中任何一行 —— 先「抓取界面」看一眼列表页的行容器 id 还是不是配置里那个"
+                        else
+                            "演示停下：列表上有 $leftOnList 行，但都没有可识别的未读标记。把红点的 id 填进 profiles.json 的 listUnread 再试"
+                    )
                 }
                 return
             }
+            val rowName = NodeQuery.listRowName(row, profile)
             if (!clickListRow(row)) {
                 stopDemo("演示停下：找到了未读会话行，但点击没派发出去（检查无障碍手势权限）")
                 return
             }
-            logAuto("在会话列表页点开一个未读会话，等它渲染…")
-            mainHandler.postDelayed({
-                if (!demoActive) return@postDelayed
-                val fresh = targetRoot()
-                val pf = fresh?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
-                if (fresh == null || pf == null || !NodeQuery.hasComposer(fresh, pf)) {
-                    stopDemo("演示停下：从列表点了一下，但没进到聊天页（可能那行不是未读会话）")
-                    return@postDelayed
-                }
-                batchStep()
-            }, 900L)
+            logAuto("在会话列表页点开${if (rowName.isEmpty()) "一个未读会话" else "「$rowName」"}，等它渲染…")
+            enterChatFromList(attempt = 1)
             return
         }
 

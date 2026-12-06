@@ -135,6 +135,15 @@ data class PlatformProfile(
     val listUnread: List<Selector> = emptyList(),
 
     /**
+     * 列表行上的昵称（同城的 `#tv_nickname`）。**只用于日志**。
+     *
+     * 点开一行之后要能说清"点的是谁" —— 日志里只有「点开一个未读会话」，
+     * 出问题时没法判断是点错了行还是进了同一个会话。它不参与任何判据，
+     * 所以读不到也不算失败（留空就是没配）。
+     */
+    val listName: List<Selector> = emptyList(),
+
+    /**
      * 聊天页顶栏那个「还剩几条未读」的数字（同城的 `#tv_unread_count`）。
      *
      * 为什么单独一个字段：它和「下一个未读」按钮是**两件事**，而且经常不一致 ——
@@ -282,6 +291,7 @@ object Profiles {
                     nextUnread = o.selectors("nextUnread"),
                     listItem = o.selectors("listItem"),
                     listUnread = o.selectors("listUnread"),
+                    listName = o.selectors("listName"),
                     unreadCount = o.selectors("unreadCount"),
                     send = o.selectors("send"),
                     sendTapOffset = o.optJSONObject("sendTapOffset")?.let {

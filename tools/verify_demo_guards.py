@@ -314,6 +314,94 @@ def main():
     else:
         ok("到列表页即清标记（下一轮还能按）")
 
+    # ---- 8. 同城两份真机 dump：列表页 / 聊天页怎么分（2026-12-06） ----
+    print("== 8. 两页判别：列表行 vs 消息气泡（同城的同名 id）==")
+    composer = func_body(nodeq, "hasComposer") or ""
+    chatpage = func_body(nodeq, "isChatPage") or ""
+    looks = func_body(nodeq, "looksLikeConversationList") or ""
+    unread = func_body(nodeq, "unreadLeft") or ""
+
+    if "looksLikeConversationList" not in composer:
+        bad("hasComposer 没用 listItem 认列表页：同城的 pageHint 里有 #recyclerview，"
+            "列表页也有同一个 id → 这一道永远返回 true")
+    else:
+        e = seq(composer, "looksLikeConversationList", "idHints")
+        if e:
+            bad("「树里有列表行 → 不是聊天页」排在 pageHint 之后（缺 %r）："
+                "先命中 recyclerview 就 return true 了，这一行永远走不到" % e)
+        else:
+            ok("先按结构否掉列表页，再看 pageHint")
+
+    if not re.search(r"messageList\.none\s*\{\s*it\s*==\s*\w+\s*\}", composer):
+        bad("pageHint 里没排除「和 messageList 相同的选择器」—— "
+            "那是消息列表，列表页也有，拿它当聊天页判据必假绿")
+    else:
+        ok("pageHint 排除了 messageList 里的选择器")
+
+    if "looksLikeConversationList" not in chatpage:
+        bad("isChatPage 还在只看 pageHint：列表页会被判成聊天页（生成/日志会读列表预览）")
+    else:
+        e = seq(chatpage, "looksLikeConversationList", "pageHint")
+        if e:
+            bad("isChatPage 的列表判据排在 pageHint 之后（缺 %r）" % e)
+        else:
+            ok("isChatPage 也先否掉列表页")
+
+    if "CONTENT_BOX_IDS" not in looks:
+        bad("looksLikeConversationList 只看 id 不看气泡：万一某个平台在聊天页也用 ll_root_view 包消息行，"
+            "聊天页会被判成列表页（演示原地打转）")
+    else:
+        ok("列表行还要「子树里没有消息气泡」（防聊天页复用同名行 id）")
+
+    if "insideListItem" not in unread:
+        bad("unreadLeft 没排除列表行里的红点：同城 #tv_unread_count 在列表页是每行红点、"
+            "聊天页是顶栏总数，会把「第一行 1 条」读成「总共还剩 1 条」")
+    else:
+        e = seq(unread, "insideListItem", "takeWhile")
+        if e:
+            bad("排除列表行的判断排在解析数字之后（缺 %r）：先 return 了" % e)
+        else:
+            ok("顶栏未读数跳过列表行里的同名红点")
+
+    # 声明了没接线 = 没做
+    for fn, why in (
+        ("listUnreadCount", "列表页数不出「还有几行带红点」"),
+        ("listRowName", "日志说不出点开的是谁"),
+    ):
+        if fn not in cap:
+            bad("%s 没有调用方 —— %s（定义了没人调 = 没做）" % (fn, why))
+        else:
+            ok("%s 有调用方" % fn)
+
+    if "enterChatFromList" not in cap:
+        bad("从列表进会话只等一次：同城加载历史消息常超过 0.9 秒，一次判死会让演示"
+            "停在「点了一下但没进到聊天页」")
+    else:
+        body = func_body(cap, "enterChatFromList") or ""
+        # 查**重试条件**，不查常量名：常量还出现在结尾那句提示里
+        # （"2 秒内没进到聊天页"），把 `if (attempt < ...)` 改成 `if (false)`
+        # 照样能绿 —— 又一个「只查名字 = 没查」。
+        if not re.search(r"if\s*\(\s*attempt\s*<\s*DEMO_ENTER_CHAT_TRIES\s*\)", body):
+            bad("enterChatFromList 的重试条件不是 attempt < DEMO_ENTER_CHAT_TRIES："
+                "写死一次就判死，或者根本没重试")
+        elif "enterChatFromList(attempt + 1)" not in body:
+            bad("enterChatFromList 没有递归重试（条件里加了次数，但不真的再试）")
+        else:
+            ok("进会话最多重试 DEMO_ENTER_CHAT_TRIES 次")
+
+    prof = json.load(io.open(PROFILES, encoding="utf-8"))
+    fox = prof.get("com.huwei.fox") or {}
+    miss = [k for k in ("listItem", "listUnread", "listName") if not fox.get(k)]
+    if miss:
+        bad("同城没配 %s：从列表进不去，也没法判断哪一行有未读" % ("、".join(miss)))
+    else:
+        ok("同城 listItem / listUnread / listName 都配了")
+
+    if "listName = o.selectors" not in sel:
+        bad("Selector 没解析 listName —— 配置写了也没人读（声明了没接线）")
+    else:
+        ok("Selector 解析 listName")
+
     print()
     if bad_n == 0:
         print("演示闸门自检全部通过（%d 项）" % ok_n)
