@@ -36,4 +36,14 @@
     <item name="send_btn" type="id" />
     <item name="nav_next" type="id" />
 
+    <!-- 会话列表（两个 flavor 共用） -->
+    <!--
+      列表页这一屏原来没有 id：主 App 从不点列表行，它只点「下一个未读」。
+      2026-12-05 之后不行了 —— 同城这种平台根本没有「下一个未读」按钮，
+      真实入口是"回列表 → 点带红点的那一行"。这条链路只能在沙盒里验，
+      否则又是在真机上试错。
+    -->
+    <item name="conv_row" type="id" />
+    <item name="unread_badge" type="id" />
+
 </resources>

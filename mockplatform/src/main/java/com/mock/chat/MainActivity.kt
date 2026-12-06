@@ -254,7 +254,11 @@ class MainActivity : Activity() {
             row.gravity = Gravity.CENTER_VERTICAL
             row.setPadding(dp(12), dp(12), dp(12), dp(12))
             row.isClickable = true
-            // 人点它只是方便手动切换；主 App 从不点列表行（它只点「下一个未读」）。
+            // 资源 id，不是 generateViewId()：主 App 的 profiles 里要靠
+            // `listItem: viewId=conv_row` 认出"这是会话列表里的一行"。
+            row.id = R.id.conv_row
+            // 人点它只是方便手动切换；主 App 只在**不在聊天页**时才点列表行
+            // （见 NodeQuery.listUnreadRow 的说明），不会在聊天页里乱点。
             row.setOnClickListener { openChat(convs.indexOf(c)) }
 
             val texts = LinearLayout(this)
@@ -283,6 +287,12 @@ class MainActivity : Activity() {
                 badge.setTextColor(Color.WHITE)
                 badge.setBackgroundColor(Color.parseColor("#FF3B30"))
                 badge.setPadding(dp(6), dp(2), dp(6), dp(2))
+                badge.id = R.id.unread_badge
+                // 红点本身只是个圆，无障碍树里什么都没有 —— 真机上同城大概率也是这样，
+                // 所以主 App 的判据里「纯数字角标」是**故意不认**的。这里给一条
+                // contentDescription，才让"含未读"这条通用判据能命中，也顺手压住
+                // 「只有图片元素没有描述」这类问题。
+                badge.contentDescription = "${c.unread} 条未读"
                 row.addView(badge, LinearLayout.LayoutParams(WRAP, WRAP))
             }
 

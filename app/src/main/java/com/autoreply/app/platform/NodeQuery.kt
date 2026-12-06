@@ -1804,6 +1804,26 @@ object NodeQuery {
         }.isNotEmpty()
     }
 
+    /**
+     * 顶栏那个「还剩几条未读」。读不到返回 null（= 这个平台没有这个数字）。
+     *
+     * **它是唯一能拆开「没有未读」和「我没找到入口」的东西。**
+     * 2026-12-05 真机：同城的「下一个未读」是个悬浮球（`#tv_next` 挂在
+     * `#fastreplyview` 里），平台觉得该给你快捷回复时才挂上去；可顶栏的
+     * `#tv_unread_count` 一直写着「2」。程序只认按钮，于是报「暂时没有未读会话」——
+     * 用户对着 4 个红点，只能认为程序坏了。
+     *
+     * 解析：`"2"` → 2，`"99+"` → 99（"至少 99"，不需要精确），读不到数字 → null。
+     */
+    fun unreadLeft(root: AccessibilityNodeInfo, profile: PlatformProfile): Int? {
+        if (profile.unreadCount.isEmpty()) return null
+        val node = firstMatch(root, profile.unreadCount) ?: return null
+        val raw = node.text?.toString()?.trim().orEmpty()
+        val digits = raw.takeWhile { it.isDigit() }
+        if (digits.isEmpty()) return null
+        return digits.toIntOrNull()
+    }
+
     fun hasNextUnread(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
         if (profile.nextUnread.isEmpty()) return false
         return firstMatch(root, profile.nextUnread) != null

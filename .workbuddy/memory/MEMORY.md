@@ -2,10 +2,12 @@
 
 ## 构建与验证
 
-- **本机没有 JDK / Android SDK**，编译不了。出包只能走 GitHub Actions：
-  `git push` → Actions artifacts；`git tag vX.Y.Z` → 额外创建 Release。
-- **push 前跑 `bash tools/precheck.sh`**（40 步，十几秒）。它抓不到类型/作用域错误，
-  但能抓 R 引用、漏 import、assets JSON、乱码这类"CI 会红、本地看不出"的错。
+- **本机能编译、能跑模拟器**（`D:\android-local`：JDK17 + SDK + AVD x86_64 + gradle-home，
+  `local.properties` 已指过去）。命令与环境变量见 `.workbuddy/memory/2026-12-05.md`。
+  出正式包仍走 GitHub Actions（`git push` → artifacts；`git tag vX.Y.Z` → Release）。
+  **别再写「本机编译不了」** —— 那导致了很多轮「推 CI 等 3 分钟」的浪费。
+- **push 前跑 `bash tools/precheck.sh`**（42 步，十几秒）。它抓不到类型/作用域错误
+  （但本机能跑 `gradle :app:assembleDebug`，类型错误直接本地就红）。
 - 需要验算纯逻辑时，用 Python 复刻同一份算法，**从 .kt 源码 regex 读常量**，不要手抄：
   `tools/verify_splitter.py`、`tools/verify_emotion.py` 是范例。
 - push 要认证，Agent 跑会卡在 credential 弹窗 → 由用户在自己终端执行。
@@ -45,6 +47,29 @@
 - 配置里不要再写一条同名的 `exclude`：两处判据打架，改哪处都像没改。
 - **读空 ≠ 没有消息**：先上滑 1~2 页。救回来的判据是「有真人说的话」，
   不是「非空」—— 一张招呼卡会把上面整段对话顶掉。
+
+## 演示（全自动代发）三道闸门
+
+- **「挂起」不等于「没写进去」**：`TextWriter` 走输入法时 `commit` 常因焦点没建立
+  而 pending（它会替用户点一下输入框，草稿随即上屏）。演示若把 pending 当
+  「这条不用回」往下走，就是「草稿填了、没发、还退出了会话」。
+  → `Result.pending` 必须一路透传，`demoAwaitFill` 等到有字才点发送。
+- **列表页 ≠ 聊天页**：列表行里的最后一条消息会被 `message` 选择器读到，
+  `sendTapOffset` 又按输入框算坐标（列表页没有输入框）→ 点在列表行上 = 跳走。
+  → `NodeQuery.hasComposer`（input 命中 / 可编辑 / pageHint 里**按 id** 的锚点；
+  className 的 recyclerview 不算，列表页也有）。三处都要过：发送前、数条数前、读消息前。
+- **读不到昵称 = 换会话校验空转**：`afterPeer.isNotEmpty() && afterPeer == peer`
+  在同城（两个空串）直接跳过。→ `NodeQuery.sessionPrint`（末两条消息 + 条数）做指纹。
+- **没有「下一个未读」按钮的平台**（同城那种悬浮球时有时无）：`demoWentBack` 只按
+  一次返回，回列表 → `listUnreadRow` 点**行右侧 62%**（正中是头像，会进个人主页）。
+  按之前必须有 `listItem` 配置，按完没到列表页就停，绝不连按。
+- **`tv_unread_count` 是唯一能拆开「真没未读」和「我没找到入口」的东西**。没有它，
+  日志就会把"能力不足"说成"平台没有未读"——用户看着红点只会认为程序坏了。
+- `nextUnread` 里**不许有 `text=">>"`**：任何界面上的箭头都会被点，那是全项目
+  唯一主动点击的东西。
+- `listItem` 这个字段心遇早就写了、`Selector` 从来没解析 —— 又一个「声明了没接线」。
+  新字段进 profiles.json 时，必须同时加 Selector 解析 + verify 判据（查函数体，
+  不查整份文件；第一版只查"文件里有没有这句话"，删掉整段照样绿）。
 
 ## 情绪与"像不像人"
 

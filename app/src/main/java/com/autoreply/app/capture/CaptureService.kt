@@ -661,6 +661,16 @@ class CaptureService : AccessibilityService() {
     private var demoPendingSend = false
 
     /**
+     * 这一轮演示已经按过一次「返回」了。
+     *
+     * 没有「下一个未读」按钮的平台（同城）要靠"回列表 → 点带红点的行"换会话，
+     * 回列表就是按返回。**一次流程只能按一次**：按完没到列表页说明这一下
+     * 没生效或者走到了别的页面，再按下去就一路退出 App 了 ——
+     * 那时候用户看到的是"程序自己把我的聊天关掉了"。
+     */
+    private var demoWentBack = false
+
+    /**
      * 点发送**之前**消息列表里有几条我方消息。-1 = 没记。
      *
      * 只给"读不到输入框内容"的平台用（有的平台把输入框整棵摘掉，`inputText` 返回 null）：
@@ -1067,6 +1077,7 @@ class CaptureService : AccessibilityService() {
         demoOwnBefore = -1
         demoServedPeer = ""
         demoServedAt = 0L
+        demoWentBack = false
         demoTriedPkgs.clear()
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
         demoRestTask?.let { mainHandler.removeCallbacks(it) }
@@ -1471,10 +1482,18 @@ class CaptureService : AccessibilityService() {
             // 「下一个未读」按钮" —— 用户屏幕上明明还有 4 个红点（2026-12-05 真机）。
             // 把自己的能力不足说成"没有未读"，是最误导人的一种日志：
             // 用户会去反复点刷新、以为平台出了问题，而不是去看该配哪个选择器。
-            logAuto(
-                "演示：${all.size} 个平台都没找到「下一个未读」入口（这不等于真的没有未读）—— " +
-                    "等 ${waitMs / 1000} 秒再看；想让它从列表进入未读会话，见首页日志里的 listItem 提示"
-            )
+            //
+            // 顶栏未读数（`#tv_unread_count`）能把它说清楚：还剩 N 条，只是没找到入口。
+            val pf = here?.let { Profiles.forPackage(it) }
+            val leftNow = targetRoot()?.let { r -> pf?.let { NodeQuery.unreadLeft(r, it) } }
+            val leftWhy = when {
+                leftNow != null && leftNow > 0 ->
+                    "顶栏还剩 $leftNow 条未读，但没找到「下一个未读」入口 —— " +
+                        "这个平台要回列表点带红点的那行（配 profiles.json 的 listItem / listUnread）"
+                leftNow != null -> "顶栏未读数是 0，确实没有未读了"
+                else -> "${all.size} 个平台都没找到「下一个未读」入口（这不等于真的没有未读）"
+            }
+            logAuto("演示：$leftWhy —— 等 ${waitMs / 1000} 秒再看")
             demoRestTask?.let { mainHandler.removeCallbacks(it) }
             val task = Runnable {
                 demoRestTask = null
@@ -1786,6 +1805,9 @@ class CaptureService : AccessibilityService() {
         // 真机 2026-12-05 用户看到的「草稿填了、没发出去、还直接退出了会话」
         // 就是这两件事叠在一起。
         if (!NodeQuery.hasComposer(root, profile)) {
+            // 到列表页了 —— 不管是怎么来的（自己按的返回、用户手动切、平台自己弹回），
+            // "这一轮已经按过返回"的标记就作废，下次没有入口时还能再按一次。
+            demoWentBack = false
             val listRoots = allTargetRoots().filter { it.packageName?.toString() == profile.pkg }
                 .ifEmpty { listOf(root) }
             val row = listRoots.firstNotNullOfOrNull { NodeQuery.listUnreadRow(it, profile) }
@@ -1841,10 +1863,16 @@ class CaptureService : AccessibilityService() {
         }
         // 每一步都留一行：出问题时能看出"卡在谁身上、还剩几个"，
         // 而不是只看到一句"已写入"反复出现。
+        //
+        // 带上顶栏未读数（同城的 `#tv_unread_count`）：这是**唯一**能把
+        // 「真的没有未读了」和「我没找到入口」分开的东西。没有它，
+        // 用户只能看着列表上的红点怀疑程序坏了（2026-12-05 真机）。
+        val left = NodeQuery.unreadLeft(root, profile)
+        val leftTxt = if (left == null) "" else " · 顶栏还剩 $left 条未读"
         if (demoActive) {
-            logAuto("演示：已发 $demoSent/$demoLimit · 「${peer.ifEmpty { "（读不到昵称）" }}」")
+            logAuto("演示：已发 $demoSent/$demoLimit · 「${peer.ifEmpty { "（读不到昵称）" }}」$leftTxt")
         } else {
-            logAuto("连点：剩 $batchLeft 个 · 「${peer.ifEmpty { "（读不到昵称）" }}」")
+            logAuto("连点：剩 $batchLeft 个 · 「${peer.ifEmpty { "（读不到昵称）" }}」$leftTxt")
         }
 
         val lastOther = messages.lastOrNull { it.fromOther }
@@ -1929,6 +1957,26 @@ class CaptureService : AccessibilityService() {
                 return
             }
             nextMiss = 0
+
+            // ---- 演示：没有「下一个未读」按钮 → 回列表，点下一个带红点的会话 ----
+            //
+            // 同城夜聊、心遇的真实形态就是这样：聊天页里**没有**"下一个未读"
+            // （同城那个 `#tv_next` 是悬浮球，只在平台觉得该给你快捷回复时才挂），
+            // 真实入口是回列表、点带红点的那一行。
+            //
+            // 只在 `listItem` 配了才做 —— 没配就没有"点哪一行"的判据，按返回
+            // 也只会让程序在列表页上瞎转。一次流程只按一次：按了没到列表页就停，
+            // 绝不连按（连按会一路退出 App）。
+            if (demoActive && !demoWentBack && profile.listItem.isNotEmpty()) {
+                demoWentBack = true
+                logAuto("这个平台没有「下一个未读」按钮 —— 按一次返回，回列表点未读会话")
+                if (!performGlobalAction(GLOBAL_ACTION_BACK)) {
+                    stopDemo("演示停下：想按返回回列表，但返回动作没派发出去（检查无障碍手势权限）")
+                } else {
+                    mainHandler.postDelayed({ if (demoActive) batchStep() }, 900L)
+                }
+                return
+            }
 
             // 演示：这个平台确实没有下一个未读了 → 切下一个平台。
             //

@@ -282,6 +282,12 @@
         "value": "下一个"
       }
     ],
+    "unreadCount": [
+      {
+        "by": "viewId",
+        "value": "tv_unread_count"
+      }
+    ],
     "peerName": [
       {
         "by": "viewId",
@@ -500,6 +506,18 @@
       {
         "by": "viewId",
         "value": "tv_next"
+      }
+    ],
+    "listItem": [
+      {
+        "by": "viewId",
+        "value": "conv_row"
+      }
+    ],
+    "listUnread": [
+      {
+        "by": "viewId",
+        "value": "unread_badge"
       }
     ],
     "send": [

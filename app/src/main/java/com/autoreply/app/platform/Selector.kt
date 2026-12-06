@@ -135,6 +135,19 @@ data class PlatformProfile(
     val listUnread: List<Selector> = emptyList(),
 
     /**
+     * 聊天页顶栏那个「还剩几条未读」的数字（同城的 `#tv_unread_count`）。
+     *
+     * 为什么单独一个字段：它和「下一个未读」按钮是**两件事**，而且经常不一致 ——
+     * 2026-12-05 真机就是这样：`#tv_next` 没渲染出来（它是悬浮球，只在平台
+     * 认为"该给你快捷回复"时才挂上去），可顶栏明明写着「还剩 2 条未读」。
+     * 程序只认按钮，于是报「暂时没有未读会话」，用户看着 4 个红点不知所措。
+     *
+     * 有了它，日志就能说实话：「还剩 N 条未读，但没找到入口」。
+     * 留空 = 这个平台不显示这个数字（老平台完全不受影响）。
+     */
+    val unreadCount: List<Selector> = emptyList(),
+
+    /**
      * 发送按钮。
      *
      * **只有演示模式会用它**，别的地方一律不点发送 —— 这是全项目唯一一处
@@ -269,6 +282,7 @@ object Profiles {
                     nextUnread = o.selectors("nextUnread"),
                     listItem = o.selectors("listItem"),
                     listUnread = o.selectors("listUnread"),
+                    unreadCount = o.selectors("unreadCount"),
                     send = o.selectors("send"),
                     sendTapOffset = o.optJSONObject("sendTapOffset")?.let {
                         TapOffset(

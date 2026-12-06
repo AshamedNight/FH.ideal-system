@@ -223,6 +223,41 @@ def main():
     else:
         ok("没有平台再用 text=>> 兜底")
 
+    # ---- 6. 「没有未读」这句话必须是有依据的 ----
+    print("== 6. 「没有未读」不能是「我没找到入口」==")
+    if "unreadLeft" not in nodeq:
+        bad("NodeQuery.unreadLeft 不存在：顶栏未读数读不到，「是否还有未读」就只能靠猜")
+    else:
+        ok("NodeQuery.unreadLeft 存在")
+    if "unreadCount = o.selectors(" not in sel:
+        bad("Selector 没解析 unreadCount（同城配了也不会生效）")
+    else:
+        ok("Selector 解析 unreadCount")
+    if "NodeQuery.unreadLeft" not in cap:
+        bad("unreadLeft 没有调用方 —— 定义了没人调 = 没做")
+    else:
+        ok("unreadLeft 有调用方")
+    # 判据要落在**具体函数**上。第一版只在整份文件里找「顶栏还剩」，
+    # 结果把 batchStep 那行删掉照样全绿（demoRotatePlatform 里还有一句）——
+    # 又一次「只查名字/只查文件级」。
+    stepb = func_body(cap, "batchStep") or ""
+    if "NodeQuery.unreadLeft(root, profile)" not in stepb:
+        bad("batchStep 没读顶栏未读数：每步日志里看不出「还剩几条」")
+    elif "顶栏还剩" not in stepb:
+        bad("batchStep 读到了未读数却没写进日志（读了不显示等于没读）")
+    else:
+        ok("batchStep 每步日志带顶栏未读数")
+
+    rotb = func_body(cap, "demoRotatePlatform") or ""
+    if "leftNow != null && leftNow > 0" not in rotb:
+        bad("demoRotatePlatform 没有「未读数 > 0」这一支：还是会说「没有未读」")
+    else:
+        ok("demoRotatePlatform 按顶栏未读数区分两种「没找到」")
+    if "暂时没有未读会话" in cap:
+        bad("还在说「暂时没有未读会话」：判据只是没找到按钮，屏幕上的红点可能还在")
+    else:
+        ok("不再把「没找到入口」说成「没有未读」")
+
     # ---- 5. listItem / listUnread 不再是死配置 ----
     print("== 5. listItem / listUnread 真的被解析了 ==")
     if "listItem = o.selectors(" not in sel:
@@ -248,6 +283,36 @@ def main():
         bad("clickListRow 没有落在行右侧（0.62）：点正中会命中头像，进的是个人主页")
     else:
         ok("clickListRow 点行右侧，避开头像")
+
+    # ---- 7. 没有「下一个未读」按钮时，回列表 ----
+    print("== 7. 换会话：没有入口就回列表（不能连按返回）==")
+    if "private var demoWentBack" not in cap:
+        bad("没有 demoWentBack：按返回没有次数限制，一路按下去就是退出 App")
+    else:
+        ok("demoWentBack 存在（一次流程只按一次）")
+    if "performGlobalAction(GLOBAL_ACTION_BACK)" not in step:
+        bad("batchStep 没有回列表动作：同城这种没有「下一个未读」的平台永远换不了会话")
+    else:
+        # 必须排在 demoRotatePlatform 之前 —— 放在后面就成了"先切平台再说"
+        e = seq(step, "performGlobalAction(GLOBAL_ACTION_BACK)", "demoRotatePlatform")
+        if e:
+            bad("按返回没有排在「切平台」之前（缺 %r）" % e)
+        else:
+            ok("先试回列表，再考虑切平台")
+    if "profile.listItem.isNotEmpty()" not in step:
+        bad("按返回没有「配了 listItem 才做」这个条件：没配就只会在列表页瞎转")
+    else:
+        ok("只有配了 listItem 才按返回")
+    st = func_body(cap, "clearDemoState") or ""
+    if "demoWentBack = false" not in st:
+        bad("clearDemoState 没清 demoWentBack：上一次的「已经按过」会带进下一轮")
+    else:
+        ok("停止时清掉「已经按过返回」")
+    # 到了列表页必须把它清掉，否则同一轮只能换一次会话
+    if "demoWentBack = false" not in step:
+        bad("batchStep 到列表页时没清 demoWentBack：一轮只能换一次会话")
+    else:
+        ok("到列表页即清标记（下一轮还能按）")
 
     print()
     if bad_n == 0:
