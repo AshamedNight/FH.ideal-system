@@ -101,7 +101,9 @@ def main():
     sig = msig.group(1) if msig else ""
     if not re.search(r"pending:\s*Boolean\s*=\s*false", sig):
         bad("finish() 没有 pending 参数 —— 上游拿不到这个状态")
-    elif "Result(trace, draft, note, filled, copied, needsIme, pending)" not in body:
+    elif not re.search(r"Result\(trace, draft, note, filled, copied, needsIme, pending\b", body):
+        # 用正则是因为后面还会追加字段（2026-12-07 加了 filledText）。
+        # 原来写死整串，加一个参数就让这条红掉 —— 判据应该盯「pending 有没有传」，不是盯整行。
         bad("finish() 没把 pending 传进 Result（参数加了但没接）")
     else:
         ok("finish() 把 pending 传进 Result")

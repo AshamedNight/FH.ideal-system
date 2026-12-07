@@ -717,10 +717,11 @@ FrameLayout [0,0,1080,2248]
         if a:
             bad("demoAwaitRowText 的顺序不对（缺 %r）：必须是「SEND → 点发送」在"
                 "「NO_SEND → 继续等/跳过」之前" % a)
-        elif "不发空框" not in aw and "batchStep" not in aw:
-            bad("demoAwaitRowText 等不到上屏时没说怎么收场：会一直等下去或去点空框")
+        elif "demoReplayDraft(" not in aw or "stopDemo(" not in aw:
+            bad("demoAwaitRowText 等不到上屏时没说怎么收场：必须先把**同一句**重放一次，"
+                "仍留不住才停（既不点空框，也不回 batchStep 重新生成 —— 那会让模型再说一遍）")
         else:
-            ok("demoAwaitRowText：等到 SEND 才点，等不到就跳过这条（不发空框）")
+            ok("demoAwaitRowText：等到 SEND 才点，等不到就先重放同一句、再停")
 
     f2 = func_body(cap, "demoAwaitFill") or ""
     if "NodeQuery.inputRowTail(root, profile)" not in f2:
@@ -762,8 +763,10 @@ FrameLayout [0,0,1080,2248]
     if "demoOwnBefore" in cap:
         bad("CaptureService 里还留着「我方消息 +1」这条确认判据：消息区一重排就会多读出一条，"
             "日志写「已发出」而输入框里那句还在（2026-12-06 真机）")
-    elif "similar(demoDraftText, lastOwn)" not in at:
+    elif "demoSeenOwnDraft(" not in at:
         bad("demoAfterTap 没拿「刚写进去的那句」去消息区找：确认发出又回到数条数")
+    elif "similar(demoDraftText, lastOwn)" not in (func_body(cap, "demoSeenOwnDraft") or ""):
+        bad("demoSeenOwnDraft 里没有「原文相似度」判据：抽成 helper 之后不能把内容弄丢")
     elif "消息区出现了刚写的那句" not in at:
         bad("demoAfterTap 没把确认理由写进日志：事后分不清是真看到了还是猜的")
     else:
@@ -836,8 +839,9 @@ FrameLayout [0,0,1080,2248]
     fn = func_body(cap, "fillNextSegment") or ""
     # 查**完整条件**：只查 `demoDraftText = next` 的话，把条件改成 `if (false)` 照样绿
     #（这个坑在 verify_greeting_resume 上踩过）。
-    if "if (res.written && next.isNotBlank()) demoDraftText = next" not in fn:
-        bad("fillNextSegment 没更新 demoDraftText：确认发出时拿上一段的文本去找，永远找不到")
+    if "(res.written || res.pending) && next.isNotBlank()" not in fn or "demoDraftText = next" not in fn:
+        bad("fillNextSegment 没更新 demoDraftText（要 written **或 pending**）："
+            "挂起的那一段上屏后被平台清掉，就不知道该怎么重放")
     else:
         ok("填下一段时同步换了「刚写进去的那句」")
 

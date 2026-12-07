@@ -221,6 +221,31 @@
   把不该出现的节点也列出来；要看 App 自己的日志。
 - 假平台那颗「下一个未读」必须在**右下角**（`bottomMargin=160dp`），真机就在右下。
 
+## 草稿被平台清空：重放同一句，不许重新生成（2026-12-07）
+
+- **三个缺口叠在一起才会出这个症状**（每个单独都不报错）：
+  ① `AutoReplyImeService.verifyWritten` 250ms 回读发现框空了、把草稿放剪贴板，
+  **但不告诉服务** → 服务以为写好，点空框；
+  ② 两条等待链的出口是 `batchStep` → **重新调模型**（同一句换个说法说两遍）；
+  ③ `dedup.mark` 的 `selfText` 传成对方那句，与 `isDuplicate` 的我方上一句
+  **永不匹配** → 30 分钟去重全废。
+- 处置：`onImeDraftCleared(text)` 回传 → 撤回已排的发送 → `demoReplayDraft`
+  把 `demoDraftText` **原样重写**（最多 2 次，真机第二次能留住）→ 上屏再点发送。
+  **重放路径里绝不许出现 runAuto / batchStep。**
+- 两道护栏：重放前先看消息区有没有那句（有的平台「清空即发送」）；
+  清空回调是**迟到**的（回读挂在主线程队列上），先看框里现在有没有字，
+  有字就丢掉这条通知 —— 否则会重放两次、日志两行「草稿已上屏」。
+- **`demoDraftText` 必须是「实际填进去的那一段」**（`Result.filledText =
+  parts.first()`），不是 `Result.draft`（整段）。拿整段比对，清空回调对不上
+  → 不重放 → 第一段丢掉、只发后半句。
+- **`demoDoSend` 的空框分支：先重放，再 `fillNextSegment`。** 反过来时
+  "框空"被当成"上一句已发"，第一段直接跳过。
+- 沙盒 `clearOnce`：写入后 **200ms** 清空 + 落剪贴板，**只清第一次**
+  （第二次要留住才验得到"重放成功后继续发"）。200ms 必须早于 IME 的 250ms 回读。
+- 判据 `tools/verify_ime_clear_replay.py`（precheck 47）。
+  `seq()` 返回 None = 全部按顺序找到（别把方向写反）；
+  判"在某分支里"要用大括号配对取分支体（`branch_body`），只查字符串存在会假绿。
+
 ## 本机跑演示的环境坑（模拟器）
 
 - `pm clear` / `am force-stop` 会**解绑无障碍**（`dumpsys accessibility` 里

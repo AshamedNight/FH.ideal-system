@@ -80,6 +80,22 @@ class MainActivity : Activity() {
      */
     private var swapSend = false
 
+    /**
+     * 「写进去 200ms 就被清空，内容落到剪贴板」—— 2026-12-07 真机那个态。
+     *
+     * 真机表现：回复填进输入框，输入法 250ms 回读时发现框空了
+     *（`AutoReplyImeService.verifyWritten` 的 `before.isEmpty()` 分支），
+     * 我们顺手把草稿放进了剪贴板。主 App 当时以为"写好了"，照样去点发送 ——
+     * 点的是空框；等 5~6 秒发现没上屏，跳过这个会话、**重新生成一条新话术**。
+     *
+     * 用户实测第二次写入能留住，所以正确处置是"把同一句重写"，不是再让模型说一遍。
+     * 这里只清**第一次**：重放的第二次必须能留住 —— 否则本机验到的永远是
+     * "两次都失败就停"，验不到"重放成功、继续发出去"这条主线。
+     */
+    private var clearOnce = false
+    /** 本次进程里已经清过一次了。 */
+    private var clearedAlready = false
+
     private lateinit var title: TextView
     private lateinit var listHolder: LinearLayout
     private lateinit var chatHolder: LinearLayout
@@ -119,6 +135,16 @@ class MainActivity : Activity() {
             intent.getBooleanExtra("swapSend", false)
         } else {
             prefs().getBoolean("swap_send", false)
+        }
+        clearOnce = if (intent?.hasExtra("clearOnce") == true) {
+            intent.getBooleanExtra("clearOnce", false)
+        } else {
+            prefs().getBoolean("clear_once", false)
+        }
+        // 注入值也要落盘：演示中途会重新 am start 这个 App（切平台 / 切会话），
+        // 不落盘的话第二段就退回"不清空"，测了个空（swap_send 踩过同一个坑）。
+        if (intent?.hasExtra("clearOnce") == true) {
+            prefs().edit().putBoolean("clear_once", clearOnce).apply()
         }
         setContentView(buildUi())
         load()
@@ -221,7 +247,30 @@ class MainActivity : Activity() {
         input.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
-            override fun afterTextChanged(s: android.text.Editable?) = applyRowState()
+            override fun afterTextChanged(s: android.text.Editable?) {
+                applyRowState()
+                // 「平台把刚写上来的字清掉」的复刻。只清第一次：真机上重放的
+                // 第二次是能留住的，不这么做就永远验不到"重放成功后继续发"。
+                val t = s?.toString().orEmpty()
+                if (clearOnce && !clearedAlready && t.length >= 2) {
+                    clearedAlready = true
+                    // 200ms < 输入法 250ms 的回读窗口：必须让那次回读看到空框，
+                    // 否则主 App 的"被清空"分支根本不会触发（那就测了个空）。
+                    input.postDelayed({
+                        val now = input.text?.toString().orEmpty()
+                        if (now.isEmpty()) return@postDelayed
+                        // 平台这一下不只是清空：内容得留在剪贴板里 —— 真机上
+                        // 用户就是在剪贴板里发现那句话的。
+                        getSystemService(android.content.ClipboardManager::class.java)
+                            ?.setPrimaryClip(
+                                android.content.ClipData.newPlainText("mock-cleared", now)
+                            )
+                        input.setText("")
+                        applyRowState()
+                        android.util.Log.i("MockChat", "clearOnce: 清空输入框并放进剪贴板")
+                    }, 200L)
+                }
+            }
         })
 
         // 「表情键」—— 真机输入区是 输入框 | 表情 | 加号 | 发送，
@@ -671,6 +720,7 @@ class MainActivity : Activity() {
             "发送键无 id / 无文案（模拟同城自绘）：${onOff(customSend)}（切换）",
             "发送键对无障碍不可见（模拟同城「框里有字」）：${onOff(hiddenSend)}（切换）",
             "发送与表情同一格（空框时右端是表情，模拟同城）：${onOff(swapSend)}（切换）",
+            "写入 200ms 后被平台清空（内容落剪贴板，只清第一次）：${onOff(clearOnce)}（切换）",
         )
         AlertDialog.Builder(this)
             .setTitle("沙盒控制台 · " + Skin.LABEL)
@@ -722,6 +772,13 @@ class MainActivity : Activity() {
                 swapSend = !swapSend
                 applySendLook()
                 applyRowState()
+            }
+            14 -> {
+                clearOnce = !clearOnce
+                // 重新开一次才会重新清空：这个开关的语义是"本次进程清第一次"，
+                // 切一次开关就该再清一次，否则切了看起来像没生效。
+                clearedAlready = false
+                prefs().edit().putBoolean("clear_once", clearOnce).apply()
             }
         }
     }

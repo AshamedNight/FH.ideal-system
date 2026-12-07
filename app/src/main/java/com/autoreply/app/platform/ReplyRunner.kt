@@ -56,6 +56,14 @@ class ReplyRunner(
          * 真机 2026-12-05 用户看到的就是：**草稿填进去了，但没发，还直接退出了会话**。
          */
         val pending: Boolean = false,
+        /**
+         * **实际填进输入框**的那一段（分条时是 parts.first()，不是整段原文）。
+         *
+         * [draft] 是整段（面板/聊天记录要给人看全文），但"输入框里现在有哪几个字"
+         * 是另一件事：平台把框清空时回调带的是**这一段**，演示拿整段去比会判成
+         * 「不是当前这条」→ 不重放 → 第一段丢掉，只发出后半句（2026-12-07 实测）。
+         */
+        val filledText: String = "",
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -543,7 +551,14 @@ class ReplyRunner(
                 service.logAuto("提问：${flow.lastAskNote}")
                 mainHandler.post {
                     deliver(
-                        outcome, trace, profile, peer, anchorText, now, dedup,
+                        outcome, trace, profile, peer, anchorText, lastSelfText, now, dedup,
+                        // **必须把「我方上一句」传下去。**
+                        //
+                        // mark 原来传的是 anchorText（对方那句），而判重传的是
+                        // lastSelfText（我方最后一条）—— 同一轮的两边算出两个不同的
+                        // 指纹，`isDuplicate` 永远不命中。表现就是：草稿被平台清空、
+                        // 没发出去，界面一变就**重新生成一条新的**（2026-12-07 真机
+                        // 「最后重复生成了一次」）。发送侧的去重就此形同虚设。
                         selfCount = visibleMessages.count { !it.fromOther },
                         // 和 detectNewSent 的 key 同一套算法
                         sessionKey = peer.ifEmpty {
@@ -576,6 +591,8 @@ class ReplyRunner(
         profile: PlatformProfile,
         peer: String,
         messageText: String,
+        /** 生成前读到的「我方最后一条」。去重指纹必须和判重用同一个定义，见调用处。 */
+        lastSelfText: String,
         now: Long,
         dedup: ReplyDedup,
         selfCount: Int,
@@ -611,7 +628,7 @@ class ReplyRunner(
             // 去重/防抖照旧：写剪贴板不改界面，但窗口事件仍会来。
             // 不 mark 的话界面每变一次就重生成一遍，剪贴板被覆盖成最后一句，
             // 用户粘到的就不是刚看过的那条（这个坑在自动填入路径上踩过）。
-            dedup.mark(peer, messageText, now, selfText = messageText)
+            dedup.mark(peer, messageText, now, selfText = lastSelfText)
             service.noteFill()
             config.recordUsage(outcome.inputTokens, outcome.outputTokens)
             val note = if (copied) {
@@ -747,7 +764,7 @@ class ReplyRunner(
                 tracker.markBaseline(sessionKey, selfCount)
 
                 if (write.written) {
-                    dedup.mark(peer, messageText, now, selfText = messageText)
+                    dedup.mark(peer, messageText, now, selfText = lastSelfText)
                     // 填入会让界面变化，那个变化又会触发一次自动回复 ——
                     // 记一下时刻，让自动触发在这 5 秒内跳过
                     service.noteFill()
@@ -763,7 +780,7 @@ class ReplyRunner(
                     //
                     // 交付方式不同（输入框 / 剪贴板 / 排队），
                     // 但"这条消息已经被处理"这件事是一样的。
-                    dedup.mark(peer, messageText, now, selfText = messageText)
+                    dedup.mark(peer, messageText, now, selfText = lastSelfText)
                     // 同理，5 秒防抖也要生效，否则界面变化还会继续触发
                     service.noteFill()
                     // 剪贴板/排队一样要等用户去发 —— 兜底不能只在 written 分支排。
@@ -799,6 +816,8 @@ class ReplyRunner(
                     // 挂起（输入法已排队/刚替用户点了输入框）要单独传下去：
                     // 演示得等它真的上屏再点发送，不能当成"没写进去"往下走。
                     pending = write.pending,
+                    // 填进去的是**第一段**，不是整段（见 Result.filledText）
+                    filledText = parts.first(),
                 )
                 if (config.chatLogEnabled) {
                     ChatLogStore.draft(
@@ -906,7 +925,8 @@ class ReplyRunner(
         onDone: ((Result) -> Unit)?,
         needsIme: Boolean = false,
         pending: Boolean = false,
+        filledText: String = "",
     ) {
-        onDone?.invoke(Result(trace, draft, note, filled, copied, needsIme, pending))
+        onDone?.invoke(Result(trace, draft, note, filled, copied, needsIme, pending, filledText))
     }
 }

@@ -136,6 +136,19 @@ class CaptureService : AccessibilityService() {
          * 计划内的"两条之间歇一会儿"（demoRestTask）会把它跳过，不会误报。
          */
         private const val DEMO_IDLE_ALARM_MS = 30_000L
+
+        /**
+         * 一条草稿最多重放几次。
+         *
+         * 平台把刚写进去的字清空时（同城真机：250ms 内清掉），原来的处置是
+         * 「等 5~6 秒 → 跳过这个会话 → batchStep 重新生成一条」——
+         * 于是同一条消息被生成两次，用户看到「最后重复生成了一次」。
+         *
+         * 实测第二次写入通常能留住（用户就是这样最终发出去的），所以正确动作是
+         * **把同一句再写一遍**，不是再让模型说一句新的。只给 2 次：
+         * 第三次还留不住，就说明这个平台不吃自动填入，停下来让人手动粘。
+         */
+        private const val DEMO_REPLAY_MAX = 2
     }
 
     private var config: AppConfig? = null
@@ -673,6 +686,21 @@ class CaptureService : AccessibilityService() {
     private var demoDraftText = ""
 
     /**
+     * 这一条草稿还剩几次「原样重放」的机会（见 [demoReplayDraft]）。
+     *
+     * 只有**本轮真的交付过**（filled / pending）才会充上值 —— 不充的话，
+     * 重放会把上一条遗留的 [demoDraftText] 再写一遍，等于把旧话发给下一个人。
+     * 确认发出、换会话、演示结束都必须清零。
+     */
+    private var demoReplayLeft = 0
+
+    /** 这条草稿是写给谁的。重放前核对，绝不把 A 的句子写进 B 的对话框。 */
+    private var demoDraftPeer = ""
+
+    /** 最近一次「输入法回读发现字被清空」的时刻（elapsedRealtime），用来去重同一句的重复回调。 */
+    private var imeClearedAt = 0L
+
+    /**
      * 这一次发送确认已经看过几眼了。
      *
      * 点完发送不能只看一眼就换招：有的平台点下去先显示「发送中…」，
@@ -713,6 +741,79 @@ class CaptureService : AccessibilityService() {
     /** 草稿真的写进输入框时调用。 */
     fun noteFill() {
         lastFillAt = SystemClock.elapsedRealtime()
+    }
+
+    /**
+     * 输入法回读发现「刚写进去的字被 App 清空了」。
+     *
+     * 由 [com.autoreply.app.ime.AutoReplyImeService.verifyWritten] 在 250ms 回读
+     * 发现输入框变空时调用（可能来自输入法线程，所以先切回主线程）。
+     *
+     * 为什么需要这条回传：`commitText` 是乐观返回 —— 调用成功不等于字留住了。
+     * 平台在焦点建立的那一帧清空输入框，我们却以为写好了：演示照样去点发送
+     * （点的是空框），等 5~6 秒发现没上屏，再跳过会话、**重新生成一条新话术**。
+     * 用户看到的就是「卡住，最后重复生成了一次」。
+     *
+     * 收到这条事件之后：撤回已经排好的点发送，把同一句原样重写（[demoReplayDraft]），
+     * 绝不重新调模型。
+     */
+    fun onImeDraftCleared(text: String) {
+        mainHandler.post {
+            val now = SystemClock.elapsedRealtime()
+            // 同一次写入可能触发两次回读（flushPending + 替用户点输入框那一路），
+            // 3 秒内同一句只处理一次，否则会连着重放两遍。
+            if (now - imeClearedAt < 3_000L) return@post
+            imeClearedAt = now
+            if (!demoActive) {
+                logAuto("平台把刚写进去的那句清空了（草稿已放剪贴板）—— 这条只能手动粘贴发送")
+                return@post
+            }
+            // 已经点过发送了：交给 demoAfterTap 判（它比这里多一条"消息区有没有那句"，
+            // 有的平台"清空即发送"，在这里贸然重放会变成两条一样的话）。
+            if (demoPendingSend) {
+                logAuto("平台清空了输入框，但发送已经点过 —— 交给发送确认那一侧判断")
+                return@post
+            }
+            // **迟到的回调必须丢掉。**
+            //
+            // 输入法那次回读挂在主线程队列上（250ms 之后），主线程正忙时会被推到很久以后。
+            // 等它挤出来的时候，我们往往已经在别处把同一句重放好了 —— 框里有字。
+            // 这时候再重放一次就是：日志两行「草稿已上屏，点发送」、重放预算直接烧到 2/2，
+            // 而输入框里的字可能被插成两遍（2026-12-07 本机实测）。
+            // 判据就是"现在框里有没有字" —— 有字就说明它报的那次清空已经不是当前状态。
+            val rootNow = targetRoot()
+            val profNow = rootNow?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
+            if (rootNow != null && profNow != null) {
+                val cur = NodeQuery.inputText(rootNow, profNow)
+                val hasText = if (cur != null) {
+                    cur.isNotEmpty()
+                } else {
+                    // 输入框不在树里的平台（同城）：右端已经是发送键 = 框里有字
+                    NodeQuery.inputRowTail(rootNow, profNow) == NodeQuery.InputRowTail.SEND
+                }
+                if (hasText) {
+                    logAuto("收到一条迟到的「被清空」回调，但框里已经有字了（重放已成功），忽略")
+                    return@post
+                }
+            }
+            // 撤回已经排好的「点发送」：它现在会点在空框上。
+            demoSendTask?.let {
+                mainHandler.removeCallbacks(it)
+                demoSendTask = null
+            }
+            // 只认我们现在这条草稿。别的（上一条的残留回调）不能触发重放。
+            if (text.trim() != demoDraftText.trim()) {
+                logAuto("平台清空的是「${text.take(12)}」，不是当前这条草稿，不重放")
+                return@post
+            }
+            logAuto("平台把刚写进去的那句清空了（250ms 内）—— 不点空框，把同一句重写")
+            if (!demoReplayDraft("平台清空了输入框")) {
+                stopDemo(
+                    "演示停下：平台把自动填入的内容清掉了，草稿已放剪贴板 —— " +
+                        "手动长按输入框粘贴、点发送，再点「开始演示」续上"
+                )
+            }
+        }
     }
 
     /**
@@ -1330,6 +1431,15 @@ class CaptureService : AccessibilityService() {
             return
         }
         if (draft != null && draft.isEmpty()) {
+            // **先把「刚写进去的那句」救回来，再考虑下一段。**
+            //
+            // 顺序反过来（先 fillNextSegment）就是 2026-12-07 本机实测那个 bug：
+            // 第一段刚写入就被平台清空 → 框是空的 → 被当成"上一句已发" →
+            // 立刻填第二段，并且把 demoDraftText 换成第二段 →
+            // 250ms 后输入法那条"被清空"的回调带着**第一段**的原文进来，
+            // 比对不上，判成「不是当前这条草稿」→ 第一段彻底丢掉。
+            // 表现：对方只收到后半句，而日志里每一行看起来都很正常。
+            if (demoReplayDraft("点到发送时输入框已经空了")) return
             if (fillNextSegment(root, profile)) return
             stopDemo("演示停下：输入框是空的，没敢点发送（这一条可能没填进去）")
             return
@@ -1506,10 +1616,7 @@ class CaptureService : AccessibilityService() {
                 // 多读出一条 —— 条数 +1，日志写「已发出 1/30 条」，
                 // 输入框里那句还在，对方一条都没收到。条数是"读到了几条"，
                 // 文本才是"读到的是不是我写的那句"。
-                val messages = NodeQuery.readMessages(root, profile)
-                val lastOwn = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
-                val seen = demoDraftText.isNotEmpty() && lastOwn.isNotEmpty() &&
-                    com.autoreply.app.core.guard.GreetingProgress.similar(demoDraftText, lastOwn)
+                val seen = demoSeenOwnDraft(root, profile)
                 when {
                     seen -> demoConfirmSent("消息区出现了刚写的那句")
                     // 先多看几眼再换招：有的平台点完要三四秒才上屏，
@@ -1563,6 +1670,9 @@ class CaptureService : AccessibilityService() {
     private fun demoConfirmSent(why: String) {
         if (!demoActive || !demoPendingSend) return
         demoPendingSend = false
+        // 这条已经确认发出，重放预算作废 —— 留着的话，下一个会话的某个空框
+        // 会把上一句再写一遍（跨会话发错人是最坏的一种错）。
+        demoReplayLeft = 0
         demoSent++
         batchLeft = (demoLimit - demoSent).coerceAtLeast(0)
         logAuto("演示：已发出 $demoSent/$demoLimit 条（$why）")
@@ -2285,7 +2395,19 @@ class CaptureService : AccessibilityService() {
             // 记下**写进去的是哪句**：确认发出时拿它去消息区里找原文，
             // 不靠"我方消息条数 +1"（那个会被重排/多读一条骗过）。
             if ((result.filled || result.pending) && result.draft.isNotBlank()) {
-                demoDraftText = result.draft
+                // **记的是实际填进去的那一段**，不是整段原文。
+                // 分条时输入框里只有 parts.first()；平台清空后的回调带的正是它，
+                // 拿整段去比会判成「不是当前这条」→ 不重放 → 第一段丢掉、
+                // 只发出后半句（2026-12-07 本机实测就这么丢了一段）。
+                demoDraftText = result.filledText.ifBlank { result.draft }
+                // 充上重放预算，并且记下这句是写给谁的。
+                // 只有**真的交付过**才充 —— 没交付时 demoDraftText 里躺着的是上一条，
+                // 这时候重放等于把旧话再发一遍。
+                demoReplayLeft = DEMO_REPLAY_MAX
+                demoDraftPeer = targetRoot()?.let { r ->
+                    Profiles.forPackage(r.packageName?.toString() ?: "")
+                        ?.let { NodeQuery.peerName(r, it) }
+                }.orEmpty()
             }
             if (result.filled) {
                 armDemoSend()
@@ -2305,6 +2427,81 @@ class CaptureService : AccessibilityService() {
             return
         }
         armBatchWatchdog()
+    }
+
+    /**
+     * 消息区最后一条我方消息，是不是刚写进去的那句。
+     *
+     * 演示确认「发出去没有」只有这一条硬证据：**文本**，不是条数。
+     * 抽成函数是因为现在有两个地方要看它 —— 发送后的确认（demoAfterTap）
+     * 和"重放之前先确认它其实已经发出去了"（demoReplayDraft）。
+     * 两处各写一份，迟早会在某个平台上给出相反结论。
+     */
+    private fun demoSeenOwnDraft(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        if (demoDraftText.isBlank() || profile.message.isEmpty()) return false
+        val lastOwn = NodeQuery.readMessages(root, profile)
+            .lastOrNull { !it.fromOther }?.text.orEmpty()
+        return lastOwn.isNotEmpty() &&
+            com.autoreply.app.core.guard.GreetingProgress.similar(demoDraftText, lastOwn)
+    }
+
+    /**
+     * 草稿没留在输入框里时：**把同一句再写一遍**，绝不重新生成。
+     *
+     * 为什么这件事必须单独拎出来：有些平台会在写入后 200~300ms 把输入框清空
+     * （同城真机实测，`AutoReplyImeService.verifyWritten` 的 250ms 回读就是这么
+     * 发现"被 App 清空了"的），我们顺手把草稿放进了剪贴板。原来的处置是
+     * 「等 5~6 秒 → 跳过这个会话 → batchStep 重新生成一条」——
+     * 结果同一条消息让模型说了两遍（2026-12-07 真机：「最后重复生成了一次」），
+     * 而两次的措辞不同，用户根本不知道该发哪一条。
+     *
+     * 实测第二次写入通常是能留住的，所以正确动作是**原样重放**。
+     * 三次写入都留不住，才说明这个平台不吃自动填入 —— 那就停下来让人手动粘。
+     *
+     * @return true = 已经接手（重放排上了，或发现其实已经发出去了），调用方不要再往下走。
+     */
+    private fun demoReplayDraft(why: String): Boolean {
+        if (!demoActive) return false
+        if (demoDraftText.isBlank() || demoReplayLeft <= 0) {
+            val whyNot = if (demoDraftText.isBlank()) {
+                "不知道刚才写的是哪句"
+            } else {
+                "同一句已经重写 $DEMO_REPLAY_MAX 次"
+            }
+            logAuto("$why —— 不再重写（$whyNot）")
+            return false
+        }
+        val root = targetRoot()
+        val profile = root?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
+        if (root == null || profile == null || !NodeQuery.hasComposer(root, profile)) return false
+
+        // **先确认它是不是其实已经发出去了。**
+        // 有的平台「清空输入框」本身就是发出的信号；不看这一眼就重放，
+        // 对方会收到两条一样的话 —— 那比少发一条糟得多。
+        if (demoSeenOwnDraft(root, profile)) {
+            demoConfirmSent("消息区出现了刚写的那句")
+            return true
+        }
+
+        // 换过会话就不重放：把 A 的句子写进 B 的对话框是最坏的一种错。
+        val peerNow = NodeQuery.peerName(root, profile)
+        if (demoDraftPeer.isNotEmpty() && peerNow.isNotEmpty() && peerNow != demoDraftPeer) {
+            logAuto("$why —— 但已经换到「$peerNow」，这句是给「$demoDraftPeer」的，不重放")
+            demoReplayLeft = 0
+            return false
+        }
+
+        demoReplayLeft--
+        val nth = DEMO_REPLAY_MAX - demoReplayLeft
+        logAuto("$why —— 不重新生成，把同一句再写一遍（第 $nth/$DEMO_REPLAY_MAX 次）")
+        val w = com.autoreply.app.platform.TextWriter.write(this, profile, demoDraftText)
+        if (!w.written && !w.pending) {
+            logAuto("重写也没写进去：${w.note.take(48)}")
+            return false
+        }
+        // 等它上屏再点发送。读不到输入框内容的平台会看右端那一格的形状（demoAwaitFill 里）。
+        demoAwaitFill(0)
+        return true
     }
 
     /**
@@ -2352,9 +2549,15 @@ class CaptureService : AccessibilityService() {
             draft.isEmpty() -> {
                 if (attempt < 3) {
                     mainHandler.postDelayed({ demoAwaitFill(attempt + 1) }, 1_200L)
+                } else if (demoReplayDraft("等了约 5 秒草稿还没上屏")) {
+                    // 重放已经排上，它会再回到这里等上屏。
                 } else {
-                    logAuto("等了约 5 秒草稿还没上屏，这条跳过，看下一个会话")
-                    mainHandler.postDelayed({ if (demoActive) batchStep() }, 600L)
+                    // **走到这里不许 batchStep。** 那会重新生成一条新话术，
+                    // 而同一条消息已经在模型那边处理过一次了。
+                    stopDemo(
+                        "演示停下：草稿写进去又被清掉了（同一句重写 $DEMO_REPLAY_MAX 次都没留住）。" +
+                            "草稿已放在剪贴板 —— 手动长按输入框粘贴、点发送，再点「开始演示」续上"
+                    )
                 }
             }
             else -> {
@@ -2404,10 +2607,17 @@ class CaptureService : AccessibilityService() {
             NodeQuery.InputRowTail.NO_SEND -> {
                 if (attempt < 4) {
                     mainHandler.postDelayed({ demoAwaitRowText(attempt + 1) }, 1_200L)
+                } else if (demoReplayDraft("等了约 6 秒，右端还是表情键（框里没字）")) {
+                    // 重放已排上，它会回到 demoAwaitFill 重新等形状。
                 } else {
-                    logAuto("等了约 6 秒，右端还是表情键（框里没字）—— 这条跳过，不发空框")
+                    // 同上：**不许 batchStep 重新生成**。同一句已经重写两次，
+                    // 还留不住就是平台不吃自动填入 —— 说清楚，让人手动粘。
                     demoDraftText = ""
-                    mainHandler.postDelayed({ if (demoActive) batchStep() }, 600L)
+                    stopDemo(
+                        "演示停下：这个平台把自动填入的内容清掉了" +
+                            "（同一句重写 $DEMO_REPLAY_MAX 次都没留住，草稿已放剪贴板）—— " +
+                            "手动长按输入框粘贴、点发送，再点「开始演示」续上"
+                    )
                 }
             }
             // 判不了（没开 sendEdgeTap 的平台走不到这里）：退回老办法，照点 + 用原文确认
@@ -2613,7 +2823,15 @@ class CaptureService : AccessibilityService() {
             // 同时把"刚写进去的是哪句"换成这一段 —— 不换的话，确认发出时
             // 拿上一段的文本去找，永远找不到（于是重试、换招、最后停下）。
             if (demoActive) {
-                if (res.written && next.isNotBlank()) demoDraftText = next
+                // 挂起（pending）也算"这句话已经交给输入法了"：它随时会上屏，
+                // 上屏之后如果被平台清掉，重放要靠 demoDraftText 才知道该写回哪一句。
+                if ((res.written || res.pending) && next.isNotBlank()) {
+                    demoDraftText = next
+                    // 新的一段有自己的重放预算 —— 不充的话，第二段被平台清空时
+                    // demoReplayDraft 直接返回 false，只能停下来（第一段有，第二段没有）。
+                    demoReplayLeft = DEMO_REPLAY_MAX
+                    demoDraftPeer = NodeQuery.peerName(root, profile)
+                }
                 armDemoSend()
             } else {
                 armBatchWatchdog()

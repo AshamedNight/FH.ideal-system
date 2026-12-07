@@ -1566,6 +1566,13 @@ class AutoReplyImeService : InputMethodService() {
                     } else {
                         "被 App 清空了 · 剪贴板没写进去（被别的 App 占用？）"
                     }
+                    // **光把草稿放剪贴板不够，必须把"没留住"这件事告诉服务。**
+                    //
+                    // 不通知的话，服务以为写进去了：演示照样去点发送（点的是空框），
+                    // 等 5~6 秒发现没上屏，再跳过这个会话、重新生成一条新话术 ——
+                    // 2026-12-07 真机用户看到的就是「卡住，最后重复生成了一次」。
+                    // 通知之后服务会撤回已排的发送，并把**同一句**原样重写。
+                    com.autoreply.app.capture.CaptureService.instance?.onImeDraftCleared(text)
                 }
                 else -> statusView?.text = "已写入 ${text.take(12)}"
             }

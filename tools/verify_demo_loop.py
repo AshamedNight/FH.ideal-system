@@ -305,12 +305,18 @@ def check_seams():
     # 2026-12-06 真机证明它会假绿 —— 点到了表情键，消息区重排多读出一条，
     # 条数 +1 就报「已发出」，而输入框里那句还在、对方一条没收到。
     # 改成拿**刚写进去的原文**去消息区找：条数是"读到几条"，文本才是"是不是我写的那句"。
-    need("similar(demoDraftText, lastOwn)" in after,
+    # 判据抽到 demoSeenOwnDraft 之后（重放前也要先看这一眼，两处共用一份），
+    # 这里查的是**调用点 + helper 里的实现**，不是把判据弄丢。
+    seen = between(cap, "private fun demoSeenOwnDraft", "private fun demoReplayDraft",
+                   "demoSeenOwnDraft")
+    need("demoSeenOwnDraft(" in after, "读不到输入框时调 demoSeenOwnDraft 确认")
+    need("similar(demoDraftText, lastOwn)" in seen,
          "读不到输入框时按「消息区出现了刚写的那句」确认（数条数会被重排骗过）")
     need("demoOwnBefore" not in cap,
          "不许再留「我方消息条数」那套基线：两条判据并存时，假绿那条会先到")
-    need("demoDraftText = result.draft" in cap,
-         "填入时要把「写进去的是哪句」记下来，否则确认时无从比对")
+    need("demoDraftText = result.filledText" in cap,
+         "填入时要把「**实际填进去的那一段**」记下来（分条时是 parts.first()，不是整段原文——"
+         "拿整段去比对，平台清空后的回调会被判成「不是当前这条」，第一段就丢了）")
     need(cap.count('demoDraftText = ""') >= 2, "开始 / 清理两处各复位一次")
     confirm = between(cap, "private fun demoConfirmSent", "private fun demoRotatePlatform",
                       "demoConfirmSent")
