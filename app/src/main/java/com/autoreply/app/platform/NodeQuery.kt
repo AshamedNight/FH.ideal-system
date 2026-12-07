@@ -1767,20 +1767,101 @@ object NodeQuery {
      * 所以判据是「在输入框右边 + 同一行 + 右边距 ≤ 10% 屏宽」，多个候选取最右。
      */
     fun sendAnchor(root: AccessibilityNodeInfo, profile: PlatformProfile): SendTarget? {
-        val box = inputBox(root, profile) ?: return null
-        val b = r(box)
-        if (b.width() <= 0 || b.height() <= 0) return null
-
         val screen = r(root)
         val sw = screen.width()
-        val minSide = (screen.height() * 0.015f).coerceAtLeast(24f)
-        val maxWidth = (sw * 0.4f).coerceAtLeast(120f)
-        val edge = (sw * 0.10f).coerceAtLeast(24f)
+        val edge = (sw * RIGHT_EDGE_RATIO).coerceAtLeast(24f)
+        // 只认**贴屏幕右缘**那个 —— 表情键/加号键右边还排着东西，过不了这一条
+        val hit = rightSideButtons(root, profile)
+            .filter { sw - it.rect.right <= edge }
+            .maxByOrNull { it.rect.right }
+            ?: return null
+        return SendTarget(
+            hit.rect.exactCenterX(),
+            hit.rect.exactCenterY(),
+            "输入框右侧 ${hit.cls} [${hit.rect.left},${hit.rect.top},${hit.rect.right},${hit.rect.bottom}]",
+            hit.node,
+            hit.rect,
+        )
+    }
 
-        var best: SendTarget? = null
+    /**
+     * 输入行**右端那一格**现在是「发送」还是「表情」。
+     *
+     * 2026-12-06 第三轮真机，用户把这件事说穿了：同城的「发送」和「表情」是**同一格**——
+     * 框里没字时那一格是表情键，框里一有字它才变成发送键（表情键被挤到左边）。
+     * 两份 dump 的差值就是全部证据（1080 宽）：
+     *
+     *   空框：`#et_content_container [135,1925,915,2030]` + `FrameLayout [924,1928,1044,2042]`
+     *         → 右端只有一个键，**右边距 36px（3.3%）**，贴屏幕边。这一排没有发送键。
+     *   有字：`#et_content_container [135,1925,756,2030]` + `FrameLayout [765,1928,885,2042]`
+     *         + `View [0,0,0,0]`（发送键，画着但不进树）
+     *         → 那个表情键被挤到 **右边距 195px（18%）**，右端空出一格给发送键。
+     *
+     * 所以判据不是"输入框里有没有字"（这个平台的输入框压根不进无障碍树，读不到），
+     * 而是**这一排的形状**：右端最后一个可见键贴不贴屏幕边。
+     *   · 贴边 → 它是表情/加号，这一排没有发送键 → [InputRowTail.NO_SEND]
+     *   · 不贴边（右边留出一格给画出来的发送键） → [InputRowTail.SEND]
+     *   · 右端有两个以上可见键 → 发送键就在树里（第三个） → [InputRowTail.SEND]
+     *
+     * 只在 `sendEdgeTap` 的平台上有意义：别的平台发送键有 id/文案、输入框读得到内容，
+     * 判"有没有字"根本不用看形状，返回 [InputRowTail.UNKNOWN] 让调用方走老路。
+     */
+    fun inputRowTail(root: AccessibilityNodeInfo, profile: PlatformProfile): InputRowTail {
+        if (!profile.sendEdgeTap) return InputRowTail.UNKNOWN
+        val buttons = rightSideButtons(root, profile)
+        if (buttons.isEmpty()) return InputRowTail.UNKNOWN
+        val sw = r(root).width()
+        if (sw <= 0) return InputRowTail.UNKNOWN
+        val edge = (sw * RIGHT_EDGE_RATIO).coerceAtLeast(24f)
+        if (buttons.size >= 2) return InputRowTail.SEND
+        val only = buttons.first().rect
+        return if (sw - only.right <= edge) InputRowTail.NO_SEND else InputRowTail.SEND
+    }
+
+    /** 见 [inputRowTail]。 */
+    enum class InputRowTail {
+        /** 右端就是发送键（可能画着、不在树里）—— 可以点。 */
+        SEND,
+
+        /** 右端只有表情/加号，这一排**没有发送键** —— 点下去只会弹表情面板。 */
+        NO_SEND,
+
+        /** 判不了（没开 `sendEdgeTap`，或输入行认不出来）：按老办法处理。 */
+        UNKNOWN,
+    }
+
+    /**
+     * 输入框**右边**那一排按钮 —— [sendAnchor] 和 [inputRowTail] 共用的唯一一份扫描。
+     *
+     * 分成两份写就会给出相反结论（"锚点说右端有发送键、形状说没有"），
+     * 所以过滤条件只在这里写一次；两边只在结果上各自挑。
+     *
+     * 往上走 3 层找兄弟：输入框自己常被套两层（`et_content_container` 外面
+     * 还有 `all_et_content_container`），只搜第一层一个都找不到。
+     * 哪一层先命中就返回哪一层 —— 再往上就是整行/整块容器，混进来只会认错。
+     */
+    private class RowButton(
+        val node: AccessibilityNodeInfo,
+        val rect: Rect,
+        val cls: String,
+    )
+
+    private fun rightSideButtons(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+    ): List<RowButton> {
+        val box = inputBox(root, profile) ?: return emptyList()
+        val b = r(box)
+        if (b.width() <= 0 || b.height() <= 0) return emptyList()
+
+        val screen = r(root)
+        val minSide = (screen.height() * 0.015f).coerceAtLeast(24f)
+        val maxWidth = (screen.width() * 0.4f).coerceAtLeast(120f)
+
         var cursor: AccessibilityNodeInfo? = box
         var level = 0
         while (cursor != null && level <= 3) {
+            val out = ArrayList<RowButton>()
             for (i in 0 until cursor.childCount) {
                 val c = cursor.getChild(i) ?: continue
                 if (c == box) continue
@@ -1794,28 +1875,17 @@ object NodeQuery {
                 if (cb.height() > b.height() * 1.6f) continue
                 // 必须在输入框右边
                 if (cb.right <= b.right) continue
-                // 必须贴屏幕右缘 —— 表情键/加号键右边还排着东西，过不了这一条
-                if (sw - cb.right > edge) continue
                 // 同一行：垂直至少有 60% 交集（按两者较矮的算）
                 val overlap = minOf(cb.bottom, b.bottom) - maxOf(cb.top, b.top)
                 if (overlap < minOf(cb.height(), b.height()) * 0.6f) continue
-                // 取最右边那个，不取最近的
-                if (best == null || cb.right > best.rect.right) {
-                    val cls = (c.className?.toString() ?: "View").substringAfterLast('.')
-                    best = SendTarget(
-                        cb.exactCenterX(),
-                        cb.exactCenterY(),
-                        "输入框右侧 $cls [${cb.left},${cb.top},${cb.right},${cb.bottom}]",
-                        c,
-                        cb,
-                    )
-                }
+                val cls = (c.className?.toString() ?: "View").substringAfterLast('.')
+                out.add(RowButton(c, cb, cls))
             }
-            if (best != null) break
+            if (out.isNotEmpty()) return out
             cursor = cursor.parent
             level++
         }
-        return best
+        return emptyList()
     }
 
     /**
@@ -1830,12 +1900,30 @@ object NodeQuery {
      * 三档都拿不到才返回 null —— 那时候调用方会停，不会瞎点。
      */
     fun sendTarget(root: AccessibilityNodeInfo, profile: PlatformProfile): SendTarget? {
+        // **框里没字就别点。**
+        //
+        // 同城那一格既是表情键又是发送键（见 [inputRowTail]）：框里没字时点右端，
+        // 弹出来的是表情面板 —— 手势派发成功、日志写着「已点发送」，
+        // 平台一条消息都没收到（2026-12-06 第三轮真机）。返回 null 让调用方
+        // 停下来说清楚，比"点了但什么都没发生"好一百倍。
+        if (inputRowTail(root, profile) == InputRowTail.NO_SEND) return null
         sendAnchor(root, profile)?.let { return it }
         sendEdgePoint(root, profile)?.let { return it }
         val off = profile.sendTapOffset ?: return null
         val point = sendTapPoint(root, profile) ?: return null
         return SendTarget(point.x, point.y, "画出来的点（sendTapOffset ${off.dx}/${off.dy}）")
     }
+
+    /**
+     * 「贴屏幕右缘」的界线：右边距 ≤ 屏宽的这个比例就算贴边。
+     *
+     * **只有一个数字，两个地方用**：`sendAnchor`（挑发送键）和 `inputRowTail`
+     *（判右端那一格是发送还是表情）。同城两份 dump 的右边距是 36px / 195px（1080 宽），
+     * 10% = 108px 正好夹在中间 —— 这个界线是那两份 dump 的全部证据，
+     * 所以 `tools/verify_send_anchor.py` 会**从这个常量读**再去复算，
+     * 改这里而没改判据（或者反过来）会当场红。
+     */
+    private const val RIGHT_EDGE_RATIO = 0.10f
 
     /** 屏幕右缘那一行的落点：x 取屏宽的 0.90，正好是 1080 宽下 (972, …)。 */
     private const val EDGE_TAP_X_RATIO = 0.90f
@@ -1847,8 +1935,13 @@ object NodeQuery {
      *   · **y 跟着输入框走**，不用屏幕比例 —— 键盘弹起、消息上屏都会挪动输入行，
      *     而输入框容器在树里、每次现读，所以这一半永远是对的。
      *   · **x 取屏幕右缘往左 10%**，因为发送键是那一排的最后一个，右边只剩内边距。
-     *     同城两次 dump 的发送键分别是 `[924,1928,1044,2042]`（中心 984）和
-     *     约 `[890,1928,1040,2042]`（中心 965），972 落在两者的交集里。
+     *     框里有字时那个发送键的中心约 984（`[924,1928,1044,2042]` 那格的位置），
+     *     972 落在它上面。
+     *
+     * **但这一招只在「框里有字」时才对。** 框里没字时同一格是**表情键**，
+     * 点 972 就是弹表情面板（2026-12-06 第三轮真机：连续点了三次，平台一条没收到）。
+     * 那道闸在 [sendTarget]（`inputRowTail == NO_SEND` 直接不给点），
+     * 这个函数只管"给一个点"，不负责判断该不该点。
      *
      * 读不到输入框（整行都被摘掉的平台）就返回 null —— 那时候连"哪一行"都不知道，
      * 点屏幕右下角只是碰运气，宁可停下来说清楚。

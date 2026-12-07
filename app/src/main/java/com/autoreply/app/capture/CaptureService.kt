@@ -1334,10 +1334,20 @@ class CaptureService : AccessibilityService() {
             stopDemo("演示停下：输入框是空的，没敢点发送（这一条可能没填进去）")
             return
         }
-        // draft == null：这个平台把输入框摘掉了，读不到内容。**照点，但记一行** ——
-        // 不点的话这类平台永远演示不了；而"有没有字"事后用**刚写进去的那句原文**
-        // 去消息区里找（见 demoAfterTap），不靠条数。
+        // draft == null：这个平台把输入框摘掉了，读不到内容。
+        //
+        // **读不到内容 ≠ 框里有字。** 2026-12-06 第三轮真机，用户把这件事说穿了：
+        // 同城的「发送」和「表情」是同一格 —— 框里没字时那一格是表情键，
+        // 框里一有字它才变成发送键。原来这里"读不到就照点"，于是
+        // 空框也点、而且重试三次，每一下弹的都是表情面板：日志全绿、对方一条没收到。
+        // 判据改看**这一排的形状**（NodeQuery.inputRowTail），不看输入框内容。
         if (draft == null) {
+            val tail = NodeQuery.inputRowTail(root, profile)
+            if (tail == NodeQuery.InputRowTail.NO_SEND) {
+                logAuto("框里还没有字 —— 右端那一格现在是表情键（这个平台上它和发送键同一格），不点")
+                demoAwaitRowText(0)
+                return
+            }
             logAuto("输入框读不到内容（这个平台的输入框不在无障碍树里），按已填入处理")
             if (demoDraftText.isEmpty()) {
                 stopDemo("演示停下：读不到输入框，也不知道刚才写了什么，没法确认发出没有")
@@ -2114,8 +2124,21 @@ class CaptureService : AccessibilityService() {
             // 那是把"我看不到"说成"它不存在"，用户看着球会以为程序坏了。
             if (demoActive) {
                 val left = NodeQuery.unreadLeft(root, profile)
+                // **箭头不在，有两种完全不同的原因。** 分开说，别混成一句"做完了"。
+                //
+                // 2026-12-06 两份 dump 对比出来的事实：同城的快捷回复条
+                //（`#fastreplyview`，那颗球就挂在它里面）**在框里有字时整体 hidden** ——
+                // `[754,1768,1050,1856]` → `[1050,1862,1050,1862] hidden`。
+                // 也就是说"框里还留着我们没发出去的回复"和"真的没有别的未读了"
+                // 画面上长得一模一样（都是箭头不见了），而两者的处理**完全相反**。
+                val tail = NodeQuery.inputRowTail(root, profile)
                 stopDemo(
                     when {
+                        // 右端已经是发送键 = 框里还有字 = 上一条根本没发出去。
+                        // 这时候说"都处理完了"，用户会以为最后那条已经发出去了。
+                        tail == NodeQuery.InputRowTail.SEND ->
+                            "演示结束：已发 $demoSent/$demoLimit 条。但输入框里**还留着没发出去的那句**" +
+                                "（右端已经是发送键，箭头被它挤没了）—— 先手动点一下发送，再点「开始演示」续上"
                         left != null && left > 0 ->
                             "演示结束：已发 $demoSent/$demoLimit 条。顶栏还剩 $left 条未读，" +
                                 "但找不到「下一个未读」入口 —— 它可能不进无障碍树（这个平台上它是画的），" +
@@ -2314,10 +2337,13 @@ class CaptureService : AccessibilityService() {
         when {
             draft == null -> {
                 // 容器在、读不到字（同城这种）。再等一轮，然后按"已填入"处理：
-                // demoDoSend 对 draft==null 是"照点 + 用**刚写的那句原文**去确认"，
-                // 它前面那道 hasComposer 闸门保证不会对着列表乱点。
+                // 但**先看这一排的形状** —— 右端还是表情键就说明字根本没上屏，
+                // 交回 demoAwaitRowText 继续等（或跳过），绝不点空框。
                 if (attempt < 3) {
                     mainHandler.postDelayed({ demoAwaitFill(attempt + 1) }, 1_200L)
+                } else if (NodeQuery.inputRowTail(root, profile) == NodeQuery.InputRowTail.NO_SEND) {
+                    logAuto("读不到输入框内容，右端那一格还是表情键 —— 草稿没上屏")
+                    demoAwaitRowText(0)
                 } else {
                     logAuto("读不到输入框内容（这个平台的输入框不在无障碍树里），按已填入处理")
                     armDemoSend(0, 1_200L)
@@ -2335,6 +2361,57 @@ class CaptureService : AccessibilityService() {
                 logAuto("草稿已上屏（${draft.trim().length} 字），点发送")
                 armDemoSend(0, 900L)
             }
+        }
+    }
+
+    /**
+     * 框里还读不到字时，等**右端那一格从表情键变成发送键**。
+     *
+     * 为什么这是最硬的判据：这类平台（同城）的输入框压根不进无障碍树，
+     * "框里有没有字"读不到 —— 但界面自己会说：
+     * 没字时右端是表情键（贴屏幕右缘），一有字就变成发送键（表情键被挤到左边）。
+     * 见 [NodeQuery.inputRowTail] 的两份 dump 差值。
+     *
+     * 为什么**必须等**而不是"照点"：那一格在没字时是表情键，点下去弹表情面板 ——
+     * 手势成功、日志写着「已点发送」、平台一条没收到，然后 demoAfterTap 判"没发出去"，
+     * 换招再点一次…… 用户看到的就是「框里还没字就开始连点发送」（2026-12-06 第三轮真机）。
+     *
+     * 最多 4 轮 × 1.2 秒。等不到就**跳过这条**去下一个会话 —— 宁可少发一条，
+     * 也不要对着空框点发送（那一下在平台上就是一次空操作，还会把表情面板弹出来）。
+     */
+    private fun demoAwaitRowText(attempt: Int) {
+        if (!demoActive) return
+        val root = targetRoot()
+        val profile = root?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
+        if (root == null || profile == null) {
+            if (attempt < 3) {
+                mainHandler.postDelayed({ demoAwaitRowText(attempt + 1) }, 1_200L)
+            } else {
+                stopDemo("演示停下：草稿在等上屏，但一直看不到目标界面")
+            }
+            return
+        }
+        if (!NodeQuery.hasComposer(root, profile)) {
+            stopDemo("演示停下：草稿在等上屏，可这个界面已经没有输入框了（会话被切走了）")
+            return
+        }
+        when (NodeQuery.inputRowTail(root, profile)) {
+            NodeQuery.InputRowTail.SEND -> {
+                logAuto("右端那格已经变成发送键（框里有字了），点发送")
+                // 给界面一点时间把键盘/布局稳定下来再点
+                armDemoSend(0, 800L)
+            }
+            NodeQuery.InputRowTail.NO_SEND -> {
+                if (attempt < 4) {
+                    mainHandler.postDelayed({ demoAwaitRowText(attempt + 1) }, 1_200L)
+                } else {
+                    logAuto("等了约 6 秒，右端还是表情键（框里没字）—— 这条跳过，不发空框")
+                    demoDraftText = ""
+                    mainHandler.postDelayed({ if (demoActive) batchStep() }, 600L)
+                }
+            }
+            // 判不了（没开 sendEdgeTap 的平台走不到这里）：退回老办法，照点 + 用原文确认
+            else -> armDemoSend(0, 800L)
         }
     }
 

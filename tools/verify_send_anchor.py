@@ -89,6 +89,9 @@ bad_n = 0
 # 落点比例：从 NodeQuery.kt 里读，读不到就用一个必然不对的值，让判据当场红。
 _m = re.search(r"EDGE_TAP_X_RATIO\s*=\s*([0-9.]+)f", read(NODEQ) if os.path.exists(NODEQ) else "")
 EDGE_RATIO = float(_m.group(1)) if _m else -1.0
+# 「贴屏幕右缘」的界线，同样从源码读（sendAnchor / inputRowTail 共用这一个常量）
+_m2 = re.search(r"RIGHT_EDGE_RATIO\s*=\s*([0-9.]+)f", read(NODEQ) if os.path.exists(NODEQ) else "")
+RIGHT_EDGE = float(_m2.group(1)) if _m2 else -1.0
 
 
 def ok(msg):
@@ -225,18 +228,30 @@ def input_box(nodes, root, profile):
 
 
 def send_anchor(nodes, root, profile):
-    """NodeQuery.sendAnchor 的 Python 版：往上走 3 层，找**贴屏幕右缘、最右边**那个方块。"""
+    """NodeQuery.sendAnchor 的 Python 版：在输入框右边那排里，取**贴屏幕右缘、最右边**那个。"""
+    sw = root.width
+    edge = max(sw * RIGHT_EDGE, 24)
+    flush = [c for c in right_side_buttons(nodes, root, profile)
+             if sw - c.box[2] <= edge]
+    return max(flush, key=lambda c: c.box[2]) if flush else None
+
+
+def right_side_buttons(nodes, root, profile):
+    """NodeQuery.rightSideButtons 的 Python 版：输入框右边那一排按钮，往上走 3 层。
+
+    **这是发送键和「右端那格是什么」共用的唯一一份扫描**（Kotlin 那边也是同一个函数）。
+    分成两份写就会给出相反结论，改一处像没改 —— 这个项目已经踩过。
+    """
     box = input_box(nodes, root, profile)
     if box is None:
-        return None
+        return []
     b = box.box
-    sw = root.width
-    min_side = max(root.height * 0.015, 24)
+    sw, sh = root.width, root.height
+    min_side = max(sh * 0.015, 24)
     max_width = max(sw * 0.4, 120)
-    edge = max(sw * 0.10, 24)
-    best = None
     cursor, level = box, 0
     while cursor is not None and level <= 3:
+        out = []
         for c in cursor.children:
             if c is box:
                 continue
@@ -251,17 +266,35 @@ def send_anchor(nodes, root, profile):
                 continue
             if cb[2] <= b[2]:
                 continue
-            if sw - cb[2] > edge:
-                continue
             overlap = min(cb[3], b[3]) - max(cb[1], b[1])
             if overlap < min(c.height, box.height) * 0.6:
                 continue
-            if best is None or cb[2] > best.box[2]:
-                best = c
-        if best is not None:
-            break
+            out.append(c)
+        if out:
+            return out
         cursor, level = cursor.parent, level + 1
-    return best
+    return []
+
+
+def row_tail(nodes, root, profile):
+    """NodeQuery.inputRowTail 的 Python 版：右端那一格是「发送」还是「表情」。
+
+    · 右端有 ≥2 个可见键 → 发送键就在树里（最后那个）→ SEND
+    · 右端只有 1 个、且贴着屏幕右缘 → 那是表情/加号，这一排**没有发送键** → NO_SEND
+    · 那 1 个不贴边（右边空出一格给画出来的发送键）→ SEND
+    """
+    if profile.get("sendEdgeTap") is not True:
+        return "UNKNOWN"
+    btns = right_side_buttons(nodes, root, profile)
+    if not btns:
+        return "UNKNOWN"
+    sw = root.width
+    if sw <= 0:
+        return "UNKNOWN"
+    edge = max(sw * RIGHT_EDGE, 24)
+    if len(btns) >= 2:
+        return "SEND"
+    return "NO_SEND" if sw - btns[0].box[2] <= edge else "SEND"
 
 
 def nearest_anchor(nodes, root, profile):
@@ -446,6 +479,62 @@ def main():
             ok("同城 profiles.json：sendEdgeTap = true，sendTapOffset 已撤（%s）"
                % ("还留着" if "sendTapOffset" in fox else "没留"))
 
+    # ---- 2b. 右端那一格：空框时它是**表情键**，有字才是发送键 ----
+    #
+    # 2026-12-06 第三轮真机，用户一句话把前提推翻了：
+    # 「输入框没有文字的情况下，发送的位置是表情，但如果有了文字，那么会成为发送」。
+    # 两份 dump 正好是这两态，差值只有一处 ——
+    #   空框：右端**只有**一个键 [924..1044]，右边距 36px（3.3%），贴屏幕边
+    #   有字：那个键被挤到 [765..885]（右边距 195px），右边空出一格给画出来的发送键
+    # 于是"框里有没有字"可以不看输入框内容，只看这一排的形状。
+    print("== 2b. 右端那一格：空框是表情键，有字才是发送键 ==")
+    if not os.path.exists(DUMP_FILLED):
+        bad("没有「有字」那份 dump：这一节没有对照物")
+    else:
+        # 上一节在异常情况下会提前 return，所以这里自己解析一次，保证这一节独立成立
+        fn2 = parse_dump(DUMP_FILLED)
+        tail_empty = row_tail(nodes, root, fox)
+        tail_filled = row_tail(fn2, fn2[0], fox)
+        if tail_empty != "NO_SEND":
+            bad("空框那份 dump 判成了 %s，应该是 NO_SEND —— 那一排根本没有发送键，"
+                "点右端弹的是表情面板" % tail_empty)
+        else:
+            ok("空框那份 dump → NO_SEND（右端那个键贴屏幕右缘，是表情键）")
+        if tail_filled != "SEND":
+            bad("「有字」那份 dump 判成了 %s，应该是 SEND —— 表情键被挤到左边、"
+                "右边空出一格留给发送键，正是「可以点」的形状" % tail_filled)
+        else:
+            ok("「有字」那份 dump → SEND（右端空出的一格就是发送键）")
+            e_btn = right_side_buttons(nodes, root, fox)
+            f_btn = right_side_buttons(fn2, fn2[0], fox)
+            if len(e_btn) != 1 or len(f_btn) != 1:
+                bad("两份 dump 的右端键数不对（空框 %d / 有字 %d）：判据前提没了"
+                    % (len(e_btn), len(f_btn)))
+            else:
+                e_margin = root.width - e_btn[0].box[2]
+                f_margin = fn2[0].width - f_btn[0].box[2]
+                if e_margin >= f_margin:
+                    bad("空框的右边距 %d 不比有字的 %d 小：「贴不贴边」就分不开这两态"
+                        % (e_margin, f_margin))
+                else:
+                    ok("两态的右边距 %dpx vs %dpx（判据界线 %dpx）—— 形状判据成立"
+                       % (e_margin, f_margin, int(fn2[0].width * RIGHT_EDGE)))
+        # 反证：如果不管贴不贴边（都当发送键），两态就会给出同一个答案 —— 那样的判据没用
+        if row_tail(nodes, root, fox) == row_tail(fn2, fn2[0], fox):
+            bad("空框和有字判出了同一个结论：这个判据区分不了「有没有发送键」")
+        else:
+            ok("反证：同一个函数在空框/有字两份 dump 上给出不同结论（这才叫判据）")
+        # sendEdgePoint 在空框那份上给出的点，正落在那个「表情键」里 ——
+        # 没有闸门时，它点下去就是这个结果
+        ex0, ey0 = edge_point(box, root)
+        ebt = right_side_buttons(nodes, root, fox)
+        if ebt and point_in((ex0, ey0), ebt[0].box):
+            ok("没有闸门时 sendEdgeTap 点 (%.0f,%.0f)，落在空框那份的右端键 %s 里 —— "
+               "「框里没字也点发送」就是这么连点三次的" % (ex0, ey0, ebt[0].box))
+        else:
+            bad("sendEdgeTap 在空框那份上没落在右端键里（%.0f,%.0f）—— 反证不成立"
+                % (ex0, ey0))
+
     # ---- 3. 真机的真实形态：输入框右边排着三个键 ----
     #
     # 同城 dump 那一份里，输入框右边**只有**发送键，所以"取最近的"恰好也对。
@@ -502,35 +591,70 @@ FrameLayout [0,0,1080,2248]
         else:
             ok("inputBox：宽度 < 92% 屏宽 + 按面积挑最大")
 
+    rsb = func_body(nodeq, "rightSideButtons") or ""
+    if not rsb:
+        bad("NodeQuery.rightSideButtons 不存在：锚点和「右端那格是什么」又会各写一份扫描，"
+            "两套判据必然在某个界面上打架")
+    elif "cursor.parent" not in rsb:
+        bad("rightSideButtons 不往上走：输入框常被套两层，只在第一层找兄弟一个都找不到")
+    elif "cb.right <= b.right" not in rsb:
+        bad("rightSideButtons 没限制「在输入框右边」：整行容器会被当成本排按钮")
+    elif "cb.right <= cb.left" not in rsb:
+        bad("rightSideButtons 没丢掉失效矩形（top>bottom）：界面重排时节点会报负矩形")
+    elif "overlap < minOf(cb.height(), b.height()) * 0.6f" not in rsb:
+        bad("rightSideButtons 没判「同一行」：上下两排的按钮会混进来")
+    else:
+        ok("rightSideButtons：往上 3 层 + 只取输入框右边的 + 同一行 + 丢掉失效矩形")
+
     sa = func_body(nodeq, "sendAnchor") or ""
     if not sa:
         bad("NodeQuery.sendAnchor 不存在：自绘发送键只能靠写死的比例")
+    elif "rightSideButtons(root, profile)" not in sa:
+        bad("sendAnchor 没走那份共用扫描：锚点和形状判据会各自出结论")
+    elif "RIGHT_EDGE_RATIO" not in sa:
+        bad("sendAnchor 的「贴右缘」界线不是共用常量：判据的数字会分两处漂移")
+    elif "sw - it.rect.right <= edge" not in sa:
+        bad("sendAnchor 没有「贴屏幕右缘」判据：表情键、加号键也在输入框右边，"
+            "分不开它们，点下去弹的是表情面板")
+    elif "maxByOrNull { it.rect.right }" not in sa:
+        bad("sendAnchor 不是「取最右边那个」：取最近的必然是表情键")
+    elif "bestGap" in sa:
+        bad("sendAnchor 里还留着「按间隙取最近」的旧判据：两套判据并存，改哪处都像没改")
     else:
-        if "cursor.parent" not in sa:
-            bad("sendAnchor 不往上走：输入框常被套两层，只在第一层找兄弟一个都找不到")
-        elif "sw - cb.right > edge" not in sa:
-            bad("sendAnchor 没有「贴屏幕右缘」判据：表情键、加号键也在输入框右边，"
-                "分不开它们，点下去弹的是表情面板")
-        elif "cb.right > best.rect.right" not in sa:
-            bad("sendAnchor 不是「取最右边那个」：取最近的必然是表情键")
-        elif "bestGap" in sa:
-            bad("sendAnchor 里还留着「按间隙取最近」的旧判据：两套判据并存，改哪处都像没改")
-        elif "cb.right <= cb.left" not in sa:
-            bad("sendAnchor 没丢掉失效矩形（top>bottom）：界面重排时节点会报负矩形，点出去落在半屏外")
-        else:
-            ok("sendAnchor：贴屏幕右缘 + 取最右 + 丢掉失效矩形 + 同一行（60% 交集）")
+        ok("sendAnchor：贴屏幕右缘 + 取最右（扫描共用 rightSideButtons）")
+
+    ir = func_body(nodeq, "inputRowTail") or ""
+    if not ir:
+        bad("NodeQuery.inputRowTail 不存在：读不到输入框内容的平台上，"
+            "「框里有没有字」就只有靠猜 —— 空框也点发送")
+    elif "if (!profile.sendEdgeTap) return InputRowTail.UNKNOWN" not in ir:
+        bad("inputRowTail 没按平台开关：别的平台发送键有 id/文案、输入框读得到内容，"
+            "不该被形状判据左右")
+    elif "buttons.size >= 2" not in ir:
+        bad("inputRowTail 没处理「右端有两个以上可见键」：那种界面上发送键就在树里，"
+            "得判成 SEND")
+    elif "RIGHT_EDGE_RATIO" not in ir:
+        bad("inputRowTail 的界线不是 RIGHT_EDGE_RATIO：和 sendAnchor 用的是两个数，"
+            "改一处就会出现「锚点说贴边、形状说没贴」")
+    elif not (0.05 <= RIGHT_EDGE <= 0.20):
+        bad("RIGHT_EDGE_RATIO=%.2f 不在 0.05~0.20 之间：两份 dump 的右边距是 36px / 195px"
+            "（1080 宽），界线必须夹在中间" % RIGHT_EDGE)
+    elif "sw - only.right <= edge" not in ir:
+        bad("inputRowTail 没比「右边距」：贴边的是表情/加号，不贴边才说明右边还留着一格给发送键")
+    else:
+        ok("inputRowTail：按平台开关 + 右端键数 + 右边距（贴边=表情，不贴边=发送）")
 
     st = func_body(nodeq, "sendTarget") or ""
     if not st:
         bad("NodeQuery.sendTarget 不存在：调用方又要自己拼「先树里找、再按比例」")
     else:
-        e = seq(st, "sendAnchor(root, profile)", "sendEdgePoint(root, profile)",
-                "profile.sendTapOffset")
+        e = seq(st, "InputRowTail.NO_SEND", "sendAnchor(root, profile)",
+                "sendEdgePoint(root, profile)", "profile.sendTapOffset")
         if e:
-            bad("sendTarget 的顺序不对（缺 %r）：三档必须是 树里的方块 → 屏幕右缘那一行 "
-                "→ 旧的比例" % e)
+            bad("sendTarget 的顺序不对（缺 %r）：第一道必须是「右端还是表情键就不给点」，"
+                "然后才是 树里的方块 → 屏幕右缘那一行 → 旧的比例" % e)
         else:
-            ok("sendTarget：先找树里的方块，再退回屏幕右缘那一行，最后才是比例")
+            ok("sendTarget：先闸「框里没字」→ 树里的方块 → 屏幕右缘那一行 → 比例")
 
     ep = func_body(nodeq, "sendEdgePoint") or ""
     if not ep:
@@ -573,6 +697,37 @@ FrameLayout [0,0,1080,2248]
         bad("demoDoSend 没有第三条路（输入法发送动作）：前两种都没反应时只能停")
     else:
         ok("demoDoSend：量过的平台直接点右缘 → 坐标点 / 节点点击 / 输入法发送，三档都接了")
+
+    # 「读不到输入框内容就照点」是 2026-12-06 第三轮那次连点三次的根因：
+    # 那个平台上发送键和表情键是同一格，框里没字时点下去弹的是表情面板。
+    g = seq(send, "if (draft == null)", "NodeQuery.inputRowTail(root, profile)",
+            "InputRowTail.NO_SEND", "demoAwaitRowText(0)")
+    if g:
+        bad("demoDoSend 的「框里没字就不点」这道闸不完整（缺 %r）：draft==null 时必须"
+            "先看 inputRowTail == NO_SEND，再转去 demoAwaitRowText 等上屏" % g)
+    else:
+        ok("demoDoSend：读不到输入框内容时先判「右端是表情键就不点」，转去等上屏")
+
+    aw = func_body(cap, "demoAwaitRowText") or ""
+    if not aw:
+        bad("demoAwaitRowText 不存在：框里没字时没有任何人盯着「发送键出现了没有」")
+    else:
+        a = seq(aw, "NodeQuery.inputRowTail(root, profile)", "InputRowTail.SEND",
+                "armDemoSend", "InputRowTail.NO_SEND")
+        if a:
+            bad("demoAwaitRowText 的顺序不对（缺 %r）：必须是「SEND → 点发送」在"
+                "「NO_SEND → 继续等/跳过」之前" % a)
+        elif "不发空框" not in aw and "batchStep" not in aw:
+            bad("demoAwaitRowText 等不到上屏时没说怎么收场：会一直等下去或去点空框")
+        else:
+            ok("demoAwaitRowText：等到 SEND 才点，等不到就跳过这条（不发空框）")
+
+    f2 = func_body(cap, "demoAwaitFill") or ""
+    if "NodeQuery.inputRowTail(root, profile)" not in f2:
+        bad("demoAwaitFill 在「读不到输入框」时没判形状：草稿没上屏也会 armDemoSend，"
+            "又回到空框点发送")
+    else:
+        ok("demoAwaitFill：读不到输入框时同样先判形状，没字就交回 demoAwaitRowText")
 
     at = func_body(cap, "demoAfterTap") or ""
     has_c = "NodeQuery.hasComposer(root, profile)" in at

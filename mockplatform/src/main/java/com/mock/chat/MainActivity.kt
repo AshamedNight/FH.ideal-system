@@ -67,6 +67,18 @@ class MainActivity : Activity() {
     /** 发送键做成「自绘」的样子：无 id、无文案、无 desc，只剩一块矩形（同城的真身）。 */
     private var customSend = false
     private var hiddenSend = false
+    /**
+     * 「发送键和表情键同一格」—— 同城夜聊 2026-12-06 第三轮的真形态。
+     *
+     * 两份真机 dump 一比就能看出来（`dumps/同城聊天页.txt` / `-有字.txt`）：
+     *   框里没字：`[输入框 135..915]` + `表情 [924..1044]`（贴屏幕右缘）—— **没有发送键**
+     *   框里有字：`[输入框 135..756]` + `表情 [765..885]` + `发送`（画着，树里 0×0）
+     *
+     * 也就是说框里没字时点"右端那一格"弹的是表情面板。主 App 原来不知道这件事，
+     * 空框也照点，还连点三次 —— 日志全绿、平台一条没收到。
+     * 打开这个开关，那种错误在本机就能复现（`--ez swapSend true`）。
+     */
+    private var swapSend = false
 
     private lateinit var title: TextView
     private lateinit var listHolder: LinearLayout
@@ -102,6 +114,11 @@ class MainActivity : Activity() {
             intent.getBooleanExtra("hiddenSend", false)
         } else {
             prefs().getBoolean("hidden_send", false)
+        }
+        swapSend = if (intent?.hasExtra("swapSend") == true) {
+            intent.getBooleanExtra("swapSend", false)
+        } else {
+            prefs().getBoolean("swap_send", false)
         }
         setContentView(buildUi())
         load()
@@ -200,6 +217,12 @@ class MainActivity : Activity() {
         input.textSize = 15f
         input.maxLines = 3
         inputRow.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
+        // 框里有没有字，直接改这一排的形状（见 swapSend 的说明）。
+        input.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) = applyRowState()
+        })
 
         // 「表情键」—— 真机输入区是 输入框 | 表情 | 加号 | 发送，
         // 离输入框最近的**永远是表情键**。主 App 的落点判据必须是"贴右缘的最右那个"，
@@ -252,7 +275,10 @@ class MainActivity : Activity() {
                 info: android.view.accessibility.AccessibilityNodeInfo,
             ) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
-                if (hiddenSend) {
+                // swapSend 下"框里有字"时也要报 0×0：真机那一份 dump 里发送键就是这么没的
+                // （`View [0,0,0,0] hidden`）。少了这一条，主 App 的锚点会直接命中它，
+                // 于是 `sendEdgePoint` 那条真机唯一的活路在沙盒里永远走不到。
+                if (hiddenSend || (swapSend && !input.text.isNullOrEmpty())) {
                     info.setBoundsInScreen(android.graphics.Rect(0, 0, 0, 0))
                 }
             }
@@ -297,6 +323,9 @@ class MainActivity : Activity() {
         }
         root.addView(sceneHolder, FrameLayout.LayoutParams(MATCH, MATCH))
 
+        // 最后再摆这一排的形状：`applyRowState` 要动 nextBtn（箭头在框里有字时会消失），
+        // 放在 nextBtn 建出来之前会直接 NPE。
+        applyRowState()
         return root
     }
 
@@ -428,7 +457,31 @@ class MainActivity : Activity() {
      * 藏起来就等于告诉它"这个平台没有了，切下一个"。
      */
     private fun renderNext() {
-        nextBtn.visibility = if (convs.any { it.unread > 0 }) View.VISIBLE else View.GONE
+        // **框里有字时，这颗球会消失** —— 同城真机两份 dump 的差值就是这个：
+        // `#fastreplyview [754,1768,1050,1856]` → `[1050,1862,1050,1862] hidden`。
+        // 主 App 有一条判据「找不到箭头 = 这一轮做完了」，而"我们的回复还留在框里没发出去"
+        // 在画面上和它长得一模一样 —— 复刻这一条，才能逼着主 App 把两者分开说
+        //（见 CaptureService 演示结束那段文案）。
+        val hiddenByDraft = swapSend && !input.text.isNullOrEmpty()
+        nextBtn.visibility =
+            if (convs.any { it.unread > 0 } && !hiddenByDraft) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * 摆放输入行右端那几格 —— 只在 `swapSend` 下和真机不一样。
+     *
+     *   swapSend 关：输入框 | 表情 | 发送（三个都在，发送有 id 有文案）
+     *   swapSend 开 + 框里没字：输入框 | **表情**（贴右缘，没有发送键）
+     *   swapSend 开 + 框里有字：输入框 | 表情 | 发送（发送画着，树里 0×0）
+     *
+     * 这正是不打开它时验不出来的那种错：主 App 会在空框时去点"右端那一格"，
+     * 而那一格是表情键 —— 屏幕上弹表情面板，日志里写着「已点发送」。
+     */
+    private fun applyRowState() {
+        prefs().edit().putBoolean("swap_send", swapSend).apply()
+        val hasText = !input.text.isNullOrEmpty()
+        sendBtn.visibility = if (swapSend && !hasText) View.GONE else View.VISIBLE
+        renderNext()
     }
 
     private fun renderMode() {
@@ -588,6 +641,9 @@ class MainActivity : Activity() {
         sendBtn.isClickable = !hiddenSend
         sendBtn.isFocusable = !hiddenSend
         if (hiddenSend) customSend = true
+        // 「发送和表情同一格」的平台发送键只能靠屏幕右缘量 —— 它必然也是自绘的
+        //（无 id、无文案），不然主 App 的语义判据会直接命中，形状那条路永远走不到。
+        if (swapSend) customSend = true
         if (customSend) {
             sendBtn.id = View.NO_ID
             sendBtn.text = ""
@@ -614,6 +670,7 @@ class MainActivity : Activity() {
             "按真实 dump 重建界面：${onOff(sceneOn)}（切换）",
             "发送键无 id / 无文案（模拟同城自绘）：${onOff(customSend)}（切换）",
             "发送键对无障碍不可见（模拟同城「框里有字」）：${onOff(hiddenSend)}（切换）",
+            "发送与表情同一格（空框时右端是表情，模拟同城）：${onOff(swapSend)}（切换）",
         )
         AlertDialog.Builder(this)
             .setTitle("沙盒控制台 · " + Skin.LABEL)
@@ -659,6 +716,12 @@ class MainActivity : Activity() {
             12 -> {
                 hiddenSend = !hiddenSend
                 applySendLook()
+                applyRowState()
+            }
+            13 -> {
+                swapSend = !swapSend
+                applySendLook()
+                applyRowState()
             }
         }
     }

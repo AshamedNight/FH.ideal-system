@@ -368,6 +368,30 @@ def main():
     else:
         bad("假平台A 没开 sendEdgeTap —— 满屏节点下锚点总能命中，sendEdgePoint 永远不跑")
 
+    # 15. 必须能复现「空框时右端是表情键、有字才变成发送键」。
+    #
+    # 2026-12-06 第三轮真机：同城空框也点"右端那一格"，那一格其实是表情键 ——
+    # 手势成功、日志写着「已点发送」，平台一条没收到，而且连点三次。
+    # 沙盒原来两种态长得一样（发送键一直在），这条错在本机永远复现不出来。
+    # 判据三条：开关能注入/切换、空框时发送键 GONE、有字时把上报矩形压成 0×0。
+    if re.search(r'hasExtra\("swapSend"\)', main_kt) and "swapSend = !swapSend" in main_kt:
+        ok("swapSend 既能从 am start 注入，也能在控制台里切换")
+    else:
+        bad("swapSend 缺注入入口或控制台开关：这个态只能拿真号去调")
+    if "sendBtn.visibility = if (swapSend && !hasText) View.GONE else View.VISIBLE" in main_kt:
+        ok("空框时把发送键藏起来（右端只剩表情键，和真机一致）")
+    else:
+        bad("swapSend 下空框没把发送键藏起来：主 App 会以为右端它是发送键，点下去弹表情面板")
+    if re.search(r"swapSend\s*&&\s*!input\.text\.isNullOrEmpty\(\)", main_kt):
+        ok("有字时把发送键的上报矩形压成 0×0（同城「有字」那一份的真形态）")
+    else:
+        bad("swapSend 下没把「有字」时的矩形压成 0×0：锚点会直接命中，"
+            "sendEdgePoint 在沙盒里永远走不到")
+    if "hiddenByDraft" in main_kt and "val hiddenByDraft = swapSend" in main_kt:
+        ok("框里有字时那颗「下一个未读」跟着消失（同城 #fastreplyview 就是这么 hidden 的）")
+    else:
+        bad("框里有字时箭头还在：主 App 分不出「这条没发出去」和「这一轮做完了」")
+
     if fail:
         print()
         print("沙盒接缝有 %d 处对不上。" % fail)

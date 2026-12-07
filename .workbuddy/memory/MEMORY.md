@@ -34,6 +34,21 @@
 - 网页进 APK 只留一份真源（`tools/`），构建时复制进 assets；仓库不留副本，
   否则改了网页忘了同步就是两套判据。
 
+## 位置判据（发送键 / 下一个未读）
+
+- **同城那一格既是表情键又是发送键**（2026-12-06 第三轮，用户点破）：
+  空框时右端是表情键（贴屏幕右缘 36px，这一排**没有发送键**），框里一有字才变成
+  发送键（表情键被挤到左边，右边距 195px，右端空出一格给画出来的发送键）。
+  → 「框里有没有字」**只能看形状**（`NodeQuery.inputRowTail`：右端键贴不贴边），
+  这个平台的输入框压根不进无障碍树，读内容没用。空框点右端 = 弹表情面板，
+  日志却写「已点发送」，还会连点三次。**读不到内容 ≠ 有字**。
+- **「箭头不见了」有两种意思**：同城 `#fastreplyview` 在框里有字时整体 hidden ——
+  「我们的回复还留在框里没发出去」和「真的没有别的未读了」画面上一样。
+  收尾文案必须分开说，否则用户以为最后一条已经发了。
+- 界线数字 `RIGHT_EDGE_RATIO` 只许有一份，`sendAnchor` 和 `inputRowTail` 共用；
+  verify 从源码读它再复算两份 dump（改 0.20 会让三节同时红）。
+- 沙盒必须能复现「空框时右端是表情」那个态（`swapSend`），否则这类错在本机永远验不出来。
+
 ## 读消息（NodeQuery）
 
 - **「这条能不能读」只有一份判据**：`readableMessage`，读取 / 读空诊断 /
@@ -185,3 +200,36 @@
   实测 231ms 就把断句队列清空（回复只剩半句）。
 - 反向验证要改**完整条件**：把 `if (res.written && next.isNotBlank()) demoDraftText = next`
   改成 `if (false) demoDraftText = next`，子串还在 → 判据假绿。
+
+## 发送键「框里有字就没了」（2026-12-06 第三轮，同城）
+
+- **同一次 dump 里存在两种态，不要拿空框那份当全部**：空框时发送键在树里
+  （`FrameLayout [924,1928,1044,2042]`），框里一有字就退化成 `View [0,0,0,0]`，
+  而表情键 `[765,1928,885,2042]` 照常挂着，输入框右缘 915→756。
+  旧比例 0.66 算出来 (825,1985) = **表情键中心** → 弹表情面板 → 日志全绿啥也没发。
+  判据只有一份：`dumps/同城聊天页-有字.txt`，`verify_send_anchor.py` 第 2 节复刻。
+- 这类平台配 `sendEdgeTap`：x = 屏宽 × 0.90、y = **inputBox.exactCenterY**；
+  同时**跳过文案兜底**（树里没有的东西，兜底只可能命中别的 —— 真机那下把会话点走了）。
+- **演示的「已发出」只认文本**（`if (demoActive) sentByText else ...`）。
+  SentTracker 的条数判据在演示里必须禁用：表情面板弹起会把消息区重排、多读出一条。
+- **沙盒怎么复刻「画着但不在树里」**：`importantForAccessibility = NO /
+  NO_HIDE_DESCENDANTS` 无用、关 clickable 无用、清空文案无用。
+  唯一有效的是在 `accessibilityDelegate.onInitializeAccessibilityNodeInfo` 里
+  `info.setBoundsInScreen(Rect(0,0,0,0))` —— 因为主 App 的锚点真正判掉它靠的是
+  「矩形失效就丢掉」，不是「节点在不在」。
+  **uiautomator dump 不能当判据**：它会带 `FLAG_INCLUDE_NOT_IMPORTANT_VIEWS`，
+  把不该出现的节点也列出来；要看 App 自己的日志。
+- 假平台那颗「下一个未读」必须在**右下角**（`bottomMargin=160dp`），真机就在右下。
+
+## 本机跑演示的环境坑（模拟器）
+
+- `pm clear` / `am force-stop` 会**解绑无障碍**（`dumpsys accessibility` 里
+  `Bound services:{}`）→ `CaptureService.instance == null` → 点「演示」只弹
+  「读屏没开」的 toast，确认框根本不出现。跑之前先 `bash tools/local-dev.sh wire`。
+- 默认输入法会被重置：`adb shell settings put secure default_input_method
+  com.autoreply.app/.ime.AutoReplyImeService`（别用 `ime set`，它会弹系统选择框）。
+- 重装后 `target_pkgs` / `drill_mode` 全丢；**`Feature.DEMO` 默认 false**
+  （`Preset.ALL -> f != Feature.DEMO`），不写 `shared_prefs/features.xml` 就没有演示按钮。
+  写 SP 文件**属性必须带引号**，否则 XML 解析失败、静默回默认值。
+- 演示启动时若前台是 AutoReply，它得先拉目标应用，模拟器上**经常 16 秒不够**；
+  先把目标应用放前台再回 AutoReply 起演示就正常。
