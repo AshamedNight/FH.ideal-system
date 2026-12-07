@@ -120,6 +120,26 @@
 - 沙盒 `clearOnce`：200ms 清空 + 落剪贴板，**只清第一次**（200ms 必须早于 IME 的 250ms）。
 - 判据 `verify_ime_clear_replay.py`（precheck 47）。
 
+## 连着被清空之后卡死：框里有字就发出去（2026-12-07 21:55）
+
+- 上一版的尾巴：**重放预算烧完的出口全是 `return false`** → 调用方 stop/跳过，
+  而那一刻框里往往正躺着一整句（平台把草稿贴回来了），**没人再看一眼输入框**。
+- `demoSendWhatIsThere(why)` 是唯一收口：框里有字就发，但**只发认得出是我们要写的**
+  （读得到 → `GreetingProgress.similar`；读不到又只有"跳过的那句" → 不动）。
+  判据与 `demoDoSend` 一致：内容优先、形状兜底。
+- 四个出口都过它：重放放弃分支 / batchStep 的 SEND 闸 / **切会话之前** / 心跳兜底。
+- `demoSkipDraft`：跳过这一条、本场继续，**不 stopDemo**；跳过时把原文存进
+  `demoSkippedDraft`（平台把草稿恢复回框里时靠它认人）。
+- 心跳：静默 8s + 有草稿 + 没排定时器 → 救一次（`demoRescued` 防重复点）。
+  **冷却中也救**（原来 `demoCoolStart == 0L` 恰好把截图那个状态排除在外）。
+- `inputRowTail == SEND` 必须配 `hasDraft`：有的平台发送键恒常可见，只看形状会把
+  "已发完、框空"判成"上一条没发出去"，每 8 秒空转一圈。
+- 切会话时框里留着字 = 下一段被拼在旧字后面（`commitText` 是插入）/ 丢在别人对话框里。
+- 沙盒：`clearTimes`（`--ei`，清前 N 次，布尔表达不了"清两次"）+ `restoreDraft`
+  （`--el` 毫秒，清完把草稿贴回框）。long 用 `--el`，`--ei/--ez` 静默取 0。
+- 判据 `verify_demo_recover.py`（precheck 49）。反向验证 7 向全红；
+  "闸门套 `if (false)`"第一版假绿 → 要查作用域（`if (demoActive) {`）+ 条件原文。
+
 ## 情绪与"像不像人"
 
 - 改预设 JSON 只对"新导入"生效；在跑的那份在 `config.personaJson`，要点「同步内置人设」。

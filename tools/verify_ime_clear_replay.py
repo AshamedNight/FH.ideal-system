@@ -28,8 +28,11 @@
 2. 服务收到后撤回已排的「点发送」，只对当前这条草稿、「还没点过发送」时重放。
 3. `demoReplayDraft` 写的是 **demoDraftText 本身**，绝不碰 runAuto/ReplyRunner；
    重放前先确认"其实已经发出去了"（有的平台清空即发送），换会话不重放。
-4. 三个终点（demoAwaitFill / demoAwaitRowText / demoDoSend）都必须**先重放、后停**，
+4. 三个终点（demoAwaitFill / demoAwaitRowText / demoDoSend）都必须**先重放**，
    而且**不许再 batchStep** —— 那正是"重新生成一次"的入口。
+   第二台真机（2026-12-07 21:55）又补了一条：重放两次都留不住时**不许整场停下**
+   （用户的「无论输入框有没有内容，都会一直卡在这里」），
+   先看框里有没有字（有就发出去），真没有才**跳过这一条**。
 
 ## 反向验证（写完必须做，否则等于没写）
 
@@ -42,6 +45,8 @@
     f. demoReplayDraft 里删掉 demoSeenOwnDraft 那一眼 → 已经发出去的重放成第二条
     g. 任一终点把 demoReplayDraft 换成 batchStep → 回到"重新生成"
     h. dedup.mark 改回 selfText = messageText → 指纹永不匹配（本轮的老 bug）
+    i. 终点里把 demoSkipDraft 换回 stopDemo → 一条草稿留不住就把整场演示停掉
+    j. 沙盒 clearTimes 换回布尔 → "连着清两次"复现不出来
 """
 
 import io
@@ -50,6 +55,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from verify_assistant_greeting import read, strip_comments, func_body  # noqa: E402
+from verify_demo_cool import block_after, seq  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -195,7 +201,7 @@ def main():
             ok("demoReplayDraft：先查已发出 → 核对会话 → 写回同一句 → 等上屏（不生成）")
 
     # ---------------------------------------------------------------- 4. 三个终点
-    print("== 4. 三个等待终点：先重放，失败才停，且不许再 batchStep ==")
+    print("== 4. 三个等待终点：先重放，仍不行就跳过这一条（不许整场停） ==")
     ends = [
         # (函数, 这个等待链的放弃分支锚点)
         ("demoAwaitFill", "draft.isEmpty() ->"),
@@ -208,23 +214,35 @@ def main():
             continue
         if branch not in b:
             bad("%s 里找不到放弃分支的锚点（%s）—— 结构变了，脚本要跟着改" % (fn, branch))
-        elif "demoReplayDraft(" not in b:
+            continue
+        if "demoReplayDraft(" not in b:
             bad("%s 等不到上屏就直接跳过了：没有重放，用户看到的是「卡住」" % fn)
-        elif "batchStep()" in b:
+            continue
+        # **只看这一个分支体。** 同一个函数里另有"界面读不到/没有输入框了 → 停"，
+        # 那是真的没法继续（连点的地方都没有），不该被这条判据误伤。
+        arm = block_after(b, branch) or ""
+        if not arm:
+            bad("%s 的放弃分支取不到分支体（大括号配对失败）—— 判据失去意义" % fn)
+        elif "batchStep()" in arm:
             bad("%s 里还有 batchStep 的出口：那会重新调模型生成一条新话术（重复生成）" % fn)
-        elif seq(b, branch, "demoReplayDraft(", "stopDemo(") is not None:
-            # 必须：放弃分支 → 先重放 → 重放不成才 stopDemo
-            bad("%s：放弃分支里「先重放、后停」的顺序不对" % fn)
+        elif "stopDemo(" in arm:
+            # 2026-12-07 第二台真机：两条草稿被清空之后整场演示就在这两支上停掉了，
+            # 用户看到的是「无论输入框有没有内容，都会一直卡在这里」。
+            bad("%s 的放弃分支里还有 stopDemo：一条草稿留不住就把整场演示停了" % fn)
+        elif seq(arm, "demoReplayDraft(", "demoSkipDraft(") is not None:
+            # 必须：先重放（含"框里剩下的字就发出去"）→ 仍不行才跳过这一条
+            bad("%s：放弃分支里「先重放、再跳过」的顺序不对" % fn)
         else:
-            ok("%s：等不到 → 先重放同一句 → 仍不行才停（不再重新生成）" % fn)
+            ok("%s：等不到 → 先重放同一句 → 仍不行才跳过这一条（不重生成、不停场）" % fn)
 
     db = func_body(cap, "demoDoSend") or ""
     if "draft != null && draft.isEmpty()" not in db:
         bad("demoDoSend 里找不到「框是空的」那个分支 —— 结构变了，脚本要跟着改")
-    elif seq(db, "draft != null && draft.isEmpty()", "demoReplayDraft(", "stopDemo(") is not None:
-        bad("demoDoSend 的空框分支没按「先重放、后停」写：填完被清空后第一次点发送就停了")
+    elif seq(db, "draft != null && draft.isEmpty()", "demoReplayDraft(",
+             "fillNextSegment(", "demoSkipDraft(") is not None:
+        bad("demoDoSend 的空框分支没按「先重放 → 再下一段 → 都不行才跳过」写")
     else:
-        ok("demoDoSend：框空着但刚写过 → 先重放同一句，重放不成才停")
+        ok("demoDoSend：框空着但刚写过 → 先重放同一句，仍不行才跳过（不再停场）")
 
     left_old = []
     if "这条跳过，看下一个会话" in (func_body(cap, "demoAwaitFill") or ""):
@@ -292,19 +310,23 @@ def main():
     if not mock:
         bad("找不到假平台源码")
     else:
-        if "clear_once" not in mock:
-            bad("假平台没有 clearOnce 的持久化：切平台重进就丢了，测了个空")
-        elif "hasExtra(\"clearOnce\")" not in mock:
-            bad("clearOnce 不能从 am start 注入：本机跑演示必须能一键复现这个态")
+        if "clear_times" not in mock:
+            bad("假平台没有 clearTimes 的持久化：切平台重进就丢了，测了个空")
+        elif "hasExtra(\"clearTimes\")" not in mock:
+            bad("clearTimes 不能从 am start 注入：本机跑演示必须能一键复现这个态")
         elif "setPrimaryClip" not in mock:
             bad("清空时没把内容放进剪贴板：真机上用户就是在剪贴板里看到那句话的")
-        elif "clearedAlready" not in mock:
-            bad("没有「只清第一次」的判据：每次都清就永远验不到「重放成功后继续发」")
+        elif "clearLeft" not in mock:
+            bad("没有「清前 N 次」的计数：布尔表达不了真机的「连着清两次」，"
+                "预算烧完那一刻就复现不出来")
+        elif "restore_draft_ms" not in mock or "restoreDraft" not in mock:
+            bad("没有「清完之后平台又把草稿贴回来」这一态：截图里那个"
+                "「框里有一整句、程序不动」本机复现不出来")
         elif "200L" not in mock:
             bad("清空延时不是 200ms：必须早于输入法 250ms 的回读，否则那次回读看到还有字，"
                 "「被清空」分支根本不触发")
         else:
-            ok("沙盒 clearOnce：注入 + 落盘 + 200ms 清空 + 落剪贴板 + 只清第一次")
+            ok("沙盒：clearTimes + restoreDraft（注入 + 落盘 + 200ms 清空 + 落剪贴板）")
 
     print()
     if bad_n == 0:

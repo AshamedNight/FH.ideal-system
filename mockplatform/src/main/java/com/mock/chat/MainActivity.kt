@@ -93,8 +93,31 @@ class MainActivity : Activity() {
      * "两次都失败就停"，验不到"重放成功、继续发出去"这条主线。
      */
     private var clearOnce = false
-    /** 本次进程里已经清过一次了。 */
-    private var clearedAlready = false
+
+    /**
+     * 「本次进程要清空**前 N 次**写入」。
+     *
+     * `clearOnce` 只复刻第一次被清（第二次能留住 → 重放一次就发出去）。
+     * 2026-12-07 真机是**连着清两次**：重放的第 1 次也被清，预算烧到 0，
+     * 第三次写入其实留住了 —— 而主 App 在这个点上没人接下一步，
+     * 界面停在一整句草稿上不动（用户：「无论输入框有没有内容，都会一直卡在这里」）。
+     * 只有 N=2 能把这条死结在本机复现出来。
+     */
+    private var clearTimes = 0
+    /** 还剩几次没清。 */
+    private var clearLeft = 0
+
+    /**
+     * 「清掉之后又自己把草稿贴回输入框」。
+     *
+     * 真机截图（2026-12-07）：连着两次清空之后，输入框里**又出现了**那句完整的话，
+     * 发送键亮着，而程序一动不动。平台的草稿库会把上一次输入恢复回来 ——
+     * 而主 App 这时已经把这条"放弃"了，于是屏幕上有一整句、谁也不点发送。
+     *
+     * `> 0` = 最后一次清空之后再过 [restoreDraftMs] 毫秒把内容贴回去。只做一次。
+     */
+    private var restoreDraftMs = 0L
+    private var restoreFired = false
 
     /**
      * 冷却复刻：发完第一条后先把「下一个未读」收起一会儿，再放回来。
@@ -158,6 +181,27 @@ class MainActivity : Activity() {
         // 不落盘的话第二段就退回"不清空"，测了个空（swap_send 踩过同一个坑）。
         if (intent?.hasExtra("clearOnce") == true) {
             prefs().edit().putBoolean("clear_once", clearOnce).apply()
+        }
+        // 清空前几次写入。`--ei clearTimes 2` = 连着清两次（真机那个死结）。
+        // 注意：`--ez` 只能传 boolean，计数必须用 `--ei`，写错会静默取 0。
+        clearTimes = if (intent?.hasExtra("clearTimes") == true) {
+            intent.getIntExtra("clearTimes", 0)
+        } else {
+            prefs().getInt("clear_times", if (clearOnce) 1 else 0)
+        }
+        if (intent?.hasExtra("clearTimes") == true) {
+            prefs().edit().putInt("clear_times", clearTimes).apply()
+        }
+        clearLeft = clearTimes
+        // 草稿恢复：`--el restoreDraft 600`（毫秒；0 = 关）。long 必须用 `--el`，
+        // 写成 `--ei/--ez` 会静默取 0（和 coolTest 同一个坑）。
+        restoreDraftMs = if (intent?.hasExtra("restoreDraft") == true) {
+            intent.getLongExtra("restoreDraft", 0L)
+        } else {
+            prefs().getLong("restore_draft_ms", 0L)
+        }
+        if (intent?.hasExtra("restoreDraft") == true) {
+            prefs().edit().putLong("restore_draft_ms", restoreDraftMs).apply()
         }
         coolTestMs = if (intent?.hasExtra("coolTest") == true) {
             intent.getLongExtra("coolTest", 0L)
@@ -270,11 +314,14 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun afterTextChanged(s: android.text.Editable?) {
                 applyRowState()
-                // 「平台把刚写上来的字清掉」的复刻。只清第一次：真机上重放的
-                // 第二次是能留住的，不这么做就永远验不到"重放成功后继续发"。
+                // 「平台把刚写上来的字清掉」的复刻。
+                //
+                // 清**前 [clearLeft] 次**写入：真机上重放的第二次有时也留不住，
+                // 连着清两次之后第三次才留住 —— 而主 App 的重放预算只有 2 次，
+                // 于是"最后一次留住了却没人点发送"这个死结只在 N≥2 时出现。
                 val t = s?.toString().orEmpty()
-                if (clearOnce && !clearedAlready && t.length >= 2) {
-                    clearedAlready = true
+                if (clearLeft > 0 && t.length >= 2) {
+                    clearLeft--
                     // 200ms < 输入法 250ms 的回读窗口：必须让那次回读看到空框，
                     // 否则主 App 的"被清空"分支根本不会触发（那就测了个空）。
                     input.postDelayed({
@@ -288,7 +335,18 @@ class MainActivity : Activity() {
                             )
                         input.setText("")
                         applyRowState()
-                        android.util.Log.i("MockChat", "clearOnce: 清空输入框并放进剪贴板")
+                        android.util.Log.i("MockChat", "clearTimes: 清空输入框并放进剪贴板（还剩 $clearLeft 次）")
+                        // 最后一次清完，过一会儿把草稿**自己贴回去**（平台的草稿库会这么干）。
+                        // 主 App 那一刻已经把这条放弃了 —— 屏幕上就剩一整句没人发。
+                        if (clearLeft == 0 && restoreDraftMs > 0L && !restoreFired) {
+                            restoreFired = true
+                            input.postDelayed({
+                                if (!input.text.isNullOrEmpty()) return@postDelayed
+                                input.setText(now)
+                                applyRowState()
+                                android.util.Log.i("MockChat", "restoreDraft: 把草稿贴回输入框")
+                            }, restoreDraftMs)
+                        }
                     }, 200L)
                 }
             }
@@ -769,7 +827,7 @@ class MainActivity : Activity() {
             "发送键无 id / 无文案（模拟同城自绘）：${onOff(customSend)}（切换）",
             "发送键对无障碍不可见（模拟同城「框里有字」）：${onOff(hiddenSend)}（切换）",
             "发送与表情同一格（空框时右端是表情，模拟同城）：${onOff(swapSend)}（切换）",
-            "写入 200ms 后被平台清空（内容落剪贴板，只清第一次）：${onOff(clearOnce)}（切换）",
+            "写入 200ms 后清空前 $clearTimes 次（内容落剪贴板，点一下 +1，3 之后归 0）：（切换）",
             "冷却复刻：发一条后箭头消失 12 秒再回来（模拟「对面几分钟后才回」）：${onOff(coolTestMs > 0L)}（切换）",
         )
         AlertDialog.Builder(this)
@@ -824,11 +882,15 @@ class MainActivity : Activity() {
                 applyRowState()
             }
             14 -> {
-                clearOnce = !clearOnce
-                // 重新开一次才会重新清空：这个开关的语义是"本次进程清第一次"，
-                // 切一次开关就该再清一次，否则切了看起来像没生效。
-                clearedAlready = false
-                prefs().edit().putBoolean("clear_once", clearOnce).apply()
+                // 0 → 1 → 2 → 3 → 0。**切换一次就从头数**：这两个开关的语义都是
+                // "本次进程清前几次"，不重置计数的话切了看起来像没生效。
+                clearTimes = (clearTimes + 1) % 4
+                clearLeft = clearTimes
+                clearOnce = clearTimes > 0
+                prefs().edit()
+                    .putInt("clear_times", clearTimes)
+                    .putBoolean("clear_once", clearOnce)
+                    .apply()
             }
             15 -> {
                 coolTestMs = if (coolTestMs > 0L) 0L else 12_000L
