@@ -776,10 +776,13 @@ FrameLayout [0,0,1080,2248]
     if "GLOBAL_ACTION_BACK" in cap or "demoWentBack" in cap:
         bad("演示还在按返回回会话列表：用户明确要求不要切列表"
             "（右下角箭头不在 = 没有未读，一直在会话页里换就行）")
-    elif "找不到「下一个未读」入口" not in bs:
-        bad("batchStep 没把「找不到箭头 = 这一轮结束」说出来：会白等到超时")
+    elif "enterDemoCool(" not in bs:
+        bad("batchStep 找不到箭头时没有冷却：演示会直接结束，"
+            "用户要的「箭头回来就继续」落空（2026-12-07）")
+    elif "没看到「下一个未读」入口" not in bs:
+        bad("batchStep 没把「没看到箭头」写进日志：用户看不出它在等什么")
     else:
-        ok("演示不回列表：箭头不在就结束，一直在会话页里换会话")
+        ok("演示不回列表：箭头不在就冷却待命（不是结束），一直在会话页里换会话")
 
     perf = func_body(ime, "performSendAction") or ""
     if "canSendViaEditorAction" not in ime or "performEditorAction" not in ime:

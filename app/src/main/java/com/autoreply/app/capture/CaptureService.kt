@@ -149,6 +149,30 @@ class CaptureService : AccessibilityService() {
          * 第三次还留不住，就说明这个平台不吃自动填入，停下来让人手动粘。
          */
         private const val DEMO_REPLAY_MAX = 2
+
+        /**
+         * 演示的「冷却待命」：暂时没有「下一个未读」时不结束，隔一会儿再看一眼。
+         *
+         * 用户 2026-12-07 的原话：「在没有下一个会话的时候，已经用完了三次点击下一个会话，
+         * 那么在重新出现下一个会话的时候，就不会自动再点击下一个会话」。
+         * 那三次重试合计只覆盖约 4 秒（发送后列表重排的窗口），
+         * 而真机上「对面刚回、箭头重新挂出来」经常是几分钟之后 ——
+         * 演示收工时正好什么都没有，等它真的有了，程序已经结束了。
+         *
+         * 退避 4s → 8s → 16s → 20s 封顶：刚冷却时箭头常常一两秒就回来，
+         * 等久了就没必要每 4 秒遍历一次整棵树（主线程 + 无障碍节点，都是真机的电）。
+         */
+        private const val DEMO_COOL_FIRST_MS = 4_000L
+        private const val DEMO_COOL_MAX_MS = 20_000L
+
+        /**
+         * 冷却最多等多久。
+         *
+         * 15 分钟：比连点待命（5 分钟）长，因为演示期间用户是"放着不管"的；
+         * 又不能无限等 —— 久了没人知道它到底还在不在跑。
+         * **冷却不消耗时长上限**（见 leaveDemoCool）：等不是干活。
+         */
+        private const val DEMO_COOL_LIMIT_MS = 15 * 60_000L
     }
 
     private var config: AppConfig? = null
@@ -851,8 +875,24 @@ class CaptureService : AccessibilityService() {
      */
     private var nextMiss = 0
 
-    /** 找不到「下一个未读」时最多重试几次（每次间隔 1.2 秒，合计约 3.6 秒）。 */
+    /** 找不到「下一个未读」时最多重试几次（每次间隔递增，合计约 7 秒）。 */
     private val nextMissLimit = 3
+
+    /**
+     * 演示「冷却待命」的起点（0 = 不在冷却）。
+     *
+     * **找不到「下一个未读」不等于这一轮做完了** —— 大多数时候只是对面还没回。
+     * 冷却期间每 4~20 秒看一眼，并且无障碍事件里一看到箭头就立刻接上
+     *（见 [wakeDemoCool]），这样"新会话出现"到"继续发"最多只差一个界面事件。
+     *
+     * 只有演示用它。连点有自己的待命 + 收工观察期（[batchWaitStart] /
+     * [batchResumeUntil]），两套各自只服务一个主人，别混着读。
+     */
+    private var demoCoolStart = 0L
+    private var demoCoolPollMs = DEMO_COOL_FIRST_MS
+    private var demoCoolNoteAt = 0L
+    private var demoCoolTask: Runnable? = null
+    private var demoCoolWakeAt = 0L
 
     /**
      * 从会话列表点进会话后，最多看几眼才判"没进去"（每眼 700ms，约 2.8 秒）。
@@ -1134,6 +1174,10 @@ class CaptureService : AccessibilityService() {
         demoRestTask?.let { mainHandler.removeCallbacks(it) }
         demoSendTask = null
         demoRestTask = null
+        demoCoolTask?.let { mainHandler.removeCallbacks(it) }
+        demoCoolTask = null
+        demoCoolStart = 0L
+        demoCoolPollMs = DEMO_COOL_FIRST_MS
 
         // 复用连点的心跳：batchActive 一开，batchStep 就是唯一的主循环。
         batchActive = true
@@ -1142,7 +1186,8 @@ class CaptureService : AccessibilityService() {
         batchResumeUntil = 0L
         logAuto(
             "演示开始：最多 $demoLimit 条 / ${cfg.demoMaxMinutes} 分钟。" +
-                "会替你点发送、自己在会话页里切下一个。右下角「下一个未读」箭头不在就收工。点「停止」立刻结束"
+                "会替你点发送、自己在会话页里切下一个。右下角「下一个未读」箭头不在就冷却等着" +
+                "（每 4~20 秒看一眼，最多 ${DEMO_COOL_LIMIT_MS / 60_000} 分钟，一出现就接着发）。点「停止」立刻结束"
         )
         // 上一句还在生成（往往是通知刚来）时说清现状：接下来主循环会在
         // "等上一步"上转一两圈。不写这一句，用户只会看到界面静止。
@@ -1198,6 +1243,12 @@ class CaptureService : AccessibilityService() {
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
         demoRestTask?.let { mainHandler.removeCallbacks(it) }
         demoBeat?.let { mainHandler.removeCallbacks(it) }
+        // 冷却的定时器也要撤：留着它会在一场演示结束后还去跑 batchStep，
+        // 而那时 demoActive 已经是 false，等于把连点偷偷打开。
+        demoCoolTask?.let { mainHandler.removeCallbacks(it) }
+        demoCoolTask = null
+        demoCoolStart = 0L
+        demoCoolPollMs = DEMO_COOL_FIRST_MS
         demoSendTask = null
         demoRestTask = null
         demoBeat = null
@@ -1206,6 +1257,110 @@ class CaptureService : AccessibilityService() {
     /** 停当前正在跑的那个（演示优先）。分不清的时候用它，避免各处写两遍 if。 */
     private fun stopWork(reason: String) {
         if (demoActive) stopDemo(reason) else stopBatch(reason)
+    }
+
+    /**
+     * 演示：暂时没有「下一个未读」→ **冷却待命，而不是结束**。
+     *
+     * 只在真的没事可做时调用（找不到箭头，且输入框里没有留着的字 ——
+     * 后者是"上一条还没发出去"，那是故障，见 batchStep 里那道闸）。
+     *
+     * 一旦看到箭头（定时看一眼，或界面事件里立刻看一眼）就接着跑，
+     * **不重新开始演示**：条数、时长、已发计数全部沿用 ——
+     * 用户看到的是同一场演示"歇了一会儿又动了"，不是"结束后又自己重启"。
+     */
+    private fun enterDemoCool(why: String) {
+        if (!demoActive) return
+        val now = SystemClock.elapsedRealtime()
+        if (demoCoolStart == 0L) {
+            demoCoolStart = now
+            demoCoolPollMs = DEMO_COOL_FIRST_MS
+            demoCoolNoteAt = now
+            // 顶栏未读数是唯一能把「真没有未读了」和「入口没找到」分开的证据，
+            // 冷却日志里带上它，用户才知道该不该继续等。
+            val root = targetRoot()
+            val profile = root?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
+            val left = if (root != null && profile != null) {
+                NodeQuery.unreadLeft(root, profile)
+            } else {
+                null
+            }
+            logAuto(
+                "演示冷却：$why。先不结束 —— 每 ${DEMO_COOL_FIRST_MS / 1000}~${DEMO_COOL_MAX_MS / 1000} 秒看一眼，" +
+                    "「下一个未读」一出现就接着发（最多等 ${DEMO_COOL_LIMIT_MS / 60_000} 分钟，点「停止」可结束）" +
+                    (if (left != null) " · 顶栏还剩 $left 条未读" else "")
+            )
+        } else {
+            demoCoolPollMs = (demoCoolPollMs * 2).coerceAtMost(DEMO_COOL_MAX_MS)
+            // 一分钟一行，别把退避轮询刷成满屏
+            if (now - demoCoolNoteAt >= 60_000L) {
+                demoCoolNoteAt = now
+                logAuto(
+                    "演示冷却中：已等 ${(now - demoCoolStart) / 1000} 秒，还是没有「下一个未读」" +
+                        " —— 它一出现就接着发"
+                )
+            }
+        }
+        if (now - demoCoolStart >= DEMO_COOL_LIMIT_MS) {
+            val minutes = DEMO_COOL_LIMIT_MS / 60_000
+            demoCoolTask?.let { mainHandler.removeCallbacks(it) }
+            demoCoolTask = null
+            demoCoolStart = 0L
+            stopDemo(
+                "演示结束：已发 $demoSent/$demoLimit 条。冷却等了 $minutes 分钟，「下一个未读」一直没出现，" +
+                    "先停在这里。如果右下角那颗球一直都在，那就是它不进无障碍树（这样等多久都接不上，" +
+                    "抓一份 dump 发我）；球不在说明这一轮真做完了。再点「开始演示」会接着干"
+            )
+            return
+        }
+        // **只排一条。** wakeDemoCool 会先把这条撤掉再叫醒 ——
+        // 两条链同时跑，就会在同一棵树上各点一次箭头（连切两个会话）。
+        demoCoolTask?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            demoCoolTask = null
+            if (demoActive && batchActive) batchStep()
+        }
+        demoCoolTask = task
+        mainHandler.postDelayed(task, demoCoolPollMs)
+    }
+
+    /**
+     * 冷却结束（看到箭头 / 这个会话又有新话了）。
+     *
+     * **等不是干活**：把冷却的这段时间补回时长预算，否则「跑 10 分钟 + 冷却 15 分钟」
+     * 回来第一眼就被"到时长上限"收掉 —— 用户会觉得明明还没发几条就结束了。
+     */
+    private fun leaveDemoCool(note: String) {
+        if (demoCoolStart == 0L) return
+        val waited = SystemClock.elapsedRealtime() - demoCoolStart
+        if (demoDeadline > 0L) demoDeadline += waited
+        demoCoolStart = 0L
+        demoCoolPollMs = DEMO_COOL_FIRST_MS
+        demoCoolTask?.let { mainHandler.removeCallbacks(it) }
+        demoCoolTask = null
+        logAuto("$note（冷却了 ${waited / 1000} 秒），接着跑")
+    }
+
+    /**
+     * 界面一变就看一眼：冷却中如果「下一个未读」已经出现，**立刻接上**，不等下一个轮询点。
+     *
+     * 这就是用户说的"检测到新会话时重新激活"：不靠定时器猜，靠真实事件。
+     * 节流 2 秒 —— 列表重排一次能发几十个 content-changed 事件。
+     */
+    private fun wakeDemoCool(pkg: String) {
+        if (!demoActive || !batchActive || demoCoolStart == 0L) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - demoCoolWakeAt < 2_000L) return
+        val profile = Profiles.forPackage(pkg) ?: return
+        if (profile.nextUnread.isEmpty()) return
+        val roots = allTargetRoots().filter { it.packageName?.toString() == profile.pkg }
+        if (roots.isEmpty()) return
+        if (roots.none { NodeQuery.hasNextUnread(it, profile) }) return
+        demoCoolWakeAt = now
+        demoCoolTask?.let { mainHandler.removeCallbacks(it) }
+        demoCoolTask = null
+        // 不在这里写日志：batchStep 一进来就会写「演示：已发 x/y」，再说一遍只是吵。
+        mainHandler.post { if (demoActive && batchActive) batchStep() }
     }
 
     /**
@@ -1242,7 +1397,9 @@ class CaptureService : AccessibilityService() {
             stopDemo("演示结束：已发出 $demoSent 条（上限 $demoLimit）")
             return false
         }
-        if (SystemClock.elapsedRealtime() > demoDeadline) {
+        // 冷却期间不判时长：等待不是干活（等多久由 DEMO_COOL_LIMIT_MS 单独管），
+        // 否则「跑 10 分钟 + 等 15 分钟」会被算成 25 分钟，一回来就报"到上限了"。
+        if (demoCoolStart == 0L && SystemClock.elapsedRealtime() > demoDeadline) {
             stopDemo("演示结束：到了 ${cfg.demoMaxMinutes} 分钟上限（已发 $demoSent 条）")
             return false
         }
@@ -1299,8 +1456,10 @@ class CaptureService : AccessibilityService() {
                 mainHandler.postDelayed(this, DEMO_HEARTBEAT_MS)
                 // 计划内的间隔（两条之间歇一会儿）不是卡住：那段本来就不该有日志
                 if (demoRestTask != null || demoSendTask != null) return
+                // 冷却中本来就不该有动作：20 秒才看一次是设计，不是卡住。
+                // 不跳过的话，这段静默会每 30 秒被喊一次"可能卡住了"。
                 val idle = SystemClock.elapsedRealtime() - lastLogAt
-                if (idle > DEMO_IDLE_ALARM_MS) {
+                if (demoCoolStart == 0L && idle > DEMO_IDLE_ALARM_MS) {
                     logAuto(
                         "演示：已经 ${idle / 1000} 秒没有任何动作（这次没有在等发送确认，" +
                             "也没有排着下一条）。它可能卡在某一步上了 —— 可以点「停止」再「开始」；" +
@@ -2160,6 +2319,8 @@ class CaptureService : AccessibilityService() {
         }
 
         if (pendingHere && !demoSkip) {
+            // 这个会话又有话要接了 —— 冷却的等待结束了（下一次找不到箭头再重新进）。
+            if (demoActive) leaveDemoCool("这个会话又来了新消息")
             // 在生成前就记下来，而不是等发送确认之后：
             // 填入即视为"这个会话已经服务过"，下一轮 batchStep 就不会再回它。
             if (demoActive) {
@@ -2212,15 +2373,22 @@ class CaptureService : AccessibilityService() {
             // 原来这里立刻判"没有未读了"→ 切平台 → 收工，
             // 于是连点在你点完发送的一两秒内就结束了 ——
             // 表现正是「我发了，它不往下走」。
-            if (nextMiss < nextMissLimit) {
+            // 冷却中**不再走**那三次短重试：它们是给"刚发完、列表还在重排"的约 7 秒窗口
+            // （1.2 / 2.4 / 3.6 递增）。冷却的节奏由 enterDemoCool 的退避管（4~20 秒），
+            // 不跳过的后果是真机上看到每轮冷却都先刷三行「稍等再看」，退避也被拖成 7 秒起
+            // （2026-12-07 本机实测）。
+            if (demoCoolStart == 0L && nextMiss < nextMissLimit) {
                 nextMiss++
                 logAuto("没看到「下一个未读」，稍等再看（第 $nextMiss 次）")
-                mainHandler.postDelayed({ batchStep() }, 1_200L)
+                // 1.2 / 2.4 / 3.6 秒递增：发送后列表重排最多也就这几秒。
+                // 再等不到不是"坏了"，是这一轮真没别的未读了 —— 交给下面的冷却，
+                // 所以这里不需要把窗口拉得特别长（拉长了用户只会看到它在空转）。
+                mainHandler.postDelayed({ batchStep() }, 1_200L * nextMiss)
                 return
             }
             nextMiss = 0
 
-            // ---- 演示：找不到「下一个未读」入口 → 停在这里，不回列表 ----
+            // ---- 演示：找不到「下一个未读」入口 → 冷却待命，不回列表 ----
             //
             // 同城右下角那颗 `>>` 悬浮球**本身就是未读的存在证明**：还有别的
             // 未读会话它才挂出来，没有就消失。所以一直留在会话页、用箭头换会话，
@@ -2233,31 +2401,35 @@ class CaptureService : AccessibilityService() {
             // 而屏幕上它明明就在。所以不能说"这个平台没有未读了"——
             // 那是把"我看不到"说成"它不存在"，用户看着球会以为程序坏了。
             if (demoActive) {
-                val left = NodeQuery.unreadLeft(root, profile)
-                // **箭头不在，有两种完全不同的原因。** 分开说，别混成一句"做完了"。
+                // **箭头不在，有两种完全不同的原因。** 分开处理，别混成一句"做完了"。
                 //
                 // 2026-12-06 两份 dump 对比出来的事实：同城的快捷回复条
                 //（`#fastreplyview`，那颗球就挂在它里面）**在框里有字时整体 hidden** ——
                 // `[754,1768,1050,1856]` → `[1050,1862,1050,1862] hidden`。
                 // 也就是说"框里还留着我们没发出去的回复"和"真的没有别的未读了"
-                // 画面上长得一模一样（都是箭头不见了），而两者的处理**完全相反**。
+                // 画面上长得一模一样（都是箭头不见了），而两者的处理**完全相反**：
+                //   · 框里有字 = 上一条根本没发出去 → 停下并说清（发一条空气泡是撤不回的）
+                //   · 框里没字 = 这一轮真没别的未读了 → **冷却待命**，不是结束
+                //
+                // 冷却这条是用户 2026-12-07 点出来的：「重新出现下一个会话的时候，
+                // 就不会自动再点击下一个会话」。原来这里直接 stopDemo，
+                // 而"对面几分钟后才回"是这个平台的常态 —— 于是新会话永远等不到自动切。
                 val tail = NodeQuery.inputRowTail(root, profile)
-                stopDemo(
-                    when {
-                        // 右端已经是发送键 = 框里还有字 = 上一条根本没发出去。
-                        // 这时候说"都处理完了"，用户会以为最后那条已经发出去了。
-                        tail == NodeQuery.InputRowTail.SEND ->
-                            "演示结束：已发 $demoSent/$demoLimit 条。但输入框里**还留着没发出去的那句**" +
-                                "（右端已经是发送键，箭头被它挤没了）—— 先手动点一下发送，再点「开始演示」续上"
-                        left != null && left > 0 ->
-                            "演示结束：已发 $demoSent/$demoLimit 条。顶栏还剩 $left 条未读，" +
-                                "但找不到「下一个未读」入口 —— 它可能不进无障碍树（这个平台上它是画的），" +
-                                "演示点不到它，先停在这里，你手动点右下角那颗球换个会话再续上"
-                        else ->
-                            "演示结束：已发 $demoSent/$demoLimit 条。找不到「下一个未读」入口 —— " +
-                                "如果屏幕上右下角那颗球还在，说明还有未读，但它不进无障碍树（抓一份 dump 看看）；" +
-                                "它不在就说明这一轮都处理完了。全程没回列表"
-                    }
+                if (tail == NodeQuery.InputRowTail.SEND) {
+                    stopDemo(
+                        "演示结束：已发 $demoSent/$demoLimit 条。但输入框里**还留着没发出去的那句**" +
+                            "（右端已经是发送键，箭头被它挤没了）—— 先手动点一下发送，再点「开始演示」续上"
+                    )
+                    return
+                }
+                val left = NodeQuery.unreadLeft(root, profile)
+                enterDemoCool(
+                    "没看到「下一个未读」入口" +
+                        (if (left != null && left > 0) {
+                            "（顶栏还剩 $left 条未读，可能只是还没渲染出来）"
+                        } else {
+                            ""
+                        })
                 )
                 return
             }
@@ -2300,6 +2472,8 @@ class CaptureService : AccessibilityService() {
         }
         nextMiss = 0
         batchWaitStart = 0L
+        // 箭头回来了 → 冷却结束（并把等待的时间补回时长预算）
+        leaveDemoCool("「下一个未读」回来了")
 
         // 换会话了，上一段没发完的断句必须丢掉，
         // 否则会把 A 会话的第二句发给 B
@@ -3108,6 +3282,11 @@ class CaptureService : AccessibilityService() {
         // 连点收工后的观察期：界面上任何一次变化都可能是"来了新的未读会话"。
         // 放在自动回复之后 —— 先保证正常回消息，再考虑要不要接着连点。
         if (!batchActive) maybeResumeBatch(pkg)
+
+        // 演示冷却期间的"提前叫醒"：箭头一出现就接上，不等 4~20 秒后的那个轮询点。
+        // 上面那条只在 !batchActive 时干活，恰是演示冷却的反面（那时 batchActive 还是 true），
+        // 两者不会同时生效。
+        wakeDemoCool(pkg)
 
         val now = SystemClock.elapsedRealtime()
         if (now - lastDumpElapsed < MIN_DUMP_INTERVAL_MS) return

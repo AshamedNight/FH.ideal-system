@@ -96,6 +96,19 @@ class MainActivity : Activity() {
     /** 本次进程里已经清过一次了。 */
     private var clearedAlready = false
 
+    /**
+     * 冷却复刻：发完第一条后先把「下一个未读」收起一会儿，再放回来。
+     *
+     * 真机上这是常态：这一轮做完了（对面还没回）→ 箭头消失；几分钟后对方回来 →
+     * 箭头重新出现。主 App 原来在这个时候已经"演示结束"，于是新会话永远等不到自动切
+     *（2026-12-07 用户报的就是这个）。
+     *
+     * `> 0` 表示"收起 [coolTestMs] 毫秒后再放回来"。只触发一次：
+     * 第二次收起会把演示本来就短的寿命测成"一直在冷却"。
+     */
+    private var coolTestMs = 0L
+    private var coolFired = false
+
     private lateinit var title: TextView
     private lateinit var listHolder: LinearLayout
     private lateinit var chatHolder: LinearLayout
@@ -145,6 +158,14 @@ class MainActivity : Activity() {
         // 不落盘的话第二段就退回"不清空"，测了个空（swap_send 踩过同一个坑）。
         if (intent?.hasExtra("clearOnce") == true) {
             prefs().edit().putBoolean("clear_once", clearOnce).apply()
+        }
+        coolTestMs = if (intent?.hasExtra("coolTest") == true) {
+            intent.getLongExtra("coolTest", 0L)
+        } else {
+            prefs().getLong("cool_test_ms", 0L)
+        }
+        if (intent?.hasExtra("coolTest") == true) {
+            prefs().edit().putLong("cool_test_ms", coolTestMs).apply()
         }
         setContentView(buildUi())
         load()
@@ -640,7 +661,35 @@ class MainActivity : Activity() {
         renderChat()
         renderList()
         save()
+        armCoolTest()
         if (autoReply) scheduleAutoReply()
+    }
+
+    /**
+     * 发完第一条后复刻「箭头消失一阵子再回来」。
+     *
+     * 收箭头要等 1.5 秒：主 App 刚点完发送，正在读消息区确认"这句上屏了没有" ——
+     * 立刻收会让它读到一个还没更新的界面，判成"没发出去"。
+     */
+    private fun armCoolTest() {
+        if (coolTestMs <= 0L || coolFired) return
+        coolFired = true
+        main.postDelayed({
+            for (c in convs) c.unread = 0
+            renderList()
+            renderNext()
+            save()
+            android.util.Log.i("MockChat", "cool: 箭头收起（模拟这一轮做完了）")
+        }, 1_500L)
+        main.postDelayed({
+            // 当前会话不算未读：都设成 1 的话，点「下一个」会切回自己，
+            // 主 App 会判"点了没换会话"并重试 —— 测的就不是冷却了。
+            convs.forEachIndexed { i, c -> c.unread = if (i == openIndex) 0 else 1 }
+            renderList()
+            renderNext()
+            save()
+            android.util.Log.i("MockChat", "cool: 新的未读出现，箭头回来了")
+        }, 1_500L + coolTestMs)
     }
 
     private fun scheduleAutoReply() {
@@ -721,6 +770,7 @@ class MainActivity : Activity() {
             "发送键对无障碍不可见（模拟同城「框里有字」）：${onOff(hiddenSend)}（切换）",
             "发送与表情同一格（空框时右端是表情，模拟同城）：${onOff(swapSend)}（切换）",
             "写入 200ms 后被平台清空（内容落剪贴板，只清第一次）：${onOff(clearOnce)}（切换）",
+            "冷却复刻：发一条后箭头消失 12 秒再回来（模拟「对面几分钟后才回」）：${onOff(coolTestMs > 0L)}（切换）",
         )
         AlertDialog.Builder(this)
             .setTitle("沙盒控制台 · " + Skin.LABEL)
@@ -779,6 +829,12 @@ class MainActivity : Activity() {
                 // 切一次开关就该再清一次，否则切了看起来像没生效。
                 clearedAlready = false
                 prefs().edit().putBoolean("clear_once", clearOnce).apply()
+            }
+            15 -> {
+                coolTestMs = if (coolTestMs > 0L) 0L else 12_000L
+                // 切一次就从头发作：否则第二次演示永远等不到那次"箭头消失"
+                coolFired = false
+                prefs().edit().putLong("cool_test_ms", coolTestMs).apply()
             }
         }
     }
