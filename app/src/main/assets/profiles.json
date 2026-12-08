@@ -310,6 +310,133 @@
       }
     ]
   },
+  "com.pangdaishu.huanyou": {
+    "_note": "**欢友**（2026-12-08 用户 dump 的聊天页，1080x2248）。**和同城夜聊是同一套 SDK**：树里 id 逐个对得上（recyclerview / cl_container / ccv_content / tv_content / et_content_container / all_et_content_container / ll_edit_input / chat_input / txt_top_center / tv_next / tv_unread_count / fastreplyview，连 `fl_bannner` 双 n 的拼写错误都一样），所以选择器整份沿用同城。**欢友多出来的三样**：① `#addition_card_view` 收益加成卡（\"收益加成卡：+0.04金币/句\" / \"失效时间：23:59:31\"）—— 在消息列表**外**，槽位固定，不用管；② `#quick_replies_recyclerview` 快捷回复条（里面也有一个 `#tv_content` 写着\"语音\"）—— **messageList 绝不能配 className=RecyclerView**，first 可能命中它，必须靠 viewId=recyclerview 卡住作用域；③ 消息行多了 `#iv_ring_gift`（礼物环）和 `#typing_view`（打字动画）—— 都是无字 View，不影响读取。**这份 dump 里 `#tv_next` 在树里**（[754,1747,1050,1835] click，右下角，和同城那颗球同一个位置），所以 `nextUnread` 直接命中；但仍守同城那条铁律：树里找不到箭头 = 真的没有别的未读。**输入框对无障碍不可见**（全树 0 个可编辑节点，输入区里只有一个 `#tv_hint` 提示文案 \"问问对方的工作/家乡…\"），写只能走输入法通道，和同城一样。**这份是空框状态**：右端那格是 `#view_emoticon_point`、整个 frame [963,1994,1047,2078] 贴屏幕右缘 33px → `inputRowTail` 判 NO_SEND（表情键），与同城空框形态一致。**待验证（还缺一份 dump）**：框里有字时右端是否变成发送键、`#fastreplyview` 是否整体 hidden、输入框是否缩窄到 756 左右 —— 同城三条都成立，欢友同源但没实测过；`sendEdgeTap` 的 0.90 落点因此只是推论。",
+    "label": "欢友",
+    "sendEdgeTap": true,
+    "clipboardPreferred": false,
+    "messageList": [
+      {
+        "by": "viewId",
+        "value": "recyclerview"
+      },
+      {
+        "by": "className",
+        "value": "androidx.recyclerview.widget.RecyclerView"
+      }
+    ],
+    "message": [
+      {
+        "by": "viewIdIn",
+        "value": "tv_content,tv_audio_to_text"
+      },
+      {
+        "by": "viewId",
+        "value": "cl_container"
+      },
+      {
+        "by": "viewId",
+        "value": "ccv_content"
+      }
+    ],
+    "input": [
+      {
+        "by": "viewId",
+        "value": "et_content_container"
+      },
+      {
+        "by": "viewId",
+        "value": "all_et_content_container"
+      },
+      {
+        "by": "viewId",
+        "value": "ll_edit_input"
+      },
+      {
+        "by": "className",
+        "value": "android.widget.EditText",
+        "pick": "last"
+      }
+    ],
+    "pageHint": [
+      {
+        "by": "viewId",
+        "value": "chat_input"
+      },
+      {
+        "by": "viewId",
+        "value": "recyclerview"
+      }
+    ],
+    "exclude": [
+      "一切以刷单",
+      "做任务、抢单",
+      "均为诈",
+      "丘比特牵线",
+      "录制语音签名",
+      "下拉可以刷新",
+      "上次更新",
+      "下一个未读",
+      "消息发出还没回复",
+      "试试热聊话题",
+      "收到搭讪礼物",
+      "回赠礼物",
+      "回赠",
+      "平台倡导真实交友",
+      "主动发消息加深",
+      "抓住推荐机会",
+      "金币",
+      "解锁联系方式后",
+      "亲密度等级达到",
+      "发条魔法消息",
+      "收益加成卡",
+      "失效时间"
+    ],
+    "nextUnread": [
+      {
+        "by": "viewId",
+        "value": "tv_next"
+      },
+      {
+        "by": "textContains",
+        "value": "下一个未读"
+      },
+      {
+        "by": "contentDescContains",
+        "value": "下一个"
+      }
+    ],
+    "unreadCount": [
+      {
+        "by": "viewId",
+        "value": "tv_unread_count"
+      }
+    ],
+    "listItem": [
+      {
+        "by": "viewId",
+        "value": "ll_root_view"
+      }
+    ],
+    "listUnread": [
+      {
+        "by": "viewId",
+        "value": "tv_unread_count"
+      }
+    ],
+    "listName": [
+      {
+        "by": "viewId",
+        "value": "tv_nickname"
+      }
+    ],
+    "peerName": [
+      {
+        "by": "viewId",
+        "value": "txt_top_center"
+      }
+    ]
+  },
   "com.xingjiabi.shengsheng": {
     "_note": "他趣。2026-11-25 复抓确认仍然摘树：全树 1 个节点、View [0,0,0] noimp hidden、可编辑 0、可点击 0 —— 消息和输入框都对无障碍不可见，加固没松。所以**读写分开**：①readFallback=true → 上下文只从「通知攒的几条」和「用户长按复制的对方原话」来；②不标 clipboardPreferred → 写侧照常走 TextWriter，无障碍改走输入法 commitText（这条通道不需要节点树），用户点一下输入框草稿就出现，写不进去才落剪贴板。旧版 8.7.3.1 记录过 #editContent 可编辑，留作候选，但不要再依赖它。连点仍然不可用：读不到会话列表，也没有「下一个未读」可点。",
     "label": "他趣",

@@ -428,12 +428,12 @@ object NodeQuery {
     ) {
         if (rootRect.width() <= 0) return
         val pkg = profile.pkg
-        if (pkg != "com.netease.moyi" && pkg != "com.huwei.fox" && pkg != "com.mosheng") return
+        if (pkg != "com.netease.moyi" && pkg !in FLAT_ROW_PKGS) return
 
         val minRowWidth = (rootRect.width() * 0.9f).toInt()
         val candidateRows: List<AccessibilityNodeInfo> = when (pkg) {
-            // 同城夜聊 / 爱聊：消息列表就是直接父容器，逐行看直接子节点最干净
-            "com.huwei.fox", "com.mosheng" -> {
+            // 同城夜聊 / 爱聊 / 欢友：消息列表就是直接父容器，逐行看直接子节点最干净
+            in FLAT_ROW_PKGS -> {
                 if (scope === root) emptyList()
                 else (0 until scope.childCount).mapNotNull { scope.getChild(it) }
             }
@@ -552,7 +552,9 @@ object NodeQuery {
                         ?: avatarLeftSide
                         ?: doubleMarginIsOther(bubbleRect, rootRect, profile)
                 }
-                // 心遇 / 爱聊：必须有明确贴边头像（否则不冒充消息行）
+                // 心遇 / 爱聊 / 欢友：必须有明确贴边头像（否则不冒充消息行）。
+                // 欢友 2026-12-08 刚接入、还没有纯表情消息的 dump —— 先走这条保守的，
+                // 最坏漏读一条表情，不会把礼物卡 / 加成卡当成对方说话。
                 else -> avatarLeftSide ?: continue
             }
 
@@ -750,6 +752,25 @@ object NodeQuery {
         if (looksLikeSystemNotice(t)) return false
         return true
     }
+
+    /**
+     * 「消息列表那一层 RecyclerView 的直接子节点就是消息行」的平台。
+     *
+     * 这三个包的 selector **并不相同**（爱聊是 `editText` / `left_iv_text`，同城和欢友是
+     * `et_content_container` / `tv_content`），能归成一族只是因为 [extractMediaPlaceholders]
+     * 补抓纯表情行时**逐行看直接子节点**这个动作对它们都成立、对心遇不成立
+     * （心遇的消息列表整条分支都摘了 id，得在聊天区里扫全宽叶子行）。
+     *
+     * 同城夜聊（`com.huwei.fox`）与欢友（`com.pangdaishu.huanyou`）是**同一套 SDK**：
+     * 2026-12-08 拿欢友的 dump 逐 id 对过，`recyclerview` / `ccv_content` / `cl_container` /
+     * `tv_content` / `et_content_container` / `all_et_content_container` / `ll_edit_input` /
+     * `chat_input` / `txt_top_center` / `tv_next` / `tv_unread_count` / `fastreplyview` 全对上，
+     * 连 `fl_bannner` 双 n 的拼写错误都一样。
+     *
+     * 收成一个集合而不是逐个写 `pkg != "a" && pkg != "b"`：这个系列还有别的马甲，
+     * 漏一处的症状是「文字消息读得到、纯表情消息全丢」——不报错，只是少几条。
+     */
+    private val FLAT_ROW_PKGS = setOf("com.huwei.fox", "com.mosheng", "com.pangdaishu.huanyou")
 
     /**
      * 同城夜聊行内「内容容器」的 id：文字气泡 `#ccv_content`、语音正文 `#fl_audio_to_text`。

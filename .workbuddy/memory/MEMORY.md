@@ -54,6 +54,17 @@
   整条丢掉 = 新会话永远读空。判据只认 `startsWith`，别用 contains。
 - 配置里不要再写同名的 `exclude`：两处判据打架，改哪处都像没改。
 - **读空 ≠ 没有消息**：先上滑 1~2 页。救回来的判据是「有真人说的话」，不是「非空」。
+- **接新平台先对 id，别先写逻辑**：欢友（`com.pangdaishu.huanyou`，2026-12-08）和同城
+  是同一套 SDK，`recyclerview` / `tv_content` / `cl_container` / `ccv_content` /
+  `et_content_container` / `ll_edit_input` / `chat_input` / `txt_top_center` / `tv_next` /
+  `tv_unread_count` / `fastreplyview` 全同名（连 `fl_bannner` 双 n 都一致）→ 配置照抄即可。
+  同名系列还有别的马甲，脚本 `verify_platform_profiles.py`（precheck 51）专门防「只写一半」。
+- **`messageList` 绝不能退化成 `className=RecyclerView`**：欢友的快捷回复条
+  （`#quick_replies_recyclerview`）里也有一个 `#tv_content` 写着"语音"，first 命中它就会
+  把快捷语读成对方说话。`viewId=recyclerview` 那份候选必须排第一。
+- **纯表情补抓的包名白名单**收在 `NodeQuery.FLAT_ROW_PKGS`（同城/爱聊/欢友）。这一族只共用
+  「消息列表的直接子节点就是消息行」这个动作，**selector 并不相同**（爱聊是 `editText`）。
+  新马甲先走保守支（必须有贴边头像），没有纯表情 dump 不要放开。
 
 ## 演示：三道闸门
 
