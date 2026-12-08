@@ -311,7 +311,7 @@
     ]
   },
   "com.pangdaishu.huanyou": {
-    "_note": "**欢友**（2026-12-08 用户 dump 的聊天页，1080x2248）。**和同城夜聊是同一套 SDK**：树里 id 逐个对得上（recyclerview / cl_container / ccv_content / tv_content / et_content_container / all_et_content_container / ll_edit_input / chat_input / txt_top_center / tv_next / tv_unread_count / fastreplyview，连 `fl_bannner` 双 n 的拼写错误都一样），所以选择器整份沿用同城。**欢友多出来的三样**：① `#addition_card_view` 收益加成卡（\"收益加成卡：+0.04金币/句\" / \"失效时间：23:59:31\"）—— 在消息列表**外**，槽位固定，不用管；② `#quick_replies_recyclerview` 快捷回复条（里面也有一个 `#tv_content` 写着\"语音\"）—— **messageList 绝不能配 className=RecyclerView**，first 可能命中它，必须靠 viewId=recyclerview 卡住作用域；③ 消息行多了 `#iv_ring_gift`（礼物环）和 `#typing_view`（打字动画）—— 都是无字 View，不影响读取。**这份 dump 里 `#tv_next` 在树里**（[754,1747,1050,1835] click，右下角，和同城那颗球同一个位置），所以 `nextUnread` 直接命中；但仍守同城那条铁律：树里找不到箭头 = 真的没有别的未读。**输入框对无障碍不可见**（全树 0 个可编辑节点，输入区里只有一个 `#tv_hint` 提示文案 \"问问对方的工作/家乡…\"），写只能走输入法通道，和同城一样。**这份是空框状态**：右端那格是 `#view_emoticon_point`、整个 frame [963,1994,1047,2078] 贴屏幕右缘 33px → `inputRowTail` 判 NO_SEND（表情键），与同城空框形态一致。**待验证（还缺一份 dump）**：框里有字时右端是否变成发送键、`#fastreplyview` 是否整体 hidden、输入框是否缩窄到 756 左右 —— 同城三条都成立，欢友同源但没实测过；`sendEdgeTap` 的 0.90 落点因此只是推论。",
+    "_note": "**欢友**（2026-12-08 用户抓的**三份** dump：聊天页空框 / 聊天页有字 / 会话列表，1080x2248）。**和同城夜聊是同一套 SDK**：树里 id 逐个对得上（recyclerview / cl_container / ccv_content / tv_content / et_content_container / all_et_content_container / ll_edit_input / chat_input / txt_top_center / tv_next / tv_unread_count / fastreplyview，连 `fl_bannner` 双 n 的拼写错误都一样），所以选择器整份沿用同城。**欢友多出来的三样**：① `#addition_card_view` 收益加成卡（\"收益加成卡：+0.04金币/句\" / \"失效时间：23:59:31\"）—— 在消息列表**外**，槽位固定，不用管；② `#quick_replies_recyclerview` 快捷回复条（里面也有一个 `#tv_content` 写着\"语音\"）—— **messageList 绝不能配 className=RecyclerView**，first 可能命中它，必须靠 viewId=recyclerview 卡住作用域；③ 消息行多了 `#iv_ring_gift`（礼物环）和 `#typing_view`（打字动画）—— 都是无字 View，不影响读取。**这份 dump 里 `#tv_next` 在树里**（[754,1747,1050,1835] click，右下角，和同城那颗球同一个位置），所以 `nextUnread` 直接命中；但仍守同城那条铁律：树里找不到箭头 = 真的没有别的未读。**但 `#fastreplyview`（\"下一个未读\"那颗球）在有字时没有 hidden** —— 这份 dump 里它仍是 [754,1747,1050,1835]，和空框那份一模一样的矩形；同城有字时会收成 0×0 hidden。所以这个平台**不能拿「箭头不见了」反推「框里有字」**：两者可以同时成立（框里那句没发出去，球也还挂着）。判断框里有没有字只认 `inputRowTail`，收尾文案也别照抄同城那两句。**输入框对无障碍不可见**（全树 0 个可编辑节点，输入区里只有一个 `#tv_hint` 提示文案 \"问问对方的工作/家乡…\"），写只能走输入法通道，和同城一样。**这份是空框状态**：右端那格是 `#view_emoticon_point`、整个 frame [963,1994,1047,2078] 贴屏幕右缘 33px → `inputRowTail` 判 NO_SEND（表情键），与同城空框形态一致。**有字那份 dump 证明「同一格」在这里也成立**：空框时 `#et_content_container` 宽 774（135~909）、右端表情键 [963,1994,1047,2078] 右边距 33；填了字之后输入框缩到 606（135~741）、`#tv_hint` 消失、表情键被挤到 [795,1994,879,2078]（右边距 201）—— 右边空出的那 201px 就是画出来的发送键，`inputRowTail` 判 SEND（界线 10% = 108px，33 和 201 分得很开）。落点由 `sendEdgePoint` 按「发送键和表情键同宽同右边距」当场算，这份 dump 上是 (1004,2036)，比写死 0.90 的 972 更靠格子中心 —— 972 离按钮左缘只剩 9px。**列表页和同城不一样**：行容器不是 `#ll_root_view`，是 `#cl_content`（行结构 `#cl_content` > `#fl_avatar` / `#tv_unread_count` / `#cl_one_line_container`>`#tv_nickname` / `#ll_content_container`>`#tv_content` / `#tv_time`）。照抄同城写成 `ll_root_view` 会**一行都不命中** —— 表现是「列表上 39 条消息，程序说没有未读」，而这个错编译不报、日志也不报。列表顶部那两条（\"群聊派对\" / \"家族狂欢\"）不带 `#cl_content`，用这个 id 天然把它们排除在外；`#cl_content` 也不出现在聊天页（那边叫 `cl_container`），所以 `looksLikeConversationList` 的两道闸都过得去。",
     "label": "欢友",
     "sendEdgeTap": true,
     "clipboardPreferred": false,
@@ -415,7 +415,7 @@
     "listItem": [
       {
         "by": "viewId",
-        "value": "ll_root_view"
+        "value": "cl_content"
       }
     ],
     "listUnread": [

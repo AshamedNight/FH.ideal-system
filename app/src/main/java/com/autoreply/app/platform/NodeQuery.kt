@@ -1950,6 +1950,15 @@ object NodeQuery {
     private const val EDGE_TAP_X_RATIO = 0.90f
 
     /**
+     * 屏幕右缘那圈内边距（占屏宽的比例）—— 只在 [sendEdgePoint] 里用一次。
+     *
+     * 两态 dump 量的：同城空框表情键右边距 36px、欢友 33px（都是 1080 宽），
+     * 3.1% = 33.5px 夹在中间。这个数字只影响"发送键中心"偏右几像素，
+     * 而发送键和表情键同宽 —— 偏 10px 也还在按钮里，所以不用更精确。
+     */
+    private const val EDGE_PAD_RATIO = 0.031f
+
+    /**
      * 「发送键就在屏幕右缘、输入框那一行」的落点 —— 树里连方块都找不到时的最后一招。
      *
      * 完整来历见 [PlatformProfile.sendEdgeTap] 的说明。这里只说两条判据为什么稳：
@@ -1974,9 +1983,35 @@ object NodeQuery {
         val box = inputBox(root, profile) ?: return null
         val b = r(box)
         if (b.width() <= 0 || b.height() <= 0) return null
+        val sw = screen.width()
 
-        val x = (screen.left + screen.width() * EDGE_TAP_X_RATIO)
-            .coerceIn(screen.left + 1f, screen.right - 1f)
+        // **发送键和它左边那个键同宽、同一个右边距** —— 两态 dump 的全部差值就这一点：
+        //
+        //   同城空框 表情键 [924,1044]（右边距 36）；有字 表情键 [765,885]（右边距 195），
+        //          发送键回到 [924,1044] 那一格（2026-12-06 真机点中过，中心 984）
+        //   欢友空框 表情键 [963,1047]（右边距 33）；有字 表情键 [795,879]（右边距 201），
+        //          右侧空出 201px（2026-12-08 两份 dump）
+        //
+        // 所以发送键中心 = 屏幕右缘 - 内边距 - 半个键宽。**内边距和键宽都是现读的**：
+        // 键宽来自 dump，内边距只有一个 3.1% 的近似（1080 宽下 33px，同城 36 / 欢友 33）。
+        //
+        // 为什么不用死比例 0.90：它在欢友上算到 972，而那一格是 [963,1047] ——
+        // **离按钮左缘只剩 9px**。按钮画成居中的圆形图标（半径 30）就点空了，
+        // 而且点空没有任何症状（手势派发成功、日志全绿）。现读公式在同一份 dump 上
+        // 给出 1004（格子中心 1005），同城给出 986（实测中心 984）。
+        val x = run {
+            val edge = (sw * RIGHT_EDGE_RATIO).coerceAtLeast(24f)
+            val tail = rightSideButtons(root, profile).maxByOrNull { it.rect.right }
+            if (tail != null && screen.right - tail.rect.right > edge) {
+                // 右端那个键不贴边 = 右边空出一格给发送键（SEND 态）
+                val pad = sw * EDGE_PAD_RATIO
+                (screen.right - pad - tail.rect.width() / 2f)
+                    .coerceIn(tail.rect.right + 1f, screen.right - 1f)
+            } else {
+                // 没有可参照的键（或它还贴着边）：退回屏幕右缘那个比例
+                (screen.left + sw * EDGE_TAP_X_RATIO).coerceIn(screen.left + 1f, screen.right - 1f)
+            }
+        }
         val y = b.exactCenterY().coerceIn(screen.top + 1f, screen.bottom - 1f)
         return SendTarget(
             x,

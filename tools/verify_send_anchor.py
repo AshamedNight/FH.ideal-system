@@ -92,6 +92,9 @@ EDGE_RATIO = float(_m.group(1)) if _m else -1.0
 # 「贴屏幕右缘」的界线，同样从源码读（sendAnchor / inputRowTail 共用这一个常量）
 _m2 = re.search(r"RIGHT_EDGE_RATIO\s*=\s*([0-9.]+)f", read(NODEQ) if os.path.exists(NODEQ) else "")
 RIGHT_EDGE = float(_m2.group(1)) if _m2 else -1.0
+# 屏幕右缘那圈内边距（sendEdgePoint 推发送键中心用），同样从源码读
+_m3 = re.search(r"EDGE_PAD_RATIO\s*=\s*([0-9.]+)f", read(NODEQ) if os.path.exists(NODEQ) else "")
+EDGE_PAD = float(_m3.group(1)) if _m3 else -1.0
 
 
 def ok(msg):
@@ -329,16 +332,29 @@ def tap_point(box, off, screen):
     return (min(max(x, 1), max_x), min(max(y, 1), max_y))
 
 
-def edge_point(box, screen, ratio=None):
-    """NodeQuery.sendEdgePoint 的 Python 版：x 取屏宽比例，y 跟着输入框走。
+def edge_point(box, screen, nodes=None, profile=None, ratio=None):
+    """NodeQuery.sendEdgePoint 的 Python 版。
 
-    ratio 从 .kt 源码里读（EDGE_TAP_X_RATIO），**不手抄** ——
-    手抄的常量改了源码也不会红，这条判据就成了摆设。
+    两条路，和 Kotlin 一致：
+      · 右端有个**不贴边**的键（= SEND 态的表情键被挤走了）→ 发送键和它同宽同右边距，
+        中心 = 屏幕右缘 - 内边距 - 半个键宽；
+      · 没有可参照的键 → 退回屏宽比例（EDGE_TAP_X_RATIO）。
+
+    两个常量都从 .kt 源码里读，**不手抄** —— 手抄的常量改了源码也不会红，
+    这条判据就成了摆设。
     """
     if ratio is None:
         ratio = EDGE_RATIO
-
-    x = screen.box[0] + screen.width * ratio
+    sw = screen.width
+    x = screen.box[0] + sw * ratio
+    if nodes is not None and profile is not None and EDGE_PAD > 0:
+        edge = max(sw * RIGHT_EDGE, 24)
+        btns = right_side_buttons(nodes, screen, profile)
+        tail = max(btns, key=lambda c: c.box[2]) if btns else None
+        if tail is not None and screen.box[2] - tail.box[2] > edge:
+            pad = sw * EDGE_PAD
+            x = screen.box[2] - pad - tail.width / 2.0
+            x = min(max(x, tail.box[2] + 1), screen.box[2] - 1)
     y = (box.box[1] + box.box[3]) / 2.0
     x = min(max(x, screen.box[0] + 1), screen.box[2] - 1)
     y = min(max(y, screen.box[1] + 1), screen.box[3] - 1)
@@ -461,7 +477,7 @@ def main():
                 (fx, fy, emoji.box if emoji else "?"))
 
         # 新落点：必须在表情键右边，且在发送键那一段里
-        ex, ey = edge_point(fbox, froot)
+        ex, ey = edge_point(fbox, froot, fnodes, fox)
         if emoji is not None and ex <= emoji.box[2]:
             bad("sendEdgeTap 落点 x=%.0f 没越过表情键右缘 %d —— 还是会点到表情" %
                 (ex, emoji.box[2]))
@@ -534,6 +550,88 @@ def main():
         else:
             bad("sendEdgeTap 在空框那份上没落在右端键里（%.0f,%.0f）—— 反证不成立"
                 % (ex0, ey0))
+
+    # ---- 2c. 第二个同源平台（欢友）：形状判据和落点都得独立成立 ----
+    #
+    # 2026-12-08 用户补了两份 dump（有字聊天页 + 会话列表）。欢友和同城是同一套 SDK，
+    # 但"同源"不等于"同一份 dump 上也成立" —— 上面 2 / 2b 两节只证明同城。
+    # 这一节用欢友自己的两份 dump 再跑一遍同一组函数，任何一处靠"照抄"的假设都会露馅。
+    print("== 2c. 欢友（同源平台）：两态形状 + 落点 ==")
+    hy = prof.get("com.pangdaishu.huanyou") or {}
+    HY_EMPTY = os.path.join(ROOT, "dumps", "欢友聊天页.txt")
+    HY_FILLED = os.path.join(ROOT, "dumps", "欢友聊天页-有字.txt")
+    if not (os.path.exists(HY_EMPTY) and os.path.exists(HY_FILLED)):
+        print("  skip 欢友的两份 dump 不在本机（dump 不入库，CI 上属正常）")
+    elif not hy:
+        bad("profiles.json 里没有欢友 —— 这份判据没有配置可查")
+    else:
+        hn = parse_dump(HY_EMPTY)
+        hroot = hn[0]
+        hf = parse_dump(HY_FILLED)
+        hfroot = hf[0]
+        hbox = input_box(hn, hroot, hy)
+        hfbox = input_box(hf, hfroot, hy)
+        if hbox is None or hfbox is None:
+            bad("欢友两份 dump 里至少一份找不到输入框：input 选择器和真机对不上")
+        else:
+            # 形态 1：框里有字 → 输入框变窄、右端那个键被挤走
+            if hbox.width - hfbox.width < 100:
+                bad("欢友「有字」那份的输入框只窄了 %d px（空框 %d / 有字 %d）—— "
+                    "两份 dump 可能不是同一个界面"
+                    % (hbox.width - hfbox.width, hbox.width, hfbox.width))
+            else:
+                ok("欢友：输入框 %d → %d（窄了 %d px）"
+                   % (hbox.width, hfbox.width, hbox.width - hfbox.width))
+
+            htail0 = row_tail(hn, hroot, hy)
+            htail1 = row_tail(hf, hfroot, hy)
+            if htail0 != "NO_SEND" or htail1 != "SEND":
+                bad("欢友两态判成了 %s / %s，应该是 NO_SEND / SEND" % (htail0, htail1))
+            else:
+                ok("欢友：空框 NO_SEND / 有字 SEND（和同城同一套形状判据）")
+
+            # 形态 2：空框那个键就是"发送键将来要占的那一格" —— 这是本轮新 dump 给出的新证据
+            ebtns = right_side_buttons(hn, hroot, hy)
+            fbtns = right_side_buttons(hf, hfroot, hy)
+            if len(ebtns) != 1 or len(fbtns) != 1:
+                bad("欢友两份 dump 的右端键数不对（%d / %d）" % (len(ebtns), len(fbtns)))
+            else:
+                slot = ebtns[0].box          # 空框时表情键那一格 = 有字时发送键的位置
+                emb = fbtns[0].box           # 有字时被挤到左边的表情键
+                if emb[2] >= slot[0]:
+                    bad("欢友「有字」的表情键右缘 %d 没落在空框那一格左缘 %d 的左边 —— "
+                        "两态不是「同一格换了个键」" % (emb[2], slot[0]))
+                else:
+                    ok("欢友：表情键 %s 被挤到 %s 左边，右边空出的那一格 %s 就是发送键"
+                       % (emb, slot, slot))
+
+                # 落点：必须在表情键右边，且落在那一格里（这是"点得中"的唯一证据）
+                hx, hyy = edge_point(hfbox, hfroot, hf, hy)
+                if hx <= emb[2]:
+                    bad("欢友落点 x=%.0f 没越过有字态表情键右缘 %d —— 会点开表情面板"
+                        % (hx, emb[2]))
+                elif not (slot[0] <= hx <= slot[2]):
+                    bad("欢友落点 x=%.0f 不在空框那一格 %s 里 —— 那格才是发送键"
+                        % (hx, slot))
+                elif not (hfbox.box[1] <= hyy <= hfbox.box[3]):
+                    bad("欢友落点 y=%.0f 不在输入框那一行" % hyy)
+                else:
+                    ok("欢友落点 (%.0f,%.0f)：在表情键右边、在发送键那一格 %s 里、和输入框同高"
+                       % (hx, hyy, slot))
+
+                # 死比例为什么不够：它在这份 dump 上贴着格的左缘
+                dead = hfroot.width * EDGE_RATIO
+                if hx - slot[0] <= dead - slot[0]:
+                    bad("现读落点 x=%.0f 并不比死比例 %.0f 更靠格中心：这处改动没起作用"
+                        % (hx, dead))
+                else:
+                    ok("死比例 %.0f 距格左缘只有 %.0f px，现读落点 %.0f 距 %.0f px —— "
+                       "按钮画窄一点，死比例就点空了" % (dead, dead - slot[0], hx, hx - slot[0]))
+
+            if hy.get("sendEdgeTap") is not True:
+                bad("欢友没打开 sendEdgeTap：上面这些落点判据跑的是一个不存在的配置")
+            else:
+                ok("欢友 profiles.json：sendEdgeTap = true")
 
     # ---- 3. 真机的真实形态：输入框右边排着三个键 ----
     #
@@ -668,8 +766,20 @@ FrameLayout [0,0,1080,2248]
         bad("sendEdgePoint 的 x 不是屏幕右缘比例：写死 972 换分辨率就偏")
     elif not (0.80 <= EDGE_RATIO <= 0.97):
         bad("EDGE_TAP_X_RATIO=%.2f 不在 0.80~0.97 之间：往左会点表情键、往右出屏幕" % EDGE_RATIO)
+    elif "rightSideButtons(root, profile)" not in ep or "EDGE_PAD_RATIO" not in ep:
+        bad("sendEdgePoint 又退回死比例了：右端那个键不贴边时，发送键和它**同宽同右边距**，"
+            "中心要按当次的 dump 现算（rightSideButtons + EDGE_PAD_RATIO）。"
+            "死比例 0.90 在欢友那份有字 dump 上离按钮左缘只剩 9px")
+    elif "tail != null && screen.right - tail.rect.right > edge" not in ep:
+        # 只查上面两个名字存在是不够的：把条件改成 `if (false)` 照样能过 ——
+        # 这个项目在 verify_greeting_resume / verify_demo_recover 上都栽过同一件事。
+        bad("sendEdgePoint 里那段现读没接在条件上：必须有「右端那个键不贴边」这个完整判断，"
+            "否则它算出来的 x 根本用不上")
+    elif not (0.02 <= EDGE_PAD <= 0.05):
+        bad("EDGE_PAD_RATIO=%.3f 不在 0.02~0.05 之间：两态 dump 量的是 33~36px / 1080" % EDGE_PAD)
     else:
-        ok("sendEdgePoint：按平台开关 + y 跟输入框 + x 走屏幕右缘比例（%.2f）" % EDGE_RATIO)
+        ok("sendEdgePoint：按平台开关 + y 跟输入框 + x 现读右端键推中心"
+           "（内边距 %.3f，比例 %.2f 只作兜底）" % (EDGE_PAD, EDGE_RATIO))
 
     tp = func_body(nodeq, "sendTapPoint") or ""
     if "inputBox(root, profile)" not in tp:

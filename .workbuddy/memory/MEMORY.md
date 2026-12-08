@@ -37,8 +37,12 @@
   verify 从源码读它再复算两份 dump（改成 0.20 会让三节同时红）。
 - **「箭头不见了」有两种意思**：同城 `#fastreplyview` 在框里有字时整体 hidden ——
   「我们的回复还留在框里没发出去」和「真的没有别的未读了」画面上一样，处理完全相反。
-- `sendEdgeTap` 平台：x = 屏宽 × 0.90、y = `inputBox.exactCenterY`，**跳过文案兜底**
-  （树里没有的东西，兜底只可能命中别的）。
+  **但这条不是通用规律**：欢友（同源 SDK）有字时不 hidden，球照样挂着（2026-12-08 实测）。
+  所以判"框里有没有字"永远只看 `inputRowTail`，不许拿箭头状态旁证。
+- `sendEdgeTap` 平台：`sendEdgePoint` 的 x **现读推出来**（发送键和左边那个键同宽同右边距：
+  屏宽 − 3.1% 内边距 − 键宽/2），0.90 只在没有可参照键时兜底。
+  死比例在欢友上只剩 9px 余量（972 vs 那一格 963~1047），同城 987（实测中心 984）。
+  y = `inputBox.exactCenterY`；**跳过文案兜底**（树里没有的东西，兜底只可能命中别的）。
 - **沙盒怎么复刻「画着但不在树里」**：`importantForAccessibility` / 关 clickable / 清文案
   全无效，唯一有效是 `accessibilityDelegate.onInitializeAccessibilityNodeInfo` 里
   `info.setBoundsInScreen(Rect(0,0,0,0))` —— 主 App 靠「矩形失效就丢掉」判掉它。
@@ -57,7 +61,9 @@
 - **接新平台先对 id，别先写逻辑**：欢友（`com.pangdaishu.huanyou`，2026-12-08）和同城
   是同一套 SDK，`recyclerview` / `tv_content` / `cl_container` / `ccv_content` /
   `et_content_container` / `ll_edit_input` / `chat_input` / `txt_top_center` / `tv_next` /
-  `tv_unread_count` / `fastreplyview` 全同名（连 `fl_bannner` 双 n 都一致）→ 配置照抄即可。
+  `tv_unread_count` / `fastreplyview` 全同名（连 `fl_bannner` 双 n 都一致）→ **聊天页**照抄即可。
+  **但列表页不行**：欢友的行容器是 `#cl_content`（同城是 `#ll_root_view`），照抄会一行都不命中 ——
+  症状是「列表上 39 条、6 个红点，程序说没有未读」，不报错不崩。所以每个马甲都要**自己抓一份列表页**。
   同名系列还有别的马甲，脚本 `verify_platform_profiles.py`（precheck 51）专门防「只写一半」。
 - **`messageList` 绝不能退化成 `className=RecyclerView`**：欢友的快捷回复条
   （`#quick_replies_recyclerview`）里也有一个 `#tv_content` 写着"语音"，first 命中它就会

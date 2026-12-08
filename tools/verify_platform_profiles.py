@@ -31,11 +31,27 @@ NODEQUERY = ROOT / "app/src/main/java/com/autoreply/app/platform/NodeQuery.kt"
 
 # 基线样本：改了选择器要重新过这几份真机 dump。
 # 加新平台时**加一行 + 落一份 dump 到 dumps/**，不要只写配置。
+#
+# 每个平台都要**三份**：聊天页空框 / 聊天页有字 / 会话列表。
+# 少了列表页那份，"行容器 id 写错"根本不会被发现 —— 聊天页那份照样绿。
+# 2026-12-08 欢友就是这样：聊天页选择器整份沿用同城全对，列表页的行容器
+# 却叫 `#cl_content` 而不是 `#ll_root_view`，照抄会一行都不命中。
 SAMPLES = {
     "dumps/同城聊天页.txt": "com.huwei.fox",
     "dumps/同城聊天页-有字.txt": "com.huwei.fox",
+    "dumps/同城消息列表.txt": "com.huwei.fox",
     "dumps/欢友聊天页.txt": "com.pangdaishu.huanyou",
+    "dumps/欢友聊天页-有字.txt": "com.pangdaishu.huanyou",
+    "dumps/欢友消息列表.txt": "com.pangdaishu.huanyou",
 }
+
+# 列表页 / 聊天页配对：用来反证 `listItem` 只在列表页命中。
+LIST_CHAT = [
+    ("com.huwei.fox", "dumps/同城消息列表.txt",
+     ["dumps/同城聊天页.txt", "dumps/同城聊天页-有字.txt"]),
+    ("com.pangdaishu.huanyou", "dumps/欢友消息列表.txt",
+     ["dumps/欢友聊天页.txt", "dumps/欢友聊天页-有字.txt"]),
+]
 
 fails = []
 
@@ -124,6 +140,61 @@ for rel, pkg in SAMPLES.items():
             if ln.strip().startswith(("结论", "[对方]", "[我]"))]
     check(r.returncode == 0, f"{Path(rel).name}："
                              + ("读得通" if r.returncode == 0 else "读不通 → " + " / ".join(tail[:2])))
+
+# ---------------------------------------------------------------------------
+print("[5] listItem 只在列表页命中，聊天页一行都不许命中")
+# ---------------------------------------------------------------------------
+# 为什么单独查这一条：`listItem` 是 `looksLikeConversationList` 的唯一依据，
+# 而它一旦在聊天页也命中，后果是**演示每轮都在原地打转**（把聊天页判成列表页
+# → 去"点开一个未读会话" → 点的还是当前这个会话）。反过来，命中 0 行的后果
+# 更安静：列表上 39 条未读，程序说"没有未读"。
+#
+# 两个方向都不报错、不崩、日志也不红，所以只能靠真机 dump 两头夹。
+#
+# **判据不能用 verify_dump_profile 的"页面类型"那一行**：它只有在
+# 「命中行 且 没有输入框」时才走列表页分支，聊天页永远命中 input ——
+# 拿它当判据，聊天页那半段是恒绿的（2026-12-08 自己踩过）。
+# 这里按 Kotlin 的同一条规则自己数：行子树里不能有消息气泡。
+sys.path.insert(0, str(ROOT / "tools"))
+import verify_dump_profile as _vdp  # noqa: E402
+
+
+def _list_rows(path, prof):
+    _pkg, seq, _w, _o = _vdp.parse(str(path))
+    bubble = _vdp.content_box_ids()
+    out = []
+    for n in seq:
+        if not any(_vdp.matches(n, s) for s in prof.get("listItem", [])):
+            continue
+        inner = [m for m in seq if n["start"] <= m["pos"] <= n["end"]]
+        if any((m.get("vid") or "") in bubble for m in inner):
+            continue
+        out.append(n)
+    return out
+
+
+for pkg, list_dump, chat_dumps in LIST_CHAT:
+    lf = ROOT / list_dump
+    if not lf.exists():
+        print(f"  skip {list_dump} 不在本机（dump 不入库，CI 上属正常）")
+        continue
+    rows = _list_rows(lf, plats[pkg])
+    if not rows:
+        check(False, f"{Path(list_dump).name}：listItem 一行都没命中 —— "
+                     f"照抄别的平台的行容器 id 就是这个症状（列表 39 条，程序说没未读）")
+    else:
+        check(True, f"{Path(list_dump).name}：命中 {len(rows)} 行")
+    for cd in chat_dumps:
+        cf = ROOT / cd
+        if not cf.exists():
+            print(f"  skip {cd} 不在本机")
+            continue
+        n2 = len(_list_rows(cf, plats[pkg]))
+        if n2:
+            check(False, f"{Path(cd).name}：聊天页也命中了 {n2} 个 listItem —— "
+                         f"{pkg} 的演示会在原地打转（把聊天页当成会话列表）")
+        else:
+            check(True, f"{Path(cd).name}：聊天页 0 命中")
 
 print()
 if fails:
