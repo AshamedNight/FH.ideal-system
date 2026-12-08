@@ -1113,11 +1113,17 @@ class MainActivity : Activity() {
             val svc = CaptureService.instance
             val v = svc?.notesVersion() ?: -1
             val busy = svc?.demoActive == true || svc?.batchActive == true
-            if (busy && v != seenNotes) {
+            // **只在"日志变了"的时候重画**，平时一律不重建 ——
+            // 所以这里不必再按 busy 过滤：演示停下的那一行（"为什么停"）
+            // 恰恰是在 demoActive 变 false **之后**才写进日志的。
+            // 按 busy 过滤，面板就会永远停在停止前的样子 ——
+            // 2026-12-08 真机截图就是这样：日志停在两行「重放」，之后再没有任何动静，
+            // 用户只能猜是"卡住了"，而其实最后一行写着原因。
+            if (v != seenNotes) {
                 seenNotes = v
                 refresh()
             }
-            findViewById<android.view.View>(R.id.btn_demo)?.postDelayed(this, 1_500L)
+            findViewById<android.view.View>(R.id.btn_demo)?.postDelayed(this, if (busy) 1_500L else 3_000L)
         }
     }
 

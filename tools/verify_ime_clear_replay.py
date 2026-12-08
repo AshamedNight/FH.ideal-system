@@ -201,7 +201,7 @@ def main():
             ok("demoReplayDraft：先查已发出 → 核对会话 → 写回同一句 → 等上屏（不生成）")
 
     # ---------------------------------------------------------------- 4. 三个终点
-    print("== 4. 三个等待终点：先重放，仍不行就跳过这一条（不许整场停） ==")
+    print("== 4. 三个等待终点：先重放，仍不行就停在这一页等手动粘贴 ==")
     ends = [
         # (函数, 这个等待链的放弃分支锚点)
         ("demoAwaitFill", "draft.isEmpty() ->"),
@@ -216,7 +216,7 @@ def main():
             bad("%s 里找不到放弃分支的锚点（%s）—— 结构变了，脚本要跟着改" % (fn, branch))
             continue
         if "demoReplayDraft(" not in b:
-            bad("%s 等不到上屏就直接跳过了：没有重放，用户看到的是「卡住」" % fn)
+            bad("%s 等不到上屏就直接走了：没有重放，用户看到的是「卡住」" % fn)
             continue
         # **只看这一个分支体。** 同一个函数里另有"界面读不到/没有输入框了 → 停"，
         # 那是真的没法继续（连点的地方都没有），不该被这条判据误伤。
@@ -229,20 +229,25 @@ def main():
             # 2026-12-07 第二台真机：两条草稿被清空之后整场演示就在这两支上停掉了，
             # 用户看到的是「无论输入框有没有内容，都会一直卡在这里」。
             bad("%s 的放弃分支里还有 stopDemo：一条草稿留不住就把整场演示停了" % fn)
-        elif seq(arm, "demoReplayDraft(", "demoSkipDraft(") is not None:
-            # 必须：先重放（含"框里剩下的字就发出去"）→ 仍不行才跳过这一条
-            bad("%s：放弃分支里「先重放、再跳过」的顺序不对" % fn)
+        elif "demoAwaitPaste(" not in arm:
+            # 2026-12-08 真机：直接 demoSkipDraft 也不行 —— 用户随后把草稿粘进输入框，
+            # 程序已经走人，谁都不再点发送。必须先停在这一页等人粘。
+            bad("%s：放弃分支里没有 demoAwaitPaste —— 直接跳过的话，"
+                "用户手动粘贴的那一句再也没人发（2026-12-08 真机）" % fn)
+        elif seq(arm, "demoReplayDraft(", "demoAwaitPaste(") is not None:
+            # 必须：先重放（含"框里剩下的字就发出去"）→ 仍不行才停下来等手动粘贴
+            bad("%s：放弃分支里「先重放、再等手动粘贴」的顺序不对" % fn)
         else:
-            ok("%s：等不到 → 先重放同一句 → 仍不行才跳过这一条（不重生成、不停场）" % fn)
+            ok("%s：等不到 → 先重放同一句 → 仍不行就停在这一页等手动粘贴（不重生成、不停场）" % fn)
 
     db = func_body(cap, "demoDoSend") or ""
     if "draft != null && draft.isEmpty()" not in db:
         bad("demoDoSend 里找不到「框是空的」那个分支 —— 结构变了，脚本要跟着改")
     elif seq(db, "draft != null && draft.isEmpty()", "demoReplayDraft(",
-             "fillNextSegment(", "demoSkipDraft(") is not None:
-        bad("demoDoSend 的空框分支没按「先重放 → 再下一段 → 都不行才跳过」写")
+             "fillNextSegment(", "demoAwaitPaste(") is not None:
+        bad("demoDoSend 的空框分支没按「先重放 → 再下一段 → 都不行才等手动粘贴」写")
     else:
-        ok("demoDoSend：框空着但刚写过 → 先重放同一句，仍不行才跳过（不再停场）")
+        ok("demoDoSend：框空着但刚写过 → 先重放同一句，仍不行才等手动粘贴（不再停场）")
 
     left_old = []
     if "这条跳过，看下一个会话" in (func_body(cap, "demoAwaitFill") or ""):

@@ -140,6 +140,25 @@
 - 判据 `verify_demo_recover.py`（precheck 49）。反向验证 7 向全红；
   "闸门套 `if (false)`"第一版假绿 → 要查作用域（`if (demoActive) {`）+ 条件原文。
 
+## 草稿进了剪贴板：停在这一页等你手动粘（2026-12-08）
+
+- **「跳过」= 走人。** 跳过之后用户再粘进去，没人会点发送（心跳的"已救"标记
+  在框还空着时就烧掉了）。现在的出口是 `demoAwaitPaste`：90 秒内每 3 秒看一眼框里，
+  看到这句就点发送，等不到才跳过（跳过仍继续跑）。
+- **一轮等待只有一个编号**（`demoPasteSeq` / `pollPasteWait(token)`）。作废点五处：
+  `demoSkipDraft` / `demoConfirmSent` / **`demoDoSend`（点了就撤）** /
+  `clearDemoState` / `startDemo`。不撤会：双链各点一次发送、跳过后在下一个会话上
+  重开 90 秒、点完发送又补一次空框重试（三种都在本机复现过）。
+- **等粘贴期间分条定时器只等不写**：那时"框空"不是"上一段已发"，抢着写下一段
+  会把粘进来的那句顶掉或拼成一句（`commitText` 是插入）。
+- **读不到输入框内容的平台用剪贴板作证**（`AutoReplyImeService.clipboardDraft()`，
+  只有默认输入法读得到）：证明框里这句是我们写的，才敢按形状点发送。
+- 两条链同时看见字时**只排一次点发送**：`demoSendWhatIsThere` 与 `demoAwaitFill`
+  都有 `if (demoSendTask != null) return`。
+- 面板 `notesTick` **日志一变就重画**：停止原因那一行写在 `demoActive` 变 false 之后，
+  原来 `busy &&` 过滤把它永远挡在外面。
+- 判据 `verify_demo_paste_wait.py`（precheck 50，11 项），反向验证 10 向全红。
+
 ## 情绪与"像不像人"
 
 - 改预设 JSON 只对"新导入"生效；在跑的那份在 `config.personaJson`，要点「同步内置人设」。

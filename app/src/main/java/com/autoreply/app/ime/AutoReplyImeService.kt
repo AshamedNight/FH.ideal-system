@@ -1580,6 +1580,28 @@ class AutoReplyImeService : InputMethodService() {
     }
 
     /**
+     * 剪贴板里现在是什么（读不到返回 null）。
+     *
+     * 只给演示用：读不到输入框内容的平台（同城这类）上，用户"长按粘贴"进去的那句
+     * 是没法从无障碍树里读出来的。剪贴板里还留着它 —— 而**默认输入法**是
+     * 系统允许读剪贴板的少数角色之一，所以这条证据只在输入法这条路上拿得到。
+     *
+     * 拿它做什么：证明框里那句子**就是我们写的那句**（用户亲手粘的），
+     * 这样才敢按输入行的形状点发送 —— 而不是替用户发一句他自己打了一半的话。
+     */
+    fun clipboardDraft(): String? = try {
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        cm?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.text
+            ?.toString()
+            ?.takeIf { it.isNotEmpty() }
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
      * 写剪贴板并**回读校验**。
      *
      * 原来这里直接 `setPrimaryClip` 就当成功了。但失败是不抛异常的：

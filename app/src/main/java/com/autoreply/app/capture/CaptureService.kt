@@ -187,6 +187,32 @@ class CaptureService : AccessibilityService() {
          * 只可能是没人接 —— 那就由心跳把它接上。
          */
         private const val DEMO_RESCUE_AFTER_MS = 8_000L
+
+        /**
+         * 草稿写进输入框又被清掉（重放两次也没留住）之后，**停在这一页等你手动粘**多久。
+         *
+         * 2026-12-08 真机：平台连着清空两次，我们把草稿放进了剪贴板；用户长按输入框
+         * 手动粘进去了，程序却**再也不点发送**（那时它已经把这一条"跳过"了，
+         * 而心跳的"已救过一次"标记又被提前烧掉）。用户的原话：
+         * 「即便手动粘贴进了剪切板还是会停止自动发送」。
+         *
+         * 所以"留不住"之后不许马上走人，也不许直接跳过 —— 先停在这一页等一会儿，
+         * 一看到框里有这句就点发送，等不到才跳过。90 秒：真机上从"发现框空了"
+         * 到"想起来去粘"通常就是这个量级。
+         */
+        private const val DEMO_PASTE_WAIT_MS = 90_000L
+
+        /** 等手动粘贴时多久看一眼框里（不说话，只是看）。 */
+        private const val DEMO_PASTE_POLL_MS = 3_000L
+
+        /**
+         * 演示还在跑、却「没有任何排着的定时任务、也没有草稿在等」这么久 → 自己接上。
+         *
+         * 这是最后一道网：任何一个出口忘了排下一步，都会落到这里。45 秒 =
+         * 三次心跳 + 一段余量，比"冷却"（4~20 秒一轮）和"两条之间的间隔"
+         * （30~81 秒，那段有 demoRestTask 挡着）都长。
+         */
+        private const val DEMO_STALL_RECOVER_MS = 45_000L
     }
 
     private var config: AppConfig? = null
@@ -750,6 +776,21 @@ class CaptureService : AccessibilityService() {
     private var demoSkippedDraft = ""
 
     /**
+     * 正在等用户手动粘贴：等到这个时刻（elapsedRealtime）为止，0 = 没在等。
+     *
+     * 只在一个地方被置上：草稿重放两次都没留住、框里确实是空的（[demoAwaitPaste]）。
+     * 它同时是心跳的"别乱动"信号 —— 这段时间界面本来就不该有动作，
+     * 不是卡住（否则每 45 秒会被自愈逻辑拉去 batchStep，把这一页丢下）。
+     */
+    private var demoPasteUntil = 0L
+
+    /**
+     * 等粘贴的轮询编号：每开一轮 +1，作废时也 +1（[cancelPasteWait]）。
+     * 排着的旧轮询发现编号对不上就自己退出 —— 不然它会跑在下一个会话上点发送。
+     */
+    private var demoPasteSeq = 0L
+
+    /**
      * 这条草稿已经被心跳「救」过一次了。
      *
      * 心跳的兜底（见 [armDemoHeartbeat]）只看"静了多久 + 框里有没有字"，
@@ -870,9 +911,9 @@ class CaptureService : AccessibilityService() {
             }
             logAuto("平台把刚写进去的那句清空了（250ms 内）—— 不点空框，把同一句重写")
             if (!demoReplayDraft("平台清空了输入框")) {
-                // 重放和"发框里剩下的字"都不成（框里确实是空的）—— 跳过这一条，
-                // 不是把整场演示停掉。用户 2026-12-07 报的「卡在这里不动」就是这里。
-                demoSkipDraft("平台把自动填入的内容清掉了，这一条没留住")
+                // 重放和"发框里剩下的字"都不成（框里确实是空的）—— 停在这一页
+                // **等用户手动粘**，别直接跳过（2026-12-08：用户粘了，程序却不发）。
+                demoAwaitPaste("平台把自动填入的内容清掉了，这一条没留住")
             }
         }
     }
@@ -1206,6 +1247,7 @@ class CaptureService : AccessibilityService() {
         demoTriedPkgs.clear()
         demoPendingSend = false
         demoDraftText = ""
+        cancelPasteWait()
         demoPolls = 0
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
         demoRestTask?.let { mainHandler.removeCallbacks(it) }
@@ -1280,6 +1322,7 @@ class CaptureService : AccessibilityService() {
         demoDraftPeer = ""
         demoRescued = false
         demoSkippedDraft = ""
+        cancelPasteWait()
         demoPolls = 0
         demoServedPeer = ""
         demoServedAt = 0L
@@ -1498,36 +1541,61 @@ class CaptureService : AccessibilityService() {
             override fun run() {
                 if (!demoActive) return
                 mainHandler.postDelayed(this, DEMO_HEARTBEAT_MS)
-                // 计划内的间隔（两条之间歇一会儿）不是卡住：那段本来就不该有日志
-                if (demoRestTask != null || demoSendTask != null) return
+                val now = SystemClock.elapsedRealtime()
+                // 计划内的间隔（两条之间歇一会儿 / 刚排上点发送）不是"卡住" ——
+                // 但**不许拿它挡"框里有字没人发"**：那时"等"本身就是错的。
+                val planned = demoRestTask != null || demoSendTask != null
                 // **框里有字、却没人去点发送 —— 这是唯一不能忍的状态。**
                 //
                 // 2026-12-07 真机：平台连着清空两次之后，输入框里躺着一整句、
                 // 发送键也亮着，程序却谁都不动（用户：「无论输入框有没有内容，
                 // 都会一直卡在这里，不点发送」）。这类"某个出口忘了接下一步"的状态
                 // 光靠日志喊没用，得有人把它接上 —— 心跳是唯一一定会到的东西。
-                // 每条草稿只救一次：不然会每 30 秒点一次发送，可能真发两遍。
+                //
+                // **「救过一次」只在真的接手之后才记。** 2026-12-08 真机就是这么栽的：
+                // 心跳在框还空着的那一刻先置了 demoRescued，用户几十秒后才把草稿粘进去，
+                // 而这里从此被 `!demoRescued` 挡在外面 —— 手动粘贴再也不会有任何反应
+                // （用户的原话：「即便手动粘贴进了剪切板还是会停止自动发送」）。
                 //
                 // **冷却中也要救**：冷却是在等「下一个未读」，可框里正躺着一条
                 // 没发出去的回复 —— 这时候"等"就是错。判据在 demoSendWhatIsThere 里
                 //（框里的字必须对得上我们写的那句），救错了也发不出去。
                 if (!demoPendingSend && !demoRescued &&
                     (demoDraftText.isNotEmpty() || demoSkippedDraft.isNotEmpty()) &&
-                    SystemClock.elapsedRealtime() - lastLogAt > DEMO_RESCUE_AFTER_MS
+                    now - lastLogAt > DEMO_RESCUE_AFTER_MS
                 ) {
-                    demoRescued = true
-                    val idle = (SystemClock.elapsedRealtime() - lastLogAt) / 1000
-                    if (demoSendWhatIsThere("演示空了 ${idle} 秒，框里那句一直没人点发送")) return
+                    if (demoSendWhatIsThere(
+                            "演示空了 ${(now - lastLogAt) / 1000} 秒，框里那句一直没人点发送",
+                            quiet = true,
+                        )
+                    ) {
+                        demoRescued = true
+                        return
+                    }
                 }
                 // 冷却中本来就不该有动作：20 秒才看一次是设计，不是卡住。
-                // 不跳过的话，这段静默会每 30 秒被喊一次"可能卡住了"。
-                val idle = SystemClock.elapsedRealtime() - lastLogAt
-                if (demoCoolStart == 0L && idle > DEMO_IDLE_ALARM_MS) {
+                // 等手动粘贴也一样（每 3 秒看一眼框里），不跳过的话这段静默
+                // 会每 30 秒被喊一次"可能卡住了"。
+                val idle = now - lastLogAt
+                if (!planned && demoPasteUntil == 0L && demoCoolStart == 0L && idle > DEMO_IDLE_ALARM_MS) {
                     logAuto(
                         "演示：已经 ${idle / 1000} 秒没有任何动作（这次没有在等发送确认，" +
                             "也没有排着下一条）。它可能卡在某一步上了 —— 可以点「停止」再「开始」；" +
                             "若反复这样，把这几行发我"
                     )
+                }
+                // **最后一道网：谁都没排下一步。**
+                //
+                // 演示还在跑（demoActive），可三个定时器全空、也没有草稿在等发送 ——
+                // 说明某个出口忘了接下一步（本次真机的形态就是这样：日志停在
+                // 「再写一遍（第 2/2 次）」之后再无一行，连"卡住"的告警都没触发）。
+                // 没有任何东西会再来叫它，所以这里必须自己接上。
+                if (demoPasteUntil == 0L && demoCoolStart == 0L && demoCoolTask == null &&
+                    !planned && !demoPendingSend && idle > DEMO_STALL_RECOVER_MS
+                ) {
+                    logAuto("演示：${idle / 1000} 秒没有任何动作，也没有排着下一步 —— 重新接上（回主循环）")
+                    batchStep()
+                    return
                 }
                 if (!batchActive) {
                     logAuto("演示：主循环不知何时停了，已经重新拉起")
@@ -1663,9 +1731,8 @@ class CaptureService : AccessibilityService() {
             // 表现：对方只收到后半句，而日志里每一行看起来都很正常。
             if (demoReplayDraft("点到发送时输入框已经空了")) return
             if (fillNextSegment(root, profile)) return
-            // 什么都不成：**跳过这一条**，别让整场演示死在这里（框里是空的，
-            // 切会话不会把上一句带过去）。
-            demoSkipDraft("点到发送时输入框已经空了，重写也没成")
+            // 什么都不成：**停在这一页等用户手动粘**（框里是空的，切会话不会把上一句带过去）。
+            demoAwaitPaste("点到发送时输入框已经空了，重写也没成")
             return
         }
         // draft == null：这个平台把输入框摘掉了，读不到内容。
@@ -1776,6 +1843,10 @@ class CaptureService : AccessibilityService() {
 
         demoPendingSend = true
         demoPolls = 0
+        // 已经点出去了：等粘贴的轮询到此为止。
+        // 不关的话它 3 秒后再看一眼，那时无障碍树还没刷新、框里看着还有字，
+        // 于是又排一次点发送 —— 本机实测多出一行「点到发送时输入框已经空了」的重试。
+        cancelPasteWait()
         logAuto("已点发送（第 ${demoSent + 1}/$demoLimit 条，$how），等平台确认…")
         // 2.5 秒后看输入框：空了就是发出去了。
         // 不只看 SentTracker：它要等界面事件，而演示不能等着界面自己动。
@@ -1900,6 +1971,8 @@ class CaptureService : AccessibilityService() {
         // 发过的草稿不许再被心跳"救"一次（否则会去点发送把同一句再发一遍）。
         demoRescued = true
         demoSkippedDraft = ""
+        // 已经发出去了：等粘贴结束，排着的轮询作废（它只该在「框还是空的」时跑）。
+        cancelPasteWait()
         demoSent++
         batchLeft = (demoLimit - demoSent).coerceAtLeast(0)
         logAuto("演示：已发出 $demoSent/$demoLimit 条（$why）")
@@ -2745,9 +2818,10 @@ class CaptureService : AccessibilityService() {
      * 只发**我们自己写的那句**：框里的字跟草稿对不上（用户自己打了一半）
      * 就返回 false —— 替他发一句他没写完的话，比少发一条糟得多。
      *
+     * @param quiet 轮询里用：框里没字 / 不是我们那句都**不写日志**（3 秒一次会把日志刷满）。
      * @return true = 已接手（排上了点发送；或消息区已经有这句，算发出去了）。
      */
-    private fun demoSendWhatIsThere(why: String): Boolean {
+    private fun demoSendWhatIsThere(why: String, quiet: Boolean = false): Boolean {
         if (!demoActive) return false
         // 知道刚写的是哪句吗？当前这条草稿，或者**上一条被跳过的那句**
         // （平台自己把草稿恢复回输入框时，屏幕上躺着的就是它）。
@@ -2784,19 +2858,97 @@ class CaptureService : AccessibilityService() {
 
         // 认不出框里那句是不是我们的，就不替他发：
         //   · 读得到内容 → 逐字比（"跳过的那句"必须**完全**是它）；
-        //   · 读不到内容 → 只有"当前这条草稿"才敢按形状发（它刚写进去），
-        //     用"跳过的那句"时没法确认，宁可不动。
+        //   · 读不到内容 → 当前这条草稿可以按形状发（它刚写进去）；
+        //     用"跳过的那句"时必须**再加一条证据：剪贴板里就是这句** ——
+        //     那说明用户是长按粘贴把这个句子放进框里的（我们默认是输入法，
+        //     读剪贴板是系统允许的）。没有这条证据宁可不动。
         if (text == null) {
-            if (usingSkipped) return false
+            if (usingSkipped) {
+                val clip = com.autoreply.app.ime.AutoReplyImeService.instance?.clipboardDraft()
+                val clipOk = clip != null &&
+                    com.autoreply.app.core.guard.GreetingProgress.similar(ours, clip)
+                if (!clipOk) {
+                    if (!quiet) {
+                        logAuto("$why —— 这个平台读不到输入框内容，「跳过的那句」没法确认（剪贴板里也不是它），不动")
+                    }
+                    return false
+                }
+                logAuto("$why —— 读不到输入框内容，但剪贴板里就是这句（长按粘贴进来的），按形状发")
+            }
         } else if (!com.autoreply.app.core.guard.GreetingProgress.similar(ours, text)) {
-            logAuto("$why —— 框里的字不是我们写的那句（「${text.take(10)}」），不替人发")
+            if (!quiet) {
+                logAuto("$why —— 框里的字不是我们写的那句（「${text.take(10)}」），不替人发")
+            }
             return false
         }
 
+        // 已经排上点发送了（另一条链刚排的）：什么都不用做。
+        // 再排一次会把"马上就要点"改回"再等 800ms"，本机实测就是这么点了一下的
+        // 又补一次空框重试（2026-12-08：粘进去之后两条链同时看见框里有字）。
+        if (demoSendTask != null) return true
         logAuto("$why —— 框里还有字，直接把这句发出去（不再重写、也不重新生成）")
         // 800ms：这句话早就在框里了，不需要再等"发送键从灰变亮"那一小段。
         armDemoSend(0, 800L)
         return true
+    }
+
+    /**
+     * 草稿重放两次都没留住、框里确实是空的：**停在这一页等你手动粘**（最多 90 秒）。
+     *
+     * 为什么不能直接跳过这一条：2026-12-08 真机，平台连着清空两次、草稿进了剪贴板，
+     * 用户长按输入框粘了进去 —— 而程序早就"跳过"了，之后**谁都不再点发送**。
+     * 用户的体感是"手动粘贴也没用，它就是不发了"。
+     * 粘贴这个动作本身没有任何事件能通知我们（输入框变化会被平台的清空逻辑吞掉），
+     * 所以只能自己隔几秒看一眼：框里出现这句就点发送。
+     *
+     * 等不到才跳过（[demoSkipDraft]），整场演示继续 —— 不会因此停掉。
+     */
+    private fun demoAwaitPaste(reason: String) {
+        if (!demoActive) {
+            cancelPasteWait()
+            return
+        }
+        // **已经在等了：让那条链自己轮询。**
+        // 再起一条的话两件事都会错：① 两个链各自点一次发送（本机实测真的点了两下）；
+        // ② 先到期的那条跳过之后，后到期的那条会在**下一个会话**上重新开一次
+        //   90 秒等待 —— 一条草稿留不住变成"卡两分半"，正是这次要根治的症状。
+        if (demoPasteUntil != 0L) return
+        demoPasteUntil = SystemClock.elapsedRealtime() + DEMO_PASTE_WAIT_MS
+        val token = ++demoPasteSeq
+        logAuto(
+            "$reason —— 草稿在剪贴板里，框是空的。" +
+                "**停在这一页等你粘一下**（${DEMO_PASTE_WAIT_MS / 1000} 秒内粘进输入框我就点发送，" +
+                "不粘才跳过这一条继续）"
+        )
+        pollPasteWait(token)
+    }
+
+    /**
+     * 等粘贴的轮询：框里出现这句就点发送，等满 [DEMO_PASTE_WAIT_MS] 才跳过这一条。
+     *
+     * @param token 这一轮等待的编号。跳过 / 发送确认 / 停止 / 开新一场都会把它作废
+     *   （[cancelPasteWait]），排着的旧轮询一到点就自己退出 —— 否则它会跑在
+     *   **下一个会话**上，把别人框里刚写好的那句再点一次发送。
+     */
+    private fun pollPasteWait(token: Long) {
+        if (!demoActive || token != demoPasteSeq || demoPasteUntil == 0L) return
+        // 框里已经有字（你粘了，或者平台把草稿自己贴回来了）→ 立刻发。
+        if (demoSendWhatIsThere("你把草稿粘进输入框了", quiet = true)) {
+            cancelPasteWait()
+            return
+        }
+        if (SystemClock.elapsedRealtime() >= demoPasteUntil) {
+            cancelPasteWait()
+            demoSkipDraft("等了 ${DEMO_PASTE_WAIT_MS / 1000} 秒没等到你把草稿粘进输入框")
+            return
+        }
+        mainHandler.postDelayed({ pollPasteWait(token) }, DEMO_PASTE_POLL_MS)
+    }
+
+    /** 关掉「等粘贴」这扇门，并作废所有还排着的轮询（见 [pollPasteWait] 的 token）。 */
+    private fun cancelPasteWait() {
+        demoPasteUntil = 0L
+        demoPasteSeq++
     }
 
     /**
@@ -2818,6 +2970,9 @@ class CaptureService : AccessibilityService() {
         demoDraftPeer = ""
         demoRescued = false
         demoPendingSend = false
+        // 跳过就是真的走了：等粘贴的那扇门必须关上，否则下一轮心跳还以为在等人粘；
+        // 排着的轮询也要作废 —— 不然它到点还在下一个会话上找"我们的那句"。
+        cancelPasteWait()
         logAuto("$reason —— 这一条跳过，本场演示继续（草稿在剪贴板里，想发随时粘）")
         if (!demoActive) return
         mainHandler.postDelayed({ if (demoActive && batchActive) batchStep() }, 800L)
@@ -2939,11 +3094,13 @@ class CaptureService : AccessibilityService() {
                     // 重放或"框里剩下的字"已经排上，它会再回到这里等上屏。
                 } else {
                     // **不许 batchStep 重新生成**（那会让模型把同一条消息说两遍），
-                    // 但也不许整场停在这里 —— 用户 2026-12-07 报的就是"卡住不动"。
-                    demoSkipDraft("这 ${4 * 1200 / 1000} 秒里草稿一直被平台清掉，框里是空的")
+                    // 也不许整场停在这里 —— 但更不许直接走人：停在这一页等用户手动粘。
+                    demoAwaitPaste("这 ${4 * 1200 / 1000} 秒里草稿一直被平台清掉，框里是空的")
                 }
             }
             else -> {
+                // 已经有人排上点发送了（粘贴那条链 / 另一条等待链）：别再排、也别再喊一行。
+                if (demoSendTask != null) return
                 logAuto("草稿已上屏（${draft.trim().length} 字），点发送")
                 armDemoSend(0, 900L)
             }
@@ -2993,8 +3150,8 @@ class CaptureService : AccessibilityService() {
                 } else if (demoReplayDraft("等了约 6 秒，右端还是表情键（框里没字）")) {
                     // 重放（或"框里剩下的字"发送）已排上，它会回到 demoAwaitFill 重新等形状。
                 } else {
-                    // 同上：**不许 batchStep 重新生成**，也不整场停 —— 跳过这一条。
-                    demoSkipDraft("这个平台把自动填入的内容清掉了（同一句重写 $DEMO_REPLAY_MAX 次都没留住）")
+                    // 同上：**不许 batchStep 重新生成**，也不整场停 —— 停在这里等你手动粘。
+                    demoAwaitPaste("这个平台把自动填入的内容清掉了（同一句重写 $DEMO_REPLAY_MAX 次都没留住）")
                 }
             }
             // 判不了（没开 sendEdgeTap 的平台走不到这里）：退回老办法，照点 + 用原文确认
@@ -3085,6 +3242,16 @@ class CaptureService : AccessibilityService() {
                 // 队列被清空（对方插话 / 换会话 / 停止连点）→ 立刻收手。
                 if (com.autoreply.app.core.guard.DraftQueue.size() == 0) {
                     nextSegmentTask = null
+                    return
+                }
+                // **正在等手动粘贴的时候，框是空的 ≠ 上一段发出去了。**
+                //
+                // 2026-12-08 真机：平台把草稿连着清掉，我们把这一段放进剪贴板、停在
+                // 这一页等人粘；而这把分条定时器把"空框"读成"上一段发出去了"，
+                // 直接在用户粘之前把**下一段**写进框里 —— 用户粘进来的那句要么被挤掉，
+                // 要么和下一段拼成一句（commitText 是插入）。等粘贴结束再看。
+                if (demoActive && demoPasteUntil != 0L) {
+                    mainHandler.postDelayed(this, gap)
                     return
                 }
                 val nowEl = SystemClock.elapsedRealtime()
