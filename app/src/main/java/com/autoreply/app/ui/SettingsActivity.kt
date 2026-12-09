@@ -157,7 +157,7 @@ class SettingsActivity : Activity() {
         adv.addView(field("hourlyCap", "每小时最多处理（条）", config.hourlyCap.toString(), InputType.TYPE_CLASS_NUMBER))
         adv.addView(field("burstLimit", "连续处理多少条后长冷却", config.burstLimit.toString(), InputType.TYPE_CLASS_NUMBER))
         adv.addView(field("cooldownMinutes", "长冷却时长（分钟，≥3）", config.cooldownMinutes.toString(), InputType.TYPE_CLASS_NUMBER))
-        adv.addView(field("minGapSeconds", "两条之间最短间隔（秒，≥30）", config.minGapSeconds.toString(), InputType.TYPE_CLASS_NUMBER))
+        adv.addView(field("minGapSeconds", "两条之间最短间隔（秒，≥30；演示不受它约束）", config.minGapSeconds.toString(), InputType.TYPE_CLASS_NUMBER))
         adv.addView(field("batchSize", "连点一次处理几个（≤20）", config.batchSize.toString(), InputType.TYPE_CLASS_NUMBER))
         adv.addView(field("demoMaxSends", "演示最多发几条（≤200）", config.demoMaxSends.toString(), InputType.TYPE_CLASS_NUMBER))
         adv.addView(field("demoMaxMinutes", "演示最长跑几分钟（≤480）", config.demoMaxMinutes.toString(), InputType.TYPE_CLASS_NUMBER))

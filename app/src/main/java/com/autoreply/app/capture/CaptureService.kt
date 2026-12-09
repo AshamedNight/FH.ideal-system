@@ -206,11 +206,36 @@ class CaptureService : AccessibilityService() {
         private const val DEMO_PASTE_POLL_MS = 3_000L
 
         /**
+         * 发完一条 → 切下一个会话，最多等多久。
+         *
+         * 2026-12-09 用户要求：「发送之后切换到下一个会话时间有些长了，
+         * 调整为最高十秒即可，在十秒之内随机调整」。
+         *
+         * 原来这里接的是 [PacerGuard.randomizedGapMs]（设置里最短间隔 45 秒
+         * × [0.7, 1.8] = 31.5~81 秒），演示一轮下来光等就占掉一大半。
+         *
+         * **这条只改演示的跨会话节奏，不是风控参数**：连点、自动回复的主间隔
+         * 仍然走 PacerGuard，设置里填的最短间隔照旧生效。真机长期挂着跑
+         * （不是演示给人看）要把它改回去 —— 每 10 秒换一个人发消息，
+         * 在任何平台上都算高频。
+         */
+        private const val DEMO_GAP_MAX_MS = 10_000L
+
+        /**
+         * 跨会话间隔的下限，不是随手取的。
+         *
+         * 低于它，「确认发出 → 扫列表 → 找下一个未读 → 切过去」这串界面动作
+         * 来不及做完，日志上表现为「切过去了但还停在原会话」；而且一两秒换一个
+         * 会话，画面上就是来回弹，演示反而看不清。
+         */
+        private const val DEMO_GAP_MIN_MS = 4_000L
+
+        /**
          * 演示还在跑、却「没有任何排着的定时任务、也没有草稿在等」这么久 → 自己接上。
          *
          * 这是最后一道网：任何一个出口忘了排下一步，都会落到这里。45 秒 =
          * 三次心跳 + 一段余量，比"冷却"（4~20 秒一轮）和"两条之间的间隔"
-         * （30~81 秒，那段有 demoRestTask 挡着）都长。
+         * （现在 4~10 秒，那段有 demoRestTask 挡着）都长。
          */
         private const val DEMO_STALL_RECOVER_MS = 45_000L
     }
@@ -1124,17 +1149,19 @@ class CaptureService : AccessibilityService() {
     /**
      * 两条消息之间该等多久（跨会话时的主间隔）。
      *
-     * 直接接 [PacerGuard.randomizedGapMs]：它用的就是设置里的「两条之间最短间隔」
-     * （默认 45 秒，范围 30~300）× [0.7, 1.8] 随机。
+     * 在 [DEMO_GAP_MIN_MS, DEMO_GAP_MAX_MS] 之间随机（默认 4~10 秒）。
      *
-     * 为什么必须接：演示原来的循环是"切会话 0.8 秒 → 生成 → 填 → 1.2 秒点发送 → 0.6 秒"，
-     * 全程 5 秒一条。连着 30 条等于"一分钟给 12 个人发消息" —— 那不是演示，
-     * 那是给平台递证据。用户在设置里填的间隔，演示必须遵守，跟连点是两回事。
+     * 为什么不接设置里的「两条之间最短间隔」了：那个值是给**连点 / 自动回复**
+     * 用的风控参数（默认 45 秒 × [0.7, 1.8] = 31.5~81 秒）。演示套上去之后
+     * 一轮看下来大半时间在干等，2026-12-09 用户要求压到十秒以内。
+     *
+     * 改成随机而不是固定值，还是原来那条理由：等距节奏本身就是特征。
      */
     private fun demoGapMs(): Long {
-        val cfg = config ?: return 30_000L
+        val cfg = config ?: return DEMO_GAP_MAX_MS
         if (cfg.drillMode) return 500L + kotlin.random.Random.nextLong(700L)
-        return PacerGuard(this, cfg).randomizedGapMs()
+        return DEMO_GAP_MIN_MS +
+            kotlin.random.Random.nextLong(DEMO_GAP_MAX_MS - DEMO_GAP_MIN_MS + 1)
     }
 
     /**
@@ -1984,8 +2011,8 @@ class CaptureService : AccessibilityService() {
             scheduleNextSegment()
             return
         }
-        // 跨会话的主间隔：按设置里的「两条之间最短间隔」随机化（默认 30~81 秒）。
-        // 演示必须遵守它 —— 5 秒一条的循环在真机上就是"给平台递证据"。
+        // 跨会话的主间隔：4~10 秒内随机（[demoGapMs]）。原来是设置里最短间隔的
+        // 31.5~81 秒，切一个人要等一分多钟，演示看不下去（2026-12-09 用户要求）。
         //
         // 用 [demoRestTask] 记住这个待跑的定时器，三件事都靠它：
         //   1. 「停止」能真的把它撤掉（原来点停止后那 40 秒到点还是会跑一次 batchStep）；
@@ -1993,7 +2020,10 @@ class CaptureService : AccessibilityService() {
         //   3. 这个字段原来只被声明和清空、从来没人赋过值 —— 等于摆设。
         val gap = demoGapMs()
         if (config?.drillMode != true) {
-            logAuto("下一条约 ${(gap / 1000).coerceAtLeast(1)} 秒后（设置里的最短间隔是 ${config?.minGapSeconds ?: 0} 秒）")
+            logAuto(
+                "下一条约 ${(gap / 1000).coerceAtLeast(1)} 秒后" +
+                    "（${DEMO_GAP_MIN_MS / 1000}~${DEMO_GAP_MAX_MS / 1000} 秒内随机）",
+            )
         }
         val rest = Runnable {
             demoRestTask = null

@@ -505,15 +505,41 @@ def check_seams():
          "服务被回收时也要放（否则用户关了演示、屏幕还亮着）")
     need("WAKE_LOCK" in read(MANIFEST), "Manifest 声明了 WAKE_LOCK（普通权限，装上就有）")
 
-    # 11.3 节奏：间隔必须来自设置，不能是写死的几百毫秒
+    # 11.3 节奏：跨会话间隔 = [MIN, MAX] 闭区间随机，MAX 不许超过 10 秒
+    #
+    # 这一节原来钉的是**相反的东西**：间隔必须接 PacerGuard 的「设置里最短间隔」
+    # ×[0.7,1.8]（31.5~81 秒），理由是 5 秒一条等于给平台递证据。2026-12-09
+    # 用户实测后要求「最高十秒、十秒内随机」—— 要求变了，判据必须跟着反过来，
+    # 否则改完代码这里会红，而红的是判据不是代码。
     gap_fn = between(cap, "private fun demoGapMs", "private fun demoPreflight", "demoGapMs")
-    need("PacerGuard(this, cfg).randomizedGapMs()" in gap_fn,
-         "跨会话间隔接的是设置里的最短间隔（写死 0.6 秒＝一分钟发十条）")
+
+    def const_ms(name):
+        m = re.search(r"const val %s\s*=\s*([0-9_]+)L" % name, cap)
+        return int(m.group(1).replace("_", "")) if m else None
+
+    gap_max = const_ms("DEMO_GAP_MAX_MS")
+    gap_min = const_ms("DEMO_GAP_MIN_MS")
+    need(gap_max is not None and gap_max <= 10_000,
+         "DEMO_GAP_MAX_MS=%s 必须 ≤ 10000：用户要的是「最高十秒」" % gap_max)
+    need(gap_min is not None and gap_max is not None and 0 < gap_min < gap_max,
+         "DEMO_GAP_MIN_MS=%s 要在 (0, MAX) 之间：低于 1 秒时「扫列表 → 切过去」"
+         "来不及做完，日志上会表现为切过去了还停在原会话" % gap_min)
+    need("PacerGuard(this, cfg).randomizedGapMs()" not in gap_fn,
+         "跨会话间隔不许再接 PacerGuard —— 那是设置里「最短间隔」×[0.7,1.8] 的 "
+         "31.5~81 秒，切一个人要等一分多钟（用户报的就是这个）")
+    gap_code = re.sub(r"\s+", " ", gap_fn)
+    need("DEMO_GAP_MIN_MS + kotlin.random.Random.nextLong(DEMO_GAP_MAX_MS - DEMO_GAP_MIN_MS + 1)"
+         in gap_code,
+         "区间必须写成 [MIN, MAX] 闭区间：nextLong(MAX) 永远取不到 MAX，"
+         "而写死毫秒值等于改常量时这里静默不变")
     need("cfg.drillMode" in gap_fn, "沙盒（演练模式）走短间隔，跑回归不用等")
     confirm_fn = between(cap, "private fun demoConfirmSent", "private fun demoRotatePlatform",
                          "demoConfirmSent")
     need("val gap = demoGapMs()" in confirm_fn and "mainHandler.postDelayed(rest, gap)" in confirm_fn,
          "确认发出之后等的是这个间隔（不是 600ms 往下冲）")
+    need("DEMO_GAP_MIN_MS / 1000" in confirm_fn and "DEMO_GAP_MAX_MS / 1000" in confirm_fn,
+         "日志那句「几~几秒内随机」要按常量算：写死「10 秒」的话，改了常量"
+         "日志就开始撒谎，而用户正是拿这行判断有没有卡住")
     need("demoRestTask = rest" in confirm_fn and "demoRestTask = null" in confirm_fn,
          "这段间隔要登记在 demoRestTask 上：不登记，点「停止」撤不掉它、"
          "心跳还会把「排着下一条」误报成「30 秒没动静」")
@@ -630,7 +656,7 @@ def check_seams():
     need("DEMO_IDLE_ALARM_MS" in hb and "!batchActive" in hb,
          "心跳两件事：30 秒一行日志都没有就喊出来 + 主循环不在就拉起来")
     need("demoRestTask != null" in hb,
-         "计划内的间隔不算卡住（两条之间本来就要静 30~81 秒，否则每次误报）")
+         "计划内的间隔不算卡住（两条之间本来就要静 4~10 秒，否则每次误报）")
     need("armDemoHeartbeat()" in start_fn, "演示启动时挂上心跳")
     need(cap.count("demoBeat?.let { mainHandler.removeCallbacks(it) }") >= 2,
          "停止（clearDemoState）和服务销毁两处都要撤掉心跳，否则它会在后台一直转")
