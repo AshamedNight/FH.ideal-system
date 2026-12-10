@@ -231,7 +231,13 @@ def main():
     need('DIAG_BEAT_MS' in cap and 'DIAG_BEAT_FIRST_MS' in cap,
          '心跳间隔与首次延迟有常量')
     svc = body_of(cap, 'override fun onServiceConnected()')
-    need('startDiagBeat()' in svc,
+    attach = body_of(cap, 'private fun attachAsConnected()')
+    # 接线 2026-12-10 拆进了 attachAsConnected（onRebind 也要用同一份），
+    # onServiceConnected 自己不再直接写 startDiagBeat —— 判据得追一层，
+    # 否则"行为没变、结构一变就红"。
+    # 这里只管"连上这条路上有没有心跳"；正常路径（非"已接过"守卫分支）的位置
+    # 由 verify_service_rebind.py 第 4 条盯。
+    need('startDiagBeat()' in svc or ('attachAsConnected()' in svc and 'startDiagBeat()' in attach),
          '服务连上就起心跳（不在这里起 → 要等某次重连才开始报）')
     beat = body_of(cap, 'private fun startDiagBeat()')
     need('mainHandler.postDelayed(this, DIAG_BEAT_MS)' in beat,

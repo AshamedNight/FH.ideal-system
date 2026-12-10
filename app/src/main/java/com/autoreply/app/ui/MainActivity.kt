@@ -57,6 +57,42 @@ class MainActivity : Activity() {
 
     private val uiHandler = Handler(Looper.getMainLooper())
 
+    /**
+     * 「已授权未连接」补看的间隔与次数上限（40 × 1.5s = 60 秒）。
+     *
+     * 上限按实测定：覆盖安装后系统自己 bind 回来，最快几秒、**最慢见过 45 秒**。
+     * 定 36 秒会在最慢那一档刚好放弃。
+     */
+    private val STALE_EVERY_MS = 1_500L
+    private val STALE_MAX_TRIES = 40
+
+    /**
+     * 「已授权但没连上」时的补看循环（见 [refresh]）。
+     *
+     * 为什么是循环而不是"1.5 秒再看一眼"：实测（2026-12-10 模拟器）覆盖安装后
+     * 系统要 **20~45 秒**才把服务 bind 回来，看一次根本等不到。而界面自己不会重画
+     * （refresh 只挂在 onResume 上），用户就一直盯着一句"未连接"—— 其实后面早就连上了。
+     *
+     * 只在**真连上了**才重画，且 [STALE_MAX_TRIES] 次之后停：无条件重画会自己喂自己
+     * （refresh 里发现没连上又会排一次），1.5 秒一次永远刷下去。
+     */
+    private val staleRecheck = object : Runnable {
+        override fun run() {
+            staleWatching = false
+            if (CaptureService.instance != null) {
+                refresh()
+                return
+            }
+            if (staleTries >= STALE_MAX_TRIES) return
+            staleTries++
+            staleWatching = true
+            uiHandler.postDelayed(this, STALE_EVERY_MS)
+        }
+    }
+
+    private var staleWatching = false
+    private var staleTries = 0
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -101,15 +137,13 @@ class MainActivity : Activity() {
         // 「还差 N 步」清单全绿就整块消失，那之后如果读屏服务又挂了（覆盖安装、
         // 被系统省电策略杀掉、崩溃重启失败），首页就只剩一行红字，没有任何入口 ——
         // 用户只能猜"是不是菜单里某个地方"。状态块本来就在最上面，让它可点最省事。
-        statusService.setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
+        statusService.setOnClickListener { openAccessibilitySettings() }
         statusNotify.setOnClickListener {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
 
         findViewById<Button>(R.id.btn_accessibility).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            openAccessibilitySettings()
         }
 
         findViewById<Button>(R.id.btn_notify).setOnClickListener {
@@ -1171,6 +1205,26 @@ class MainActivity : Activity() {
     }
 
     /**
+     * 去系统的无障碍页，并告诉用户要做什么。
+     *
+     * 试过「直接落到 AutoReply 这一项」的详情页（`ACCESSIBILITY_DETAILS_SETTINGS`
+     * + component extra），**普通 App 跳不过去** —— 实测 Android 14：
+     * `SecurityException: requires android.permission.OPEN_ACCESSIBILITY_DETAILS_SETTINGS`，
+     * 那是 system|signature 权限。全平台（SDK 34 的 android.jar 里这两个常量还是
+     * @hide）也没有更细的公开入口，所以只能到列表页 + 一句话说清楚。
+     *
+     * 「未连接」真正要用户做的只有一件事：**把那一项关掉再打开**。
+     * 系统 unbind 之后不会自己重绑（实测覆盖安装、被一键清理停过之后都是这样），
+     * 而这个动作是唯一能让它重新绑定的手段。
+     */
+    private fun openAccessibilitySettings() {
+        val stale = CaptureService.instance == null && isAccessibilityEnabled()
+        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        // 只在"该操作"的时候提示：已连接的用户点进来只是想看看，不需要被教做事。
+        if (stale) toast("把 AutoReply 那一项关掉，再重新打开一次 —— 只关不重开不会连上")
+    }
+
+    /**
      * 状态胶囊的配色：连上 = 浅绿底，没连 = 纸底描边。
      *
      * 只改外观，文字仍然由 [refresh] 里的 getString 决定 —— 判定逻辑一处都没动。
@@ -1264,23 +1318,49 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun styleChip(v: TextView, on: Boolean) {
+    /**
+     * @param warn 白名单里有、实例却没有 —— 这不是"没开"，是"开了没生效"。
+     *   用警示色而不是灰字：它需要用户动手，而灰字看起来像"还没开，等下再说"。
+     */
+    private fun styleChip(v: TextView, on: Boolean, warn: Boolean = false) {
         v.setBackgroundResource(if (on) R.drawable.bg_chip_on else R.drawable.bg_chip_off)
-        v.setTextColor(if (on) getColor(R.color.chip_on_text) else getColor(R.color.ink_soft))
+        v.setTextColor(
+            when {
+                on -> getColor(R.color.chip_on_text)
+                warn -> getColor(R.color.warn)
+                else -> getColor(R.color.ink_soft)
+            }
+        )
     }
 
     private fun refresh() {
         val accessibilityOn = CaptureService.instance != null
+        val serviceListed = isAccessibilityEnabled()
         // 三种状态而不是两种：白名单里有、但服务实例为空 —— 覆盖安装（升级后进程被
         // 回收、系统没重新绑定）和"刚在设置里打开开关就跑回来"都会落在这里。
         // 之前一律显示「未开启」，用户去看系统开关却是开着的，于是以为程序坏了。
         // 说得准一点，用户才知道该"关一下再打开"，而不是重装。
         statusService.text = when {
             accessibilityOn -> getString(R.string.status_service_on)
-            isAccessibilityEnabled() -> getString(R.string.status_service_stale)
+            serviceListed -> getString(R.string.status_service_stale)
             else -> getString(R.string.status_service_off)
         }
-        styleChip(statusService, accessibilityOn)
+        styleChip(statusService, accessibilityOn, warn = !accessibilityOn && serviceListed)
+
+        // 「刚在系统设置里打开开关、马上就切回来」时，系统还没 bind 完 ——
+        // 这时候判成 stale 是准的，但会停在 stale 上不动。实测覆盖安装后要
+        // 20~45 秒才 bind 回来，所以挂一个 1.5 秒一次的补看循环（有上限）。
+        if (!accessibilityOn && serviceListed) {
+            if (!staleWatching) {
+                staleTries = 0
+                staleWatching = true
+                uiHandler.removeCallbacks(staleRecheck)
+                uiHandler.postDelayed(staleRecheck, STALE_EVERY_MS)
+            }
+        } else {
+            staleWatching = false
+            uiHandler.removeCallbacks(staleRecheck)
+        }
 
         val notifyOn = isNotificationListenerEnabled()
         statusNotify.text = getString(

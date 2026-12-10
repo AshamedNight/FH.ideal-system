@@ -623,6 +623,17 @@ else
 fi
 
 echo
+say "== 54. 读屏服务重新绑定（「已授权，未连接」能不能自己回来） =="
+# onUnbind 默认返回 false = 拒绝重新绑定，系统以后不再连，而开关还在白名单里 ——
+# 首页就永久停在「已授权，未连接」，刷新多少次都不会变；onRebind 不接管则服务
+# 活着但什么都没接回去（能生成、不自动、日志不红）。这两处比界面文案重要得多。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_service_rebind.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
+echo
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"

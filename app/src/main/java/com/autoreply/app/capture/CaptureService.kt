@@ -273,6 +273,16 @@ class CaptureService : AccessibilityService() {
 
     private var config: AppConfig? = null
 
+    /**
+     * 接线（通知 / 剪贴板 / 心跳）是否已经挂过。
+     *
+     * **不能用 `instance === this` 代替**：`onServiceConnected` 为了"任何异常都不许
+     * 让服务显示成未连接"，会先把 instance 赋值再接线 —— 拿 instance 当标记会让
+     * 接线被守卫提前截断（服务显示已连接，却收不到通知、不报心跳）。
+     */
+    @Volatile
+    private var attached: Boolean = false
+
     @Volatile
     private var cachedDump: String = ""
 
@@ -602,10 +612,40 @@ class CaptureService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        config = AppConfig(this)
+        // **instance 先落地，再做别的**。理由：这个函数后面任何一步抛异常
+        // （配置读不出来、SharedPreferences 建不了、assets 坏了），服务本身其实
+        // 还能读界面，但 `instance == null` 会让首页显示「已授权，未连接」——
+        // 用户分不清是"开关没生效"还是"某一步配坏了"，只能重装。
+        // 实测（2026-12-10 模拟器）：覆盖安装后确实会有一段 stale，系统几十秒后
+        // 自己 bind 回来；那种是"等一下就好"。放任 exception 挡住赋值的，是永久。
+        instance = this
+        // 配置读不到不该让服务变成"未连接"：先记下错误，界面上能看到原因。
+        config = runCatching { AppConfig(this) }
+            .onFailure { logAuto("配置读取失败：${it.message}") }
+            .getOrNull()
         // 界面配置在服务连上时读一次即可：改了 profiles.json 需要重装包，
         // 而改动配置本来就是发版行为，不做热加载。
         Profiles.load(this)
+        attachAsConnected()
+    }
+
+    /**
+     * 真正连上之后的接线（[onServiceConnected] 与 [onRebind] 共用）。
+     *
+     * 拆出来只为一件事：**系统 unbind 之后重新连上，只会走 `onRebind`，不会
+     * 再走 `onServiceConnected`**。两处各写一份的话，迟早在某一条路上漏接线 ——
+     * 症状全是"能生成但不会自动"：通知不进来、心跳停了、剪贴板认不出粘贴。
+     */
+    private fun attachAsConnected() {
+        // 已经接过一次就只补心跳，别的都不再挂。
+        // `listeners` 是 CopyOnWriteArrayList，重复 add 同一个 hitListener 会让
+        // 一条通知被处理两遍（去重能挡住重复回复，但白烧一次模型）；有的 ROM
+        // 确实会把 onServiceConnected 连调两次。
+        if (attached) {
+            startDiagBeat()
+            return
+        }
+        attached = true
         instance = this
 
         // 通知 → 自动处理的接线。listener 只负责"听到"，判断和动作都在这里。
@@ -3931,7 +3971,33 @@ class CaptureService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         instance = null
         cachedDump = ""
-        return super.onUnbind(intent)
+        attached = false
+        // 接线要跟着撤：不撤的话回调会打到 instance == null 的服务上，
+        // 真机表现是"通知还在收、但每一次都空转"。
+        MessageNotificationListener.removeListener(hitListener)
+        MessageNotificationListener.diag = null
+        unregisterClipListener()
+        stopDiagBeat()
+
+        // 返回 true：接受系统以后再绑回来，那时走 `onRebind`（服务实例不重建）。
+        // 返回 false 也能用 —— 系统会改走 `onServiceConnected`。两条路现在都接到
+        // 同一个 `attachAsConnected` 上，所以这不影响"能不能恢复"；true 的语义
+        // 只是更准：这是系统界面的常驻读取者，不存在"这次用完别再绑"。
+        return true
+    }
+
+    /**
+     * 系统重新绑上来（[onUnbind] 返回 true 之后才有这条路径）。
+     *
+     * 不接管这条回调的后果不是崩溃，是**静默**：服务对象还活着、开关也开着，
+     * 但通知监听 / 剪贴板 / 心跳全没接回去 —— 从外面看就是"开了但什么都没发生"，
+     * 日志一行都不报。
+     */
+    override fun onRebind(intent: Intent?) {
+        super.onRebind(intent)
+        // 服务实例没被销毁，config / Profiles 都还在，不用重读。
+        attachAsConnected()
+        logAuto("读屏服务已重新连接")
     }
 
     /** 配置的目标包名集合。空表示"没指定，任何非系统界面都算"。 */
