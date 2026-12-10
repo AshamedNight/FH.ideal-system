@@ -2206,9 +2206,7 @@ class CaptureService : AccessibilityService() {
                 if (here != null) {
                     val intent = packageManager.getLaunchIntentForPackage(here)
                         ?: return "「$here」启动不了（没装或包名写错）"
-                    intent.addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
-                    )
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     return try {
                         startActivity(intent)
                         null
@@ -2234,7 +2232,22 @@ class CaptureService : AccessibilityService() {
 
         for (pkg in candidates) {
             val intent = packageManager.getLaunchIntentForPackage(pkg) ?: continue
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            // **只 NEW_TASK，不带 RESET_TASK_IF_NEEDED。**
+            //
+            // 2026-12-10 真机（720x1600 那台）：用户停在「知性的小溪流」的聊天页里点
+            // 「开始演示」，程序把他拉回**消息列表**，列表上找不到可识别的未读角标
+            // （这台的红点不进无障碍树），演示当场停下 —— 然后单条自动回复照样把
+            // 草稿填进输入框，看起来就是"能填、但没人点发送"。而在 1080 那台能跑，
+            // 只是因为那台的列表角标是文字、读得到，程序自己能点进去。
+            //
+            // RESET_TASK_IF_NEEDED 的语义是"把这个任务重置到根 Activity"，
+            // 也就是**每次点演示都把目标 App 踢回首页**。去掉它之后，NEW_TASK
+            // 启动一个已存在的任务会把它带到前台并**保留原来的栈顶** ——
+            // 用户停在哪个会话，演示就在哪个会话就地接管。
+            //
+            // 这条对"从列表进不去"的平台是唯一能用的路（BOSS 那种没有可读未读标记的
+            // 平台同理），所以不能靠 `listUnread` 配得全来兜。
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             return try {
                 startActivity(intent)
                 null
@@ -2408,15 +2421,24 @@ class CaptureService : AccessibilityService() {
                     // 数得出几行、和一行都数不出来，是两种完全不同的故障。
                     // 前者多半是角标没配（或翻到了没有未读的那一屏），
                     // 后者是 listItem 本身没命中 —— 说清楚，别让用户去猜。
+                    //
+                    // `leftOnList` 是**带红点的行数**，不是命中行数。原来这里写
+                    // 「命中 N 行」害过一次：720 那台报「列表上有 0 行」，用户以为
+                    // 列表是空的，其实 cl_content 一行行都命中了，只是这台的红点
+                    // 压根不进无障碍树。判据和文案必须说同一件事。
                     logAuto(
                         "会话列表页上没找到带「未读」标记的行" +
-                            (if (leftOnList == null) "（listItem 一行都没命中）" else "（命中 $leftOnList 行）")
+                            (if (leftOnList == null) "（listItem 一行都没命中）"
+                            else "（带红点的行：$leftOnList）")
                     )
                     stopDemo(
                         if (leftOnList == null)
-                            "演示停下：listItem 没命中任何一行 —— 先「抓取界面」看一眼列表页的行容器 id 还是不是配置里那个"
+                            "演示停下：listItem 没命中任何一行 —— 先「抓取界面」看一眼列表页的行容器 id " +
+                                "还是不是配置里那个；也可以手动点进一个会话，再点「开始演示」，演示就地接管"
                         else
-                            "演示停下：列表上有 $leftOnList 行，但都没有可识别的未读标记。把红点的 id 填进 profiles.json 的 listUnread 再试"
+                            "演示停下：列表页上没有可识别的未读角标 —— listUnread 配的 id 在这台设备上一行都没命中。" +
+                                "两条路：① 手动点进一个会话，再点「开始演示」，演示会就地接管（不用列表）；" +
+                                "② 抓一份这台设备的会话列表 dump，按它的红点重配 listUnread"
                     )
                 }
                 return
