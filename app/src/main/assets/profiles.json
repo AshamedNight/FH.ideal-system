@@ -716,5 +716,55 @@
         "value": "title_name"
       }
     ]
+  },
+  "com.hpbr.bosszhipin": {
+    "_note": "**BOSS直聘**（2026-12-10 用户三份 dump：消息列表 / 聊天页空框 / 聊天页有字，1080x2373）。\n\n这个平台和前几个都不是一套东西，四处必须按它自己的 dump 写：\n\n1. **发送键在树里，但没有 id、没有文案、没有 desc**。空框时那一格是「加号」（`#mMoreIcon`，点了弹表情/图片面板），框里一有字就变成「小飞机」—— **是同一格的同一个矩形**，两态都是 `[948,2109,1032,2193]`、右距 48px。所以「贴不贴右缘」这种形状判据在这里**恒成立**，判不出有没有字（`inputRowTail` 会一直回 SEND，那会每 8 秒空转一圈）。**不开 `sendEdgeTap`**，也不需要 `sendTapOffset`：`sendAnchor` 现读就能拿到它（中心 990,2151）。\n2. **输入框读得到内容，但空框读到的是占位文案**：`#editText_with_scrollbar` 空着时 `text=\"和Ta聊一聊~\"`，而 `hintText` 是空的 —— 所以要登记进 `inputPlaceholder`，否则程序会以为框里已经有草稿。这也是第一个「读写两侧都正常」的平台。\n3. **输入框宽度两态不变**（都是 147~825），表情键 `#mEmotionView` 也不消失、不挪位。同城那套「有字就变窄、表情键被挤走」的推断在这里全不成立。\n4. **列表行的容器没有 id**（裸 `ViewGroup`），照抄同城的 `ll_root_view` / 欢友的 `cl_content` 一行都不会命中。这里用行里的 `#tv_name` 当锚点 —— 聊天页没有这个 id。\n5. **列表页顶部有个搜索框 `#et_input`（真的 EditText）**，所以「树里有可编辑节点就是聊天页」这条判据在 BOSS 上会失效。`input` 只写聊天页独有的 `#editText_with_scrollbar`，`hasComposer` 靠它区分两页（2026-12-10 三份 dump 复核：列表页 0 命中）。\n6. **消息区里混着四类行**：系统提示（`#tv_text`）、时间分隔、职位卡片（`#fl_fob_card`）、真消息（`#tv_content_text`）。所以 `message` 只认 `#tv_content_text`，不要退化成「RecyclerView 的直接子节点」。\n\n**没验到的一环**：三份 dump 里只有对方发的消息（HR 主动发起沟通），没有一份是「我方已经回过话」的会话 —— 方向判定（头像在左/右、双边留白）在 BOSS 上还没实测过。开演示之前先抓一份这样的会话，否则可能把我方消息读成对方的，然后自问自答。",
+    "label": "BOSS直聘",
+    "messageList": [
+      {
+        "by": "viewId",
+        "value": "mRecycleView"
+      }
+    ],
+    "message": [
+      {
+        "by": "viewId",
+        "value": "tv_content_text"
+      }
+    ],
+    "input": [
+      {
+        "by": "viewId",
+        "value": "editText_with_scrollbar"
+      }
+    ],
+    "inputPlaceholder": [
+      "和Ta聊一聊~"
+    ],
+    "pageHint": [
+      {
+        "by": "viewId",
+        "value": "editText_with_scrollbar"
+      }
+    ],
+    "listItem": [
+      {
+        "by": "viewId",
+        "value": "tv_name"
+      }
+    ],
+    "listName": [
+      {
+        "by": "viewId",
+        "value": "tv_name"
+      }
+    ],
+    "peerName": [
+      {
+        "by": "viewId",
+        "value": "tv_title"
+      }
+    ],
+    "send": []
   }
 }

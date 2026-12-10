@@ -127,12 +127,16 @@ NODE_RE = re.compile(
 
 
 class Node:
-    __slots__ = ("cls", "vid", "desc", "box", "hidden", "noimp", "depth", "parent", "children")
+    __slots__ = ("cls", "vid", "desc", "text", "box", "hidden", "noimp", "depth",
+                 "parent", "children")
 
-    def __init__(self, cls, vid, desc, box, hidden, noimp, depth):
+    def __init__(self, cls, vid, desc, box, hidden, noimp, depth, text=""):
         self.cls = cls
         self.vid = vid
         self.desc = desc
+        # 节点自带的那句文案（dump 里 `#id "文案" [l,t,r,b]` 中间那段）。
+        # 输入框空着时读到的占位文案要靠它判 —— BOSS 的「和Ta聊一聊~」就是从这里来的。
+        self.text = text
         self.box = box          # (l, t, r, b)
         self.hidden = hidden
         self.noimp = noimp
@@ -163,12 +167,34 @@ class Node:
 
 
 def parse_dump(path):
-    """把 dump 的缩进树变成 Node 树。结尾的 `# ---- 统计 ----` 一律跳过。"""
+    """把 dump 的缩进树变成 Node 树。结尾的 `# ---- 统计 ----` 一律跳过。
+
+    **先把「文案里带了换行」的续行拼回去。** 一条节点行被切成两条之后，后半截
+    的缩进只有 1 格、深度算成 0，堆栈被清空 —— **从那以后所有节点都挂到这截
+    碎片下面，从根节点不可达**。BOSS 直聘的 JD 摘要是 `\\r\\n`，2026-12-10 三份
+    dump 因此被读成两截：输入框、发送键、整个输入行凭空消失，看上去就像
+    "这个平台的输入框不进无障碍树"——而真相是解析器自己把树劈开了。
+
+    判据是**缩进的奇偶**，不是"匹配不匹配"：结构行永远是 2 空格的整数倍
+    （NodeDumper 每层 2 格），续行的缩进是 1 格。用奇偶判，两种 dump
+    （文案里带 CR 的 / 已经被抹平的）都能读对。
+    """
+    raw = io.open(path, encoding="utf-8", newline="").read().replace("\r", " ")
+    lines = []
+    for s in raw.split("\n"):
+        if not s.strip():
+            continue
+        odd_indent = (len(s) - len(s.lstrip(" "))) % 2 == 1
+        is_comment = s.lstrip().startswith("#")
+        if lines and not is_comment and (odd_indent or not NODE_RE.match(s)):
+            lines[-1] += " " + s.strip()
+            continue
+        lines.append(s)
+
     nodes = []
     stack = []
-    for line in io.open(path, encoding="utf-8"):
-        s = line.rstrip("\n")
-        if not s.strip() or s.lstrip().startswith("#"):
+    for s in lines:
+        if s.lstrip().startswith("#"):
             continue
         m = NODE_RE.match(s)
         if not m:
@@ -179,9 +205,11 @@ def parse_dump(path):
         vidm = re.search(r"#([A-Za-z_0-9]+)", mid)
         descm = re.search(r'desc="([^"]*)"', mid)
         depth = len(indent) // 2
+        textm = re.search(r'"([^"]*)"', mid)
         n = Node(cls, vidm.group(1) if vidm else "", descm.group(1) if descm else "",
                  (int(l), int(t), int(r), int(b)),
-                 "hidden" in tail, "noimp" in mid or "noimp" in tail, depth)
+                 "hidden" in tail, "noimp" in mid or "noimp" in tail, depth,
+                 textm.group(1) if textm else "")
         while stack and stack[-1].depth >= depth:
             stack.pop()
         if stack:

@@ -199,7 +199,16 @@ object NodeDumper {
     }
 
     private fun clip(raw: String): String {
-        val one = raw.replace('\n', ' ').trim()
+        // 四种换行都要抹平，只换 '\n' 不够：BOSS 直聘的 JD 摘要是 "\r\n" 结尾，
+        // 抹掉 '\n' 之后还剩一个裸 '\r' —— 写进文件是一行，用 Python 读回来
+        // 会被通用换行模式当成换行，**一棵树断成两截**，输入框直接从根不可达
+        // （2026-12-10 对 BOSS 三份 dump 时报出来的假结论：input_box = None）。
+        val one = raw.replace("\r\n", " ")
+            .replace('\r', ' ')
+            .replace('\n', ' ')
+            .replace('\u2028', ' ')
+            .replace('\u2029', ' ')
+            .trim()
         return if (one.length <= MAX_TEXT) one else one.substring(0, MAX_TEXT) + "…"
     }
 }

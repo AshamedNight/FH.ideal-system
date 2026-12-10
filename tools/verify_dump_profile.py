@@ -175,7 +175,14 @@ def avatar_side(n, seq, width):
 
 
 def parse(path):
-    raw = open(path, encoding='utf-8', errors='replace').read().split('\n')
+    # **先抹掉裸 `\r` 再切行。** 默认的通用换行模式会把一个孤立的 `\r` 也当换行，
+    # 于是 `TextView #tv_detail "...\r\n 晋…" [72,1027,...]` 这种跨行文案会把
+    # 一条节点行切成两条；后半截缩进只有 1 格、深度算成 0，堆栈清空 ——
+    # 从那里起所有节点都挂到这截碎片下面、**从根节点不可达**。
+    # BOSS 直聘的 JD 摘要正是 `\r\n`，2026-12-10 三份 dump 因此被读成两半：
+    # 输入框和整个输入行凭空消失，看起来就像"这个平台的输入框不进无障碍树"。
+    raw = open(path, encoding='utf-8', errors='replace', newline='').read()
+    raw = raw.replace('\r\n', '\n').replace('\r', ' ').split('\n')
     pkg, nodes = '', []
     # dump 末尾会单独列「可编辑节点」：`# EditText #editContent editable=true text=""`。
     # 读降级平台（觅友、他趣那类整棵树被摘掉）就靠这一行证明"输入框其实能写"。
@@ -294,9 +301,21 @@ def report_list_page(pkg, prof, seq, rows, width):
 
     print("\n  说明：列表页本身没有输入框（这是对的）。App 靠 hasComposer 认出这一页、"
           "\n        点行进入会话，绝不会把每行的预览当成聊天内容。")
-    ok = bool(unread_rows)
-    print("\n结论：", "可以从列表进入未读会话" if ok else "进不去：listItem/listUnread 配置不对")
-    return 0 if ok else 1
+    if unread_rows:
+        print("\n结论：可以从列表进入未读会话")
+        return 0
+    if prof.get('listUnread'):
+        print("\n结论：进不去：listUnread 配了，但一行都没命中 —— 选择器对不上这个平台的未读标记")
+        return 1
+    # listUnread **没配** + 通用线索（文案/desc 里含「未读」）也找不到：
+    # 这是一个**平台限制**，不是配置错误。BOSS 直聘就是这样 —— `#badge_view`
+    # 每一行恒在、里面是空的，红点数画在 canvas 上，没有任何节点能当判据。
+    # 按失败处理会逼人瞎配一个选择器出来，那比"能力缺失"危险得多。
+    print("\n结论：这个平台**没有可读的未读标记**（listUnread 未配，通用线索也找不到）。"
+          "\n      可以托管，但演示**只能在你打开的那个会话里回**，不会自己切到下一个未读 ——"
+          "\n      这是平台限制（红点画在 canvas 上、节点里读不到），不是配置错误。"
+          "\n      要让它自己切会话，只能靠平台自己的入口（nextUnread），配了才可能。")
+    return 0
 
 
 def main():

@@ -1443,6 +1443,12 @@ object NodeQuery {
         // hintText 是 API 26 加的，本项目 minSdk = 26，可以直接读
         val hint = node.hintText?.toString()
         if (raw.isNotEmpty() && !hint.isNullOrEmpty() && raw == hint) return ""
+        // 第二道：占位文案被**真的 setText 进去**的平台（BOSS 直聘）。
+        // 空框读回来是「和Ta聊一聊~」而 hintText 是空的，上面那道放行 ——
+        // 后果是上层以为"框里已有草稿"，直接去点发送（其实一个字都没填），
+        // 或者反过来跳过填入。2026-12-10 三份 dump 实测就是这一句。
+        val t = raw.trim()
+        if (t.isNotEmpty() && profile.inputPlaceholder.any { it == t }) return ""
         return raw
     }
 

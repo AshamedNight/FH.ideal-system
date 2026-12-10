@@ -95,6 +95,20 @@ data class PlatformProfile(
     val message: List<Selector>,
     /** 输入框。 */
     val input: List<Selector>,
+
+    /**
+     * 输入框空着时**读到的那句占位文案**（BOSS 直聘的「和Ta聊一聊~」）。
+     *
+     * [com.autoreply.app.platform.NodeQuery.inputText] 会把它当成"空"。
+     *
+     * 为什么 `hintText` 那道挡不住：BOSS 的占位是**真的 setText 进去的**，
+     * 而 `hintText` 是空的 —— 于是空框读回来是一句正常文案，上层判定
+     * "框里已经有草稿了"，接着去点发送（其实一个字都没填），或者干脆不再填入。
+     * 2026-12-10 三份 dump 实测：空框 `text="和Ta聊一聊~"`、有字 `text="测试"`。
+     *
+     * 只放**整句相等**的文案，不做包含匹配 —— 用户真的打了这几个字也算他赢。
+     */
+    val inputPlaceholder: List<String> = emptyList(),
     /** 只有命中这些才算"在聊天页"，用来挡掉"在首页也瞎读"的情况。 */
     val pageHint: List<Selector>,
     /**
@@ -309,6 +323,7 @@ object Profiles {
                     messageList = o.selectors("messageList"),
                     message = o.selectors("message"),
                     input = o.selectors("input"),
+                    inputPlaceholder = o.strings("inputPlaceholder"),
                     pageHint = o.selectors("pageHint"),
                     exclude = o.strings("exclude"),
                     nextUnread = o.selectors("nextUnread"),
