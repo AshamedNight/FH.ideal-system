@@ -304,6 +304,17 @@ async function beat(port, token, payload) {
   // 精简心跳不许把上一轮带上来的字段抹掉 —— 否则面板上会变成"未知机型"，而它刚报过
   check('精简心跳不抹机型', d1 && d1.model, 'Redmi Note 12');
   check('精简心跳不抹已发数', d1 && d1.sent, 7);
+  // 新建档的设备字段必须是初值而不是 undefined —— 否则 `[beat]` 日志会打出
+  // `demo=undefined idle=undefineds`，看起来像"设备没把这些传上来"，实际只是没写过。
+  // 日志是调不通时唯一能看的东西，不能让它说谎。
+  //
+  // 这里必须**直接读账本文件**，不能读 /admin/api/devices：那一层自己也做了兜底，
+  // 兜底在，删掉 deviceEntry 的初值它仍然是 false/0 —— 断言会假绿（实测如此）。
+  const ledger = JSON.parse(fs.readFileSync(path.join(tmp, 'data3.json'), 'utf8'));
+  const dRaw = (ledger.devices || {}).phoneEEEEEE || {};
+  check('新建档 demo 落盘为布尔', dRaw.demo, false);
+  check('新建档 idleSec 落盘为数字', typeof dRaw.idleSec, 'number');
+  check('新建档 sent 落盘为数字', typeof dRaw.sent, 'number');
   // 只要碰过中转（聊天或心跳）就该有号：只调模型、还没升级到带心跳的旧包也一样
   const nos = (admDev.devices || []).map((x) => x.no);
   check('碰过中转的设备全都有号', nos.length > 0 && nos.every((n) => n > 0), true);

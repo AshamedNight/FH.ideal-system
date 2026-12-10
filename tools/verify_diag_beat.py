@@ -144,6 +144,15 @@ def main():
     need('ensureDir(path.dirname(DATA))' in save,
          'saveStore 先建目录（否则 nextNo 不落盘 → 重启后短号重发）')
 
+    # 新建档的运行态字段要有初值。没有初值时 `[beat]` 会打出
+    # `demo=undefined idle=undefineds` —— 那行字看起来像"设备没把这些传上来"，
+    # 实际只是这个键还没被写过。日志是调不通时唯一能看的东西，不能让它说谎。
+    ent = body_of(relay, 'function deviceEntry(deviceId)')
+    need("typeof d.demo !== 'boolean'" in ent,
+         'deviceEntry 给 demo 兜布尔初值（否则日志打出 undefined）')
+    need('for (const k of [' in ent and 'idleSec' in ent,
+         'deviceEntry 给计数类字段兜数字初值（sent/fail/upFail/qlen/idleSec）')
+
     print('\n[5] relay：五种状态，含"活着但没动"')
     st = body_of(relay, 'function stateOf(d, now)')
     need("return 'never'" in st, "stateOf 有 never（装了没启用）")

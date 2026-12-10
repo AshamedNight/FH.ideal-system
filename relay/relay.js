@@ -115,6 +115,17 @@ function deviceEntry(deviceId) {
   if (typeof d.limit !== 'number' || d.limit <= 0) d.limit = DAILY_LIMIT;
   if (!d.days) d.days = {};
 
+  // 运行态字段统一兜底。没有初值时心跳日志会打出 `demo=undefined idle=undefineds`,
+  // 那句话看起来像"设备没把这些字段传上来",实际只是这个键还没被写过 ——
+  // 而日志是调不通时唯一能看的东西,不能让它说谎。
+  if (typeof d.demo !== 'boolean') d.demo = false;
+  if (typeof d.v !== 'string') d.v = '';
+  if (typeof d.model !== 'string') d.model = '';
+  if (typeof d.pkg !== 'string') d.pkg = '';
+  for (const k of ['sent', 'fail', 'upFail', 'qlen', 'idleSec', 'w', 'h', 'sdk']) {
+    if (typeof d[k] !== 'number') d[k] = 0;
+  }
+
   // 短号在**建档的唯一入口**发，而不是只在 /v1/beat 里发。
   // 否则「只调模型、还没升级到带心跳那版」的旧包会在面板上显示成 #00 ——
   // 那看起来像一个号码，其实不是，而且它和"新设备"分不开。
