@@ -2029,6 +2029,49 @@ object NodeQuery {
     }
 
     /**
+     * 「发送格」的中心：从这一排最右那个键的右边缘，一直算到屏幕右缘。
+     *
+     * 为什么需要**第二个**落点：[sendEdgePoint] 的公式建立在"发送键和它左边那个键
+     * 同宽、同一个右边距"上。1080 那台成立（空框右边距 33px、有字 201px），
+     * 720 那台不成立 —— 它的输入行右边留下**一整格 160px 的空位**
+     * （表情键 `[504,560]`，屏幕 720），发送键画在里面，而公式只算出 670：
+     * 贴着按钮右缘过 8px，量偏一点、或者按钮画得窄一点，那一下就是空处。
+     * 空处的症状是"手势派发成功、日志写已点发送、平台一条没收到"。
+     *
+     * 这个函数不看键宽、也不看内边距，只用这一格自己的两条边界取中点：
+     * 720 那台算出 640（截图里那颗紫色「发送」的中心就是 640 上下），
+     * 1080 有字时算出 979（同城实测中心 984）。
+     *
+     * 两个落点**都在按钮里面**，所以演示先用公式、点不动再点这个 ——
+     * 两发都空才说明按钮不在这条横线上（那时才轮到输入法的「发送」动作）。
+     */
+    fun sendSlotPoint(root: AccessibilityNodeInfo, profile: PlatformProfile): SendTarget? {
+        if (!profile.sendEdgeTap) return null
+        val screen = r(root)
+        if (screen.width() <= 0 || screen.height() <= 0) return null
+        val box = inputBox(root, profile) ?: return null
+        val b = r(box)
+        if (b.width() <= 0 || b.height() <= 0) return null
+        val tail = rightSideButtons(root, profile).maxByOrNull { it.rect.right } ?: return null
+        // 右端那个键还贴着屏幕边 = 右边根本没留格子，"格里中心"无从谈起。
+        // 这一条把 1080 空框那种形态挡在外面（表情键右边距 33px）。
+        val edge = (screen.width() * RIGHT_EDGE_RATIO).coerceAtLeast(24f)
+        if (screen.right - tail.rect.right <= edge) return null
+
+        val x = ((tail.rect.right + screen.right) / 2f)
+            .coerceIn(tail.rect.right + 1f, screen.right - 1f)
+        val y = b.exactCenterY().coerceIn(screen.top + 1f, screen.bottom - 1f)
+        return SendTarget(
+            x,
+            y,
+            "发送格中心 x=${x.toInt()} y=${y.toInt()}" +
+                "（这一格是 ${tail.rect.right}~${screen.right}）",
+            null,
+            Rect(x.toInt() - 1, y.toInt() - 1, x.toInt() + 1, y.toInt() + 1),
+        )
+    }
+
+    /**
      * 屏幕上 (x,y) 压着的**最小**那个节点，只为写日志 —— 不参与任何判据。
      *
      * 为什么值这一个函数：点发送失败时，"点了哪个坐标"是不够的 ——

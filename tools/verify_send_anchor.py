@@ -389,6 +389,29 @@ def edge_point(box, screen, nodes=None, profile=None, ratio=None):
     return (x, y)
 
 
+def slot_point(box, screen, nodes=None, profile=None):
+    """NodeQuery.sendSlotPoint 的 Python 版：这一格的两条边界取中点。
+
+    格子的两条边界是**现读**的：左边 = 这一排最右那个键的右边缘，
+    右边 = 屏幕右缘。不看键宽、不看内边距 —— 那两样在这台 720 上
+    和 1080 完全不是一回事（见 2d 节）。
+    """
+    if nodes is None or profile is None:
+        return None
+    sw = screen.width
+    btns = right_side_buttons(nodes, screen, profile)
+    tail = max(btns, key=lambda c: c.box[2]) if btns else None
+    if tail is None:
+        return None
+    # 右端那个键还贴着边 = 右边没留格子
+    if screen.box[2] - tail.box[2] <= max(sw * RIGHT_EDGE, 24):
+        return None
+    x = (tail.box[2] + screen.box[2]) / 2.0
+    x = min(max(x, tail.box[2] + 1), screen.box[2] - 1)
+    y = (box.box[1] + box.box[3]) / 2.0
+    return (x, y)
+
+
 def point_in(pt, box):
     """点是不是落在这个矩形里。"""
     return box[0] <= pt[0] <= box[2] and box[1] <= pt[1] <= box[3]
@@ -661,6 +684,77 @@ def main():
             else:
                 ok("欢友 profiles.json：sendEdgeTap = true")
 
+    # ---- 2d. 720 那台：右边留了一整格，公式落点贴到按钮右缘 ----
+    #
+    # 2026-12-10 用户第二台设备的聊天页 dump（720x1600，`检测问题欢友.txt`）。
+    # 同一个 App、同一份 profiles.json，但这台的输入行**右边留了一整格 160px**：
+    # 表情键 [504,560]，屏宽 720。于是：
+    #   · 公式 `屏宽 - 3.1% - 键宽/2` 落 670 —— 贴着按钮右缘（截图里那颗紫色
+    #     「发送」是 600~678），量偏一点就是空处，而点空没有任何症状；
+    #   · 「这一格」的两条边界 560 / 720 取中点才是 640，和截图里的按钮中心一致。
+    # 所以演示必须有两个落点：公式（1080 那台正中）+ 格中点（720 那台正中）。
+    print("== 2d. 720 那台的 160px 空位：两个落点都得在格子里 ==")
+    SMALL = os.path.join(ROOT, "检测问题欢友.txt")
+    if not os.path.exists(SMALL):
+        print("  skip 检测问题欢友.txt 不在本机（真机 dump 不入库，CI 上属正常）")
+    elif not hy:
+        bad("profiles.json 里没有欢友 —— 这份判据没有配置可查")
+    else:
+        sn = parse_dump(SMALL)
+        sroot = sn[0]
+        sbox = input_box(sn, sroot, hy)
+        sbtns = right_side_buttons(sn, sroot, hy)
+        if sbox is None or not sbtns:
+            bad("720 那份 dump 定位不到输入框或右端键 —— 这台和 1080 的界面结构不同，"
+                "先看 dump 里输入行的 id 还是不是配置里那个")
+        else:
+            stail = max(sbtns, key=lambda c: c.box[2])
+            gap = sroot.box[2] - stail.box[2]
+            if gap <= sroot.width * RIGHT_EDGE:
+                print("  skip 这台右边距 %d 没超过界线，不属于「留整格」的形态" % gap)
+            else:
+                # 这一条不是"通过项"，是把隐患钉在判据里：形状判不出有没有字
+                ok("720 那台：空框右边距 %d px（界线 %.0f）—— 形状判据在这台上判不出有没有字，"
+                   "只能靠落点覆盖，见下面两条" % (gap, sroot.width * RIGHT_EDGE))
+                pe = edge_point(sbox, sroot, sn, hy)
+                ps = slot_point(sbox, sroot, sn, hy)
+                left, right = stail.box[2], sroot.box[2]
+                if ps is None:
+                    bad("slot_point 在这台上返回 None：右边明明留了 %d px" % gap)
+                elif not (left < ps[0] < right):
+                    bad("格中点 x=%.0f 不在 %d~%d 这一格里" % (ps[0], left, right))
+                elif min(ps[0] - left, right - ps[0]) < 10:
+                    bad("格中点 x=%.0f 离格子边界不足 10px —— 等于又贴边了" % ps[0])
+                else:
+                    ok("格中点 (%.0f,%.0f)：落在 %d~%d 正中，距两边 %.0f / %.0f px"
+                       % (ps[0], ps[1], left, right, ps[0] - left, right - ps[0]))
+                if not (left < pe[0] < right):
+                    bad("公式落点 x=%.0f 掉出了这一格 —— 那一下点在格子外面" % pe[0])
+                elif pe[0] - left < 10:
+                    bad("公式落点 x=%.0f 离格左缘只剩 %.0f px：按 1080 的键宽推出来的，"
+                        "这台按钮画得窄就点空" % (pe[0], pe[0] - left))
+                else:
+                    ok("公式落点 x=%.0f 也在格里（距左缘 %.0f px）—— 两发互为兜底"
+                       % (pe[0], pe[0] - left))
+                if abs(pe[0] - ps[0]) < 20:
+                    bad("两个落点只差 %.0f px：等于点同一个地方，多给的那一发没有意义"
+                        % abs(pe[0] - ps[0]))
+                else:
+                    ok("两个落点相差 %.0f px（%.0f / %.0f）：按钮画在哪一段都能覆盖"
+                       % (abs(pe[0] - ps[0]), pe[0], ps[0]))
+
+                # 反过来：**1080 空框那台右边没有格子**，格中点必须是 None。
+                # 这一条是上一段那个"贴边闸门"的功能判据 —— 闸门去掉之后
+                # 它会算出 1063（表情键右边那一小截空处），点下去落在屏幕最边上。
+                if os.path.exists(HY_EMPTY):
+                    en = parse_dump(HY_EMPTY)
+                    ebox = input_box(en, en[0], hy)
+                    if ebox is not None and slot_point(ebox, en[0], en, hy) is not None:
+                        bad("1080 空框那份也算出了格中点：那台表情键贴着屏幕边，右边没有格子，"
+                            "该返回 None")
+                    elif ebox is not None:
+                        ok("1080 空框：表情键贴边 → 格中点返回 None（不会去点屏幕最边上那截空处）")
+
     # ---- 3. 真机的真实形态：输入框右边排着三个键 ----
     #
     # 同城 dump 那一份里，输入框右边**只有**发送键，所以"取最近的"恰好也对。
@@ -835,6 +929,38 @@ FrameLayout [0,0,1080,2248]
         bad("demoDoSend 没有第三条路（输入法发送动作）：前两种都没反应时只能停")
     else:
         ok("demoDoSend：量过的平台直接点右缘 → 坐标点 / 节点点击 / 输入法发送，三档都接了")
+
+    # 2d 那节算出来的是"两个落点都在按钮里"，但只有**接进演示**才算数 ——
+    # 落点函数写得再对，demoDoSend 只点一次，720 那台照样点空。
+    slot_fn = func_body(nodeq, "sendSlotPoint") or ""
+    if "((tail.rect.right + screen.right) / 2f)" not in slot_fn:
+        bad("sendSlotPoint 的 x 不是「这一格的两条边界取中点」—— 拿键宽或比例算的话，"
+            "720 那台（右边一格 160px）和 1080 那台（右边距 33px）只能顾一头")
+    elif "profile.sendEdgeTap" not in slot_fn:
+        bad("sendSlotPoint 没按平台开关：没量过布局的平台会被点一个凭空的格中点")
+    elif "rightSideButtons(root, profile)" not in slot_fn:
+        bad("sendSlotPoint 没现读右端那个键：格子的左边界是它给的")
+    elif "RIGHT_EDGE_RATIO" not in slot_fn:
+        bad("sendSlotPoint 没挡「右端键还贴着边」的形态：那时右边根本没有格子")
+    elif "if (screen.right - tail.rect.right <= edge) return null" not in slot_fn:
+        bad("sendSlotPoint 里那个贴边闸门没接在条件上（只留了个常量名）："
+            "1080 空框那台会算出屏幕最右边的空处")
+    else:
+        ok("sendSlotPoint：格左边界现读右端键、右边到屏幕缘取中点，贴边时返回 null")
+
+    if "attempt <= 2" not in send:
+        bad("demoDoSend 还是只有两档：第二个落点没有机会跑（720 那台会连点两次同一个点）")
+    elif ("NodeQuery.sendSlotPoint(root, profile) ?: NodeQuery.sendTarget(root, profile)"
+          not in send):
+        bad("demoDoSend 第二档没换成 sendSlotPoint —— 那一发还是贴按钮右缘的老公式")
+    else:
+        ok("demoDoSend：第一档走公式、第二档走格中点（点不动才换输入法动作）")
+
+    aft = func_body(cap, "demoAfterTap") or ""
+    if "attempt < 3" not in aft:
+        bad("demoAfterTap 最多只让重试到第 2 次：第二档落点等于没接（点空了就判死）")
+    else:
+        ok("demoAfterTap：确认不了会一路重试到第 3 档（两个落点 + 输入法）")
 
     # 「读不到输入框内容就照点」是 2026-12-06 第三轮那次连点三次的根因：
     # 那个平台上发送键和表情键是同一格，框里没字时点下去弹的是表情面板。

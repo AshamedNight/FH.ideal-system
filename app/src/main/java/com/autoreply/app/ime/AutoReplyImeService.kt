@@ -1543,40 +1543,55 @@ class AutoReplyImeService : InputMethodService() {
      * 确认被清空时把草稿放进剪贴板 —— 至少用户手里有一份能粘。
      */
     private fun verifyWritten(text: String) {
-        mainHandler.postDelayed({
-            val ic = currentInputConnection ?: return@postDelayed
-            val before = try {
-                ic.getTextBeforeCursor(text.length + 4, 0)?.toString()
-            } catch (_: Exception) {
-                null
+        mainHandler.postDelayed({ readBackWritten(text, round = 0) }, 250L)
+    }
+
+    /**
+     * 回读一次；空了**再等一轮**才判"被清空"。
+     *
+     * 为什么要两轮：有的平台提交后先清空、隔几百毫秒才把同一句重新贴回来
+     * （或者回读要等它刷过一帧）。250ms 就判死，会把"其实已经写进去了"当成
+     * "被清空" —— 之后整条链路（重放 → 等粘贴 → 跳过）都按空框走，界面上
+     * 明明有一整句，程序却在等一个人来粘。2026-12-10 第二台设备上用户看到的
+     * 「可以正常填入消息，但是无法发送」就是这条假警报带出来的。
+     */
+    private fun readBackWritten(text: String, round: Int) {
+        val ic = currentInputConnection ?: return
+        val before = try {
+            ic.getTextBeforeCursor(text.length + 4, 0)?.toString()
+        } catch (_: Exception) {
+            null
+        }
+        when {
+            // null = 这个输入框不支持回读，没法验证。不报错，只说明情况
+            before == null -> statusView?.text = "已写入（无法回读验证）"
+            before.isEmpty() && round < 1 -> {
+                statusView?.text = "回读是空的，再等一轮确认"
+                mainHandler.postDelayed({ readBackWritten(text, round + 1) }, 600L)
             }
-            when {
-                // null = 这个输入框不支持回读，没法验证。不报错，只说明情况
-                before == null -> statusView?.text = "已写入（无法回读验证）"
-                before.isEmpty() -> {
-                    // 框里已经没了：我们记的那份也失效了，
-                    // 不清掉的话下次会拿它去比对、白删
-                    lastCommitted = null
-                    val ok = copyDraft(text)
-                    // 必须带上草稿开头：用户唯一能判断"这是不是刚写的那条"的依据。
-                    // 原来只说"草稿已放剪贴板"，粘出来是旧话术时完全没法分辨
-                    // 是没写进剪贴板、还是自己在历史里点错了。
-                    statusView?.text = if (ok) {
-                        "被 App 清空了 · 剪贴板：${text.take(12)}"
-                    } else {
-                        "被 App 清空了 · 剪贴板没写进去（被别的 App 占用？）"
-                    }
-                    // **光把草稿放剪贴板不够，必须把"没留住"这件事告诉服务。**
-                    //
-                    // 不通知的话，服务以为写进去了：演示照样去点发送（点的是空框），
-                    // 等 5~6 秒发现没上屏，再跳过这个会话、重新生成一条新话术 ——
-                    // 2026-12-07 真机用户看到的就是「卡住，最后重复生成了一次」。
-                    // 通知之后服务会撤回已排的发送，并把**同一句**原样重写。
-                    com.autoreply.app.capture.CaptureService.instance?.onImeDraftCleared(text)
+            before.isEmpty() -> {
+                // 框里已经没了：我们记的那份也失效了，
+                // 不清掉的话下次会拿它去比对、白删
+                lastCommitted = null
+                val ok = copyDraft(text)
+                // 必须带上草稿开头：用户唯一能判断"这是不是刚写的那条"的依据。
+                // 原来只说"草稿已放剪贴板"，粘出来是旧话术时完全没法分辨
+                // 是没写进剪贴板、还是自己在历史里点错了。
+                statusView?.text = if (ok) {
+                    "被 App 清空了 · 剪贴板：${text.take(12)}"
+                } else {
+                    "被 App 清空了 · 剪贴板没写进去（被别的 App 占用？）"
                 }
-                else -> statusView?.text = "已写入 ${text.take(12)}"
+                // **光把草稿放剪贴板不够，必须把"没留住"这件事告诉服务。**
+                //
+                // 不通知的话，服务以为写进去了：演示照样去点发送（点的是空框），
+                // 等 5~6 秒发现没上屏，再跳过这个会话、重新生成一条新话术 ——
+                // 2026-12-07 真机用户看到的就是「卡住，最后重复生成了一次」。
+                // 通知之后服务会撤回已排的发送，并把**同一句**原样重写。
+                com.autoreply.app.capture.CaptureService.instance?.onImeDraftCleared(text)
             }
-        }, 250L)
+            else -> statusView?.text = "已写入 ${text.take(12)}"
+        }
     }
 
     /**

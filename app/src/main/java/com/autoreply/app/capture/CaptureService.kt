@@ -1802,13 +1802,23 @@ class CaptureService : AccessibilityService() {
                 return
             }
             how = "命中了「发送」按钮（文案 / id）：${NodeQuery.describeNode(btn)}"
-        } else if (attempt <= 1) {
+        } else if (attempt <= 2) {
             // 语义判据一个都没命中 —— 这类平台的发送键是自绘 View
             // （同城：`FrameLayout`，无 id / 文案 / desc）。改从**节点树里**
             // 把"输入框右边那个方块"找出来点它的中心：
             // 比例是某一张 dump 量出来的，兄弟关系是每次现读的（见 NodeQuery.sendAnchor）。
             // 树里连方块都没有（同城框里有字时就是这样）才退回"屏幕右缘那一行"。
-            val target = NodeQuery.sendTarget(root, profile)
+            //
+            // **第一次用公式，第二次用「发送格」中点。**
+            // 公式假设"发送键和左边那个键同宽、同一个右边距" —— 1080 那台成立，
+            // 720 那台不成立：它的输入行右边留了一整格 160px（表情键 `[504,560]`，
+            // 屏宽 720），公式算出 670，离按钮右缘只剩 8px。两个点都在按钮里面，
+            // 所以两发都空才换输入法那一招。
+            val target = if (attempt == 1) {
+                NodeQuery.sendTarget(root, profile)
+            } else {
+                NodeQuery.sendSlotPoint(root, profile) ?: NodeQuery.sendTarget(root, profile)
+            }
             if (target == null) {
                 // 把候选打出来：用户照抄一个 id 进 profiles.json 的 send，下次就不会再停在这
                 logAuto("发送按钮没找到。输入框附近可点的节点：" + NodeQuery.sendCandidatesDump(root, profile))
@@ -1838,7 +1848,7 @@ class CaptureService : AccessibilityService() {
                 com.autoreply.app.platform.TextWriter.tapAt(this, target.x, target.y)
             }
             if (!dispatched) {
-                if (attempt < 2) {
+                if (attempt < 3) {
                     logAuto("点发送没派发出去，重试一次")
                     armDemoSend(attempt + 1)
                 } else {
@@ -1848,11 +1858,11 @@ class CaptureService : AccessibilityService() {
             }
             how = "按坐标点（${target.x.toInt()},${target.y.toInt()}）"
         } else {
-            // 第三轮：让输入法替我们按"键盘上的发送键"。
+            // 最后一轮：让输入法替我们按"键盘上的发送键"。
             //
             // 这一步只在输入框自己声明了 `imeOptions=actionSend` 时才做：
             // 那种输入框的"发送"是编辑器动作，不经过屏幕坐标，也不经过按钮的触摸逻辑 ——
-            // 前两轮都点不动的时候，这是唯一还没试过的通道。
+            // 前面两个落点都点不动的时候，这是唯一还没试过的通道。
             // 反过来，没声明 actionSend 的输入框调它等于插入换行（多行编辑框），
             // 所以宁可不做 —— 判据在 AutoReplyImeService.canSendViaEditorAction()。
             val ime = com.autoreply.app.ime.AutoReplyImeService.instance
@@ -1947,7 +1957,7 @@ class CaptureService : AccessibilityService() {
                         demoPolls++
                         mainHandler.postDelayed({ demoAfterTap(attempt) }, 2_000L)
                     }
-                    attempt < 2 -> {
+                    attempt < 3 -> {
                         logAuto("没看到刚写的那句上屏，换一种方式点发送")
                         demoDoSend(attempt + 1)
                     }
@@ -1969,13 +1979,13 @@ class CaptureService : AccessibilityService() {
                     demoPolls++
                     logAuto("点完输入框里还有字，再看一眼（第 ${demoPolls + 1} 次确认）")
                     mainHandler.postDelayed({ demoAfterTap(attempt) }, 1_800L)
-                } else if (attempt < 2) {
+                } else if (attempt < 3) {
                     logAuto("还是没清空，换一种方式点发送")
                     demoDoSend(attempt + 1)
                 } else {
                     demoPendingSend = false
                     stopDemo(
-                        "演示停下：三种方式都没让这一条发出去（坐标点、节点点击、输入法发送）—— " +
+                        "演示停下：四种方式都没让这一条发出去（两个落点、节点点击、输入法发送）—— " +
                             "把上面「点发送」那几行发我"
                     )
                 }

@@ -128,15 +128,20 @@ def main():
 
     # ---------------------------------------------------------------- 1. 输入法侧
     print("== 1. 输入法：回读发现被清空，要通知服务 ==")
-    vw = func_body(ime, "verifyWritten") or ""
+    # 回读在 `readBackWritten` 里（2026-12-10 拆出来做"空一次再等一轮"）；
+    # 只在 verifyWritten 里找会假红，因为那个函数现在只负责排第一枪。
+    vw = func_body(ime, "readBackWritten") or func_body(ime, "verifyWritten") or ""
     if not vw:
-        bad("AutoReplyImeService.verifyWritten 不存在：commitText 乐观返回，没人回读")
+        bad("AutoReplyImeService.readBackWritten 不存在：commitText 乐观返回，没人回读")
     else:
         # **只看「清空」这一支。** 别处就算也调了一次，也救不了这条路径 ——
         # 真出事的就是 before.isEmpty() 里那一下。
         clear_br = branch_body(vw, "before.isEmpty() ->")
         if not clear_br:
-            bad("verifyWritten 没有「框里已经没了」这一支：清空发生在别处，这里判不出来")
+            bad("回读里没有「框里已经没了」这一支：清空发生在别处，这里判不出来")
+        elif "round < 1" not in vw:
+            bad("空一次就判死：有的平台提交后先清空、再贴回来，250ms 那一眼会把它判成"
+                "「被清空」—— 之后整条链路按空框走，界面上一整句却没人发（2026-12-10 720 那台）")
         elif "copyDraft(text)" not in clear_br:
             bad("清空后没把草稿放剪贴板：用户手里连一份能粘的都没有")
         elif "onImeDraftCleared(text)" not in clear_br:
@@ -146,7 +151,7 @@ def main():
             bad("回传顺序不对：必须在 copyDraft 之后 —— 重放发生在剪贴板有货之后，"
                 "颠倒的话用户粘到的是上一条旧话术")
         else:
-            ok("verifyWritten 的清空分支：先放剪贴板 → 再通知服务（同一支里，顺序锁死）")
+            ok("回读的「清空」分支：先等一轮再确认 → 放剪贴板 → 通知服务（顺序锁死）")
 
     # ---------------------------------------------------------------- 2. 服务侧
     print("== 2. 服务：收到「被清空」先撤回点发送，再重放 ==")
