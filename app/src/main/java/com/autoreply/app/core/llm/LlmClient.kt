@@ -216,37 +216,11 @@ class LlmClient(
     }
 
     /**
-     * 按 [proxyUrl] 建连接。地址写错时**退回直连**而不是直接失败 ——
-     * 代理是可选项，配错了不该让整条链路瘫掉，只是这一次可能连不上上游，
-     * 报错会落在网络层，仍然能看出是"连不上"而不是"配置崩了"。
+     * 按 [proxyUrl] 建连接。真正的规则在 [com.autoreply.app.core.net.Net.open] ——
+     * 诊断上报也用同一份，两处各写一份必然出现「模型通、上报不通」。
      */
-    private fun openConnection(url: URL): HttpURLConnection {
-        val raw = proxyUrl.trim()
-        if (raw.isEmpty()) return url.openConnection() as HttpURLConnection
-
-        return try {
-            val uri = URI(if (raw.contains("://")) raw else "http://$raw")
-            val host = uri.host
-            if (host.isNullOrEmpty()) {
-                url.openConnection() as HttpURLConnection
-            } else {
-                val port = when {
-                    uri.port > 0 -> uri.port
-                    uri.scheme.equals("socks5", true) || uri.scheme.equals("socks", true) -> 1080
-                    uri.scheme.equals("https", true) -> 443
-                    else -> 80
-                }
-                val type = if (uri.scheme?.startsWith("socks", ignoreCase = true) == true) {
-                    Proxy.Type.SOCKS
-                } else {
-                    Proxy.Type.HTTP
-                }
-                url.openConnection(Proxy(type, InetSocketAddress(host, port))) as HttpURLConnection
-            }
-        } catch (_: Exception) {
-            url.openConnection() as HttpURLConnection
-        }
-    }
+    private fun openConnection(url: URL): HttpURLConnection =
+        com.autoreply.app.core.net.Net.open(url, proxyUrl)
 
     /**
      * 本地假回复。刻意写得**不像**真人 —— 目的是验证管道，

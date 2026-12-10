@@ -98,8 +98,25 @@ async function chat(port, token, model) {
   return { status: r.status, body, used: r.headers.get('x-quota-used'), limit: r.headers.get('x-quota-limit') };
 }
 
-(async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
+/** 发一条心跳。body 传字符串可以测"不是合法 JSON"那条分支。 */
+async function beat(port, token, payload) {
+  const r = await fetch(`http://127.0.0.1:${port}/v1/beat`, {
+    method: 'POST',
+    headers: Object.assign(
+      { 'Content-Type': 'application/json' },
+      token ? { Authorization: 'Bearer ' + token } : {}
+    ),
+    body: typeof payload === 'string' ? payload : JSON.stringify(payload || {}),
+  });
+  const text = await r.text();
+  let body = null;
+  try {
+    body = JSON.parse(text);
+  } catch (_) {}
+  return { status: r.status, body };
+}
+
+(async () => {  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
   const dataFile = path.join(tmp, 'data.json');
   const up = await startMockUpstream();
   const relay = startRelay(RELAY_PORT, {
@@ -211,6 +228,7 @@ async function chat(port, token, model) {
     SHARED_KEY: FAKE,
     ADMIN_TOKEN: ADM,
     DATA: path.join(tmp, 'data3.json'),
+    REPORTS: path.join(tmp, 'rep3'),
   });
   if (!(await waitUp(`http://127.0.0.1:${PINNED_PORT}/healthz`))) {
     console.log('pinned 模式没起来');
@@ -261,6 +279,44 @@ async function chat(port, token, model) {
     })
     .toString().trim();
   check('issue 产出 id.假key', issued, `phoneCCCCCC.${FAKE}`);
+
+  console.log('\n【10】心跳与设备面板（M0 最小闭环）');
+  check('心跳无令牌 → 401', (await beat(PINNED_PORT, '', { v: '1.0.0' })).status, 401);
+  check('心跳不是合法 JSON → 400', (await beat(PINNED_PORT, `phoneDDDDDD.${FAKE}`, 'nope')).status, 400);
+
+  const b1 = await beat(PINNED_PORT, `phoneDDDDDD.${FAKE}`, {
+    v: '1.0.0', model: 'Redmi Note 12', sdk: 33, w: 1080, h: 2400,
+    machineHash: 'mh-a', demo: true, idleSec: 4, sent: 7,
+  });
+  check('心跳 200', b1.status, 200);
+  check('首次现身心跳就拿到短号', Number(b1.body.no) > 0, true);
+
+  const b2 = await beat(PINNED_PORT, `phoneDDDDDD.${FAKE}`, { v: '1.0.0', idleSec: 9, demo: false });
+  check('同一台短号不变', b2.body.no, b1.body.no);
+
+  const b3 = await beat(PINNED_PORT, `phoneEEEEEE.${FAKE}`, { v: '1.0.0', model: 'Mi 11' });
+  check('另一台的号更大（不复用）', Number(b3.body.no) > Number(b1.body.no), true);
+
+  const admDev = await (await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/devices`, {
+    headers: { 'X-Admin-Token': ADM },
+  })).json();
+  const d1 = (admDev.devices || []).find((x) => x.id === 'phoneDDDDDD');
+  // 精简心跳不许把上一轮带上来的字段抹掉 —— 否则面板上会变成"未知机型"，而它刚报过
+  check('精简心跳不抹机型', d1 && d1.model, 'Redmi Note 12');
+  check('精简心跳不抹已发数', d1 && d1.sent, 7);
+  // 只要碰过中转（聊天或心跳）就该有号：只调模型、还没升级到带心跳的旧包也一样
+  const nos = (admDev.devices || []).map((x) => x.no);
+  check('碰过中转的设备全都有号', nos.length > 0 && nos.every((n) => n > 0), true);
+  check('号不重复', new Set(nos).size, nos.length);
+  check('列表按号升序', nos.join(','), nos.slice().sort((a, b) => a - b).join(','));
+
+  const devNoTok = await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/devices`);
+  check('设备列表无口令 → 403', devNoTok.status, 403);
+  const page = await fetch(`http://127.0.0.1:${PINNED_PORT}/admin`);
+  const pageHtml = await page.text();
+  check('/admin 页面可打开', page.status, 200);
+  // 页面本身不含数据，所以不做鉴权；数据全在 /admin/api/*（上面那条已经验过 403）
+  check('/admin 页面含标题', /设备运行状况/.test(pageHtml), true);
 
   pinned.kill();
   up.close();

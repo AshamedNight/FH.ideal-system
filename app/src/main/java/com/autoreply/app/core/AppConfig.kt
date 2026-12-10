@@ -530,6 +530,48 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putString(KEY_LLM_PROXY, value.trim()).apply()
 
     /**
+     * 是否上报运行状况。
+     *
+     * 正常只发心跳（几十字节，不含任何聊天内容）；出错才发一份现场包（几何 / 状态机 / 树摘要）。
+     * 两样都不含聊天正文。
+     *
+     * 默认值分两种：开发版**关**（自己调代码时不该往外发），分发版**开**
+     * （分发方要在面板上看到设备，这是它存在的意义），而且 distribution.json 里
+     * 可以写 `reportOn: false` 关掉。分发版开着的理由不是"默认全开更省事"，
+     * 而是"没有心跳这台设备在面板上就不存在"，那样推下去等于没做后台。
+     */
+    var reportOn: Boolean
+        get() = if (distributionEnabled) {
+            dist!!.optBoolean("reportOn", true)
+        } else {
+            sp.getBoolean(KEY_REPORT_ON, false)
+        }
+        set(value) = sp.edit().putBoolean(KEY_REPORT_ON, value).apply()
+
+    /**
+     * 上报地址。分发版强制内置，开发版读设置页（留空 = 关闭）。
+     *
+     * 没写 `reportUrl` 就从中转地址推：relayUrl 形如 `https://xxx/v1`，
+     * 上报口在同一台机器的 `/v1/beat`。这样分发方只需要维护一个地址，
+     * 少一个"漏填了就收不到数据"的坑。
+     */
+    val reportUrl: String
+        get() {
+            if (distributionEnabled) {
+                val explicit = dist!!.optString("reportUrl").trim()
+                if (explicit.isNotEmpty()) return explicit
+                val relay = dist!!.optString("relayUrl").trim().trimEnd('/')
+                val root = if (relay.endsWith("/v1")) relay.dropLast(3) else relay
+                return "$root/v1/beat"
+            }
+            return reportUrlOverride
+        }
+
+    var reportUrlOverride: String
+        get() = sp.getString(KEY_REPORT_URL, "") ?: ""
+        set(value) = sp.edit().putString(KEY_REPORT_URL, value.trim()).apply()
+
+    /**
      * 「问答助手」单独用的接口地址 / Key / 模型。
      *
      * 为什么要能分开：助手是**纯消耗**（问一次就是一次完整的正文 + 两三千字知识源），
@@ -756,6 +798,8 @@ class AppConfig(context: Context) {
         private const val KEY_LLM_KEY = "llm_key"
         private const val KEY_LLM_MODEL = "llm_model"
         private const val KEY_LLM_PROXY = "llm_proxy"
+        private const val KEY_REPORT_ON = "report_on"
+        private const val KEY_REPORT_URL = "report_url"
         private const val KEY_HELP_URL = "help_url"
         private const val KEY_HELP_KEY = "help_key"
         private const val KEY_HELP_MODEL = "help_model"

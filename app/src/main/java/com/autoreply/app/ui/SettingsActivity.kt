@@ -19,6 +19,7 @@ import android.widget.Toast
 import com.autoreply.app.R
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.Feature
+import com.autoreply.app.core.diag.Diag
 import com.autoreply.app.core.llm.GreetingHooks
 import com.autoreply.app.core.llm.TalkStyle
 import com.autoreply.app.core.log.ChatLogStore
@@ -135,6 +136,46 @@ class SettingsActivity : Activity() {
             root.addView(field("helpApiKey", "API Key（留空=内置/复用）", config.helpApiKey, InputType.TYPE_TEXT_VARIATION_PASSWORD))
             root.addView(field("helpModel", "模型名（留空=内置/复用）", config.helpModel, InputType.TYPE_CLASS_TEXT))
         }
+
+        root.addView(section("运行数据（可选）"))
+        root.addView(
+            check("上报运行状况（正常只发心跳，出错才发现场）", config.reportOn) {
+                config.reportOn = it
+            }
+        )
+        root.addView(note(
+            "心跳每 60 秒一条、几十字节：只说「还活着、在跑什么、回过多少条」，不发聊天内容。\n" +
+                "出错时才发一份现场：当时的输入框位置、发送落点、卡在哪一步、" +
+                "无障碍树摘要（消息正文换成字数）。\n\n" +
+                "为什么需要它：这类故障（卡住、点了没发出去）在手机上只留四行日志，滚掉就没了，" +
+                "而失败现场只在那一刻存在 —— 事后翻日志永远拼不回来。\n" +
+                "关掉之后分发方看不到这台设备，出问题只能靠你描述。"
+        ))
+        if (!config.distributionEnabled) {
+            root.addView(
+                field(
+                    "reportUrl",
+                    "上报地址（留空=关闭）",
+                    config.reportUrlOverride,
+                    InputType.TYPE_TEXT_VARIATION_URI,
+                )
+            )
+        }
+        root.addView(action("测试上报一次") {
+            // 先把框里的地址落进配置再发 —— 不然「填了地址、没点保存、点测试」
+            // 会报"没有上报地址"，看起来像功能坏了，其实只是没保存
+            if (!config.distributionEnabled) config.reportUrlOverride = textOf("reportUrl")
+            val url = config.reportUrl
+            Toast.makeText(
+                this@SettingsActivity,
+                "正在上报：${url.ifBlank { "（没配地址）" }}",
+                Toast.LENGTH_SHORT,
+            ).show()
+            Diag.beatOnce(this@SettingsActivity, config) { msg ->
+                Toast.makeText(this@SettingsActivity, msg, Toast.LENGTH_LONG).show()
+                android.util.Log.i("AutoReply", "测试上报：$msg")
+            }
+        })
 
         root.addView(section("风险档位"))
         root.addView(note("档位决定程序能自动做到哪一步。发送永远由你点，任何档位都不会替你发。"))
@@ -926,6 +967,8 @@ class SettingsActivity : Activity() {
             config.helpBaseUrl = textOf("helpBaseUrl")
             config.helpApiKey = textOf("helpApiKey")
             config.helpModel = textOf("helpModel")
+            // 上报地址同样只在开发版里有这个框
+            config.reportUrlOverride = textOf("reportUrl")
         }
         // 人设（persona / personaJson）不在这里写了：两个输入框已经挪进「话术管理」，
         // 页面里根本没有这两个 key。硬写会把配置清空 —— textOf 对不存在的输入框返回空串。
