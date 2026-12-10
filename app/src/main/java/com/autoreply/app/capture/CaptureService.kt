@@ -238,6 +238,18 @@ class CaptureService : AccessibilityService() {
          * （现在 4~10 秒，那段有 demoRestTask 挡着）都长。
          */
         private const val DEMO_STALL_RECOVER_MS = 45_000L
+
+        /**
+         * 演示：刚切进一个会话、消息区读到 0 条时，重读几次再判「这条不用回」。
+         *
+         * 2026-12-10 真机（同城夜聊）：点「全自动」之后会话被一个接一个点过去，
+         * 草稿一条都没有。形状是「点箭头 → 800ms 后读消息 → 读到 0 条 →
+         * 判这个会话不用回 → 又点箭头」，每个会话只花一两秒。
+         *
+         * **读空 ≠ 没有消息**：刚换会话时消息区还在渲染，隔一秒再读就有了。
+         * 两次足够（实测同城首屏 1~2 秒），再多会让"真的没话说"的会话白等。
+         */
+        private const val DEMO_EMPTY_RETRY_MAX = 2
     }
 
     private var config: AppConfig? = null
@@ -775,6 +787,14 @@ class CaptureService : AccessibilityService() {
     private var demoDraftText = ""
 
     /**
+     * 刚切进一个会话后，消息区读到 0 条时已经重读了几次（见 [DEMO_EMPTY_RETRY_MAX]）。
+     *
+     * 每进一个会话都要清零 —— 不清的话第一次空读就把额度用光，
+     * 之后每个新会话又是"读空即跳过"，症状会在第一个会话之后原样复发。
+     */
+    private var demoEmptyRetry = 0
+
+    /**
      * 这一条草稿还剩几次「原样重放」的机会（见 [demoReplayDraft]）。
      *
      * 只有**本轮真的交付过**（filled / pending）才会充上值 —— 不充的话，
@@ -1273,6 +1293,7 @@ class CaptureService : AccessibilityService() {
         demoServedAt = 0L
         demoTriedPkgs.clear()
         demoPendingSend = false
+        demoEmptyRetry = 0
         demoDraftText = ""
         cancelPasteWait()
         demoPolls = 0
@@ -1702,6 +1723,8 @@ class CaptureService : AccessibilityService() {
             val inChat = fresh != null && pf != null && NodeQuery.hasComposer(fresh, pf)
             if (inChat) {
                 if (attempt > 1) logAuto("等第 $attempt 次才进到聊天页（平台渲染慢，不是点错）")
+                // 从列表点进来 = 换了一个会话，读空重读的额度要重新给。
+                demoEmptyRetry = 0
                 batchStep()
                 return@postDelayed
             }
@@ -2470,6 +2493,29 @@ class CaptureService : AccessibilityService() {
         val messages = NodeQuery.readMessages(root, profile)
         val peer = NodeQuery.peerName(root, profile)
 
+        // ---- 演示：刚切进来的会话，消息区可能还没渲染出来 ----
+        //
+        // 2026-12-10 真机（同城夜聊）：点了「全自动」，会话一个接一个被点过去，
+        // 草稿一条都没有 —— 用户的原话是「不等待输入框粘贴进回复之后就会切换到下一条」。
+        // 形状是「点箭头 → 读消息 → 读到 0 条 → 判『这个会话不用回』→ 又点箭头」。
+        //
+        // **读空 ≠ 没有消息**（同一条判据见 readMessages 的注释与 MEMORY）：
+        // 刚换会话时消息区还在渲染，隔一秒再读就有了。所以空读**先重读**，
+        // 不许立刻判死；重读到上限才往下走（并留一行说明为什么跳过）。
+        if (demoActive) {
+            if (messages.isNotEmpty()) {
+                demoEmptyRetry = 0
+            } else if (demoEmptyRetry < DEMO_EMPTY_RETRY_MAX) {
+                demoEmptyRetry++
+                logAuto(
+                    "演示：这个会话一条消息都没读出来，等它渲染再看一眼" +
+                        "（第 $demoEmptyRetry/$DEMO_EMPTY_RETRY_MAX 次）"
+                )
+                mainHandler.postDelayed({ if (demoActive && batchActive) batchStep() }, 1_200L)
+                return
+            }
+        }
+
         // 对方插话 → 已经拆好、还没轮到发的后几段立刻作废。
         //
         // 场景：我的回复被拆成 2~3 段，第 1 段刚发出去，对方就说了新话。
@@ -2532,6 +2578,24 @@ class CaptureService : AccessibilityService() {
             }
             runAuto(null, manual = true) { r -> afterBatchFill(r) }
             return
+        }
+
+        // 演示：这条不生成 → **必须留一行「为什么」**。
+        //
+        // 这是整个循环里唯一不留痕迹的出口。没有它，界面上看到的就是
+        // "一个会话接一个会话地切"，日志里只有一行行「演示：已发 N/M · 昵称」，
+        // 分不清是「没读到消息」「读到了但最后一句是我方说的」还是「刚回过一条」——
+        // 三种原因的处置完全不同（等渲染 / 加选择器 / 正常跳过），只能靠猜。
+        if (demoActive) {
+            val why = when {
+                lastOther == null && messages.isEmpty() ->
+                    "消息区一条都没读出来（重读了 $DEMO_EMPTY_RETRY_MAX 次仍是空的）"
+                lastOther == null ->
+                    "读到 ${messages.size} 条，最后一句是我方说的"
+                demoSkip -> "这个会话刚替它回过一条（一个会话一条）"
+                else -> "最后那句已经回过（30 分钟内不重复）"
+            }
+            logAuto("演示：这个会话不生成 —— $why，去看下一个")
         }
 
         // **切会话之前，框里不能留着字。**
@@ -2728,6 +2792,8 @@ class CaptureService : AccessibilityService() {
             demoServedPeer = ""
             demoServedAt = 0L
             demoTriedPkgs.clear()
+            // 换会话了 —— 上一条会话的"读空重读"额度作废，新会话配新额度。
+            demoEmptyRetry = 0
         }
 
         // 等会话渲染完再读。太短会读到上一个会话的残留节点，

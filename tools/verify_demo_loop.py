@@ -676,6 +676,42 @@ def check_seams():
     need("removeCallbacks(notesTick)" in stop_fn,
          "onStop 里撤掉刷新定时器（别在后台每秒重画整页）")
 
+    # 11.11 一条消息都没读到时，不许直接切下一个会话
+    #
+    # 2026-12-10 真机（同城夜聊）：点「全自动」之后会话被一个接一个点过去，
+    # 草稿一条都没有 —— 用户的原话「不等待输入框粘贴进回复之后就会切换到下一条」。
+    # 形状是「点箭头 → 读消息 → 读到 0 条 → 判『这个会话不用回』→ 又点箭头」。
+    #
+    # **读空 ≠ 没有消息**（刚换会话时消息区还在渲染），所以空读必须先重读；
+    # 重读到上限才允许往下走，而且**必须写一行原因** —— 这是整个循环里
+    # 唯一不留痕迹的出口，删掉它，这种故障就只能靠猜。
+    need("DEMO_EMPTY_RETRY_MAX" in cap,
+         "有「刚换会话读空 → 重读几次」的上限常量")
+    empty_at = step.find("demoEmptyRetry < DEMO_EMPTY_RETRY_MAX")
+    need(empty_at >= 0,
+         "batchStep 在消息读空时先重读，不是立刻判「这条不用回」去点下一个未读")
+    if empty_at >= 0:
+        seg_empty = step[empty_at:empty_at + 900]
+        need("postDelayed" in seg_empty and "batchStep()" in seg_empty,
+             "空读之后必须重新排队 —— 只 return 就又成了静默死路")
+        need("return" in seg_empty, "重读这一轮不许继续往下点「下一个未读」")
+    need(cap.count("demoEmptyRetry = 0") >= 3,
+         "重读额度要在「开新一场 / 换会话 / 读到了」三处清零 —— "
+         "不清的话第一个空读就把额度烧光，症状从第二个会话起照样复发")
+    # 光数出现次数不够（三处删成一处照样数得到）：三处必须在各自的函数/分支里。
+    need("demoEmptyRetry = 0" in start_fn,
+         "startDemo 要清零（上一次跑剩的额度不许带进新一场）")
+    enter_fn = between(cap, "private fun enterChatFromList", "private fun demoDoSend",
+                       "enterChatFromList")
+    need("demoEmptyRetry = 0" in enter_fn,
+         "从列表点进会话之后要清零（那是真的换了一个会话）")
+    clear_at = step.find("demoTriedPkgs.clear()")
+    need(clear_at >= 0 and "demoEmptyRetry = 0" in step[clear_at:clear_at + 400],
+         "点箭头成功换会话之后要清零（和 demoTriedPkgs.clear() 同一处）")
+    need("这个会话不生成" in step,
+         "跳过某个会话时必须写一行原因（唯一不留痕迹的出口："
+         "「没读到消息 / 最后一句是我方说的 / 刚回过」三种处置完全不同）")
+
     return bad
 
 
