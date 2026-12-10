@@ -313,7 +313,8 @@ async function beat(port, token, payload) {
   const ledger = JSON.parse(fs.readFileSync(path.join(tmp, 'data3.json'), 'utf8'));
   const dRaw = (ledger.devices || {}).phoneEEEEEE || {};
   check('新建档 demo 落盘为布尔', dRaw.demo, false);
-  check('新建档 idleSec 落盘为数字', typeof dRaw.idleSec, 'number');
+  // idleSec 不能兜 0：0 会被读成「刚刚发过」，而这台还没发出过任何一条。
+  check('新建档 idleSec 落盘为 null', dRaw.idleSec, null);
   check('新建档 sent 落盘为数字', typeof dRaw.sent, 'number');
   // 只要碰过中转（聊天或心跳）就该有号：只调模型、还没升级到带心跳的旧包也一样
   const nos = (admDev.devices || []).map((x) => x.no);

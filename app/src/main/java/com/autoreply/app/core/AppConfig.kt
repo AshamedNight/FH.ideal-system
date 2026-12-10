@@ -572,6 +572,16 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putString(KEY_REPORT_URL, value.trim()).apply()
 
     /**
+     * 中转分配的短号（#01 起）。0 = 还没上报成功过。
+     *
+     * **只能由服务端发**：`deviceId` 是客户端自己生成的，两台机都能自称 `#03`，
+     * 历史、额度、报错就对不上人。这里只是把服务端回的号记住，用来显示和报给分发方。
+     */
+    var reportNo: Int
+        get() = sp.getInt(KEY_REPORT_NO, 0)
+        set(value) = sp.edit().putInt(KEY_REPORT_NO, value).apply()
+
+    /**
      * 「问答助手」单独用的接口地址 / Key / 模型。
      *
      * 为什么要能分开：助手是**纯消耗**（问一次就是一次完整的正文 + 两三千字知识源），
@@ -800,6 +810,7 @@ class AppConfig(context: Context) {
         private const val KEY_LLM_PROXY = "llm_proxy"
         private const val KEY_REPORT_ON = "report_on"
         private const val KEY_REPORT_URL = "report_url"
+        private const val KEY_REPORT_NO = "report_no"
         private const val KEY_HELP_URL = "help_url"
         private const val KEY_HELP_KEY = "help_key"
         private const val KEY_HELP_MODEL = "help_model"

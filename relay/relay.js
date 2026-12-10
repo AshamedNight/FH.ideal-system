@@ -122,9 +122,13 @@ function deviceEntry(deviceId) {
   if (typeof d.v !== 'string') d.v = '';
   if (typeof d.model !== 'string') d.model = '';
   if (typeof d.pkg !== 'string') d.pkg = '';
-  for (const k of ['sent', 'fail', 'upFail', 'qlen', 'idleSec', 'w', 'h', 'sdk']) {
+  for (const k of ['sent', 'fail', 'upFail', 'qlen', 'w', 'h', 'sdk']) {
     if (typeof d[k] !== 'number') d[k] = 0;
   }
+  // idleSec 是唯一**不兜 0** 的字段。它表示「距离最后一次成功发出多久」，
+  // 一台还没发出过任何一条的设备，"没有值"才是真话；兜 0 会被读成
+  // 「刚刚发过」—— 面板和日志都看不出「这台还没动过」。
+  if (d.idleSec === undefined) d.idleSec = null;
 
   // 短号在**建档的唯一入口**发，而不是只在 /v1/beat 里发。
   // 否则「只调模型、还没升级到带心跳那版」的旧包会在面板上显示成 #00 ——
@@ -205,7 +209,10 @@ function stateOf(d, now) {
   const age = now - d.lastSeen;
   if (age > SILENT_MS) return 'lost';
   if (age > ONLINE_MS) return 'silent';
-  if (d.demo && Number(d.idleSec || 0) * 1000 > STUCK_IDLE_MS) return 'stuck';
+  // 「卡住」只判演示中的设备。非演示时 idleSec 大是**正常**的 ——
+  // 一上午没有新消息，它就是没动过，那时我们分不清"闲着"和"卡住"，
+  // 硬判会把所有安静的设备染黄。演示是明确"应该一直在动"的场景，才判得准。
+  if (d.demo && d.idleSec !== null && Number(d.idleSec) * 1000 > STUCK_IDLE_MS) return 'stuck';
   return 'ok';
 }
 
@@ -607,7 +614,8 @@ const server = http.createServer((req, res) => {
         upFail: d.upFail, qlen: d.qlen, first: b.first === true, bytes: buf.length,
       });
       console.log(`[beat] id=${id} no=${no} v=${d.version || '?'} ${d.model || '?'} `
-        + `${d.w}x${d.h} ${buf.length}B demo=${d.demo} idle=${d.idleSec}s`);
+        + `${d.w}x${d.h} ${buf.length}B demo=${d.demo} `
+        + `idle=${d.idleSec === null ? '还没发过' : d.idleSec + 's'}`);
       return json(res, 200, { ok: true, no, serverTime: now });
     });
   }
@@ -641,7 +649,8 @@ const server = http.createServer((req, res) => {
           h: d.h || 0,
           pkg: d.pkg || '',
           demo: !!d.demo,
-          idleSec: Number(d.idleSec) || 0,
+          // null 原样传出去：面板要能说「还没发过」，而不是「0 秒前刚动过」。
+          idleSec: d.idleSec === null ? null : Number(d.idleSec) || 0,
           sent: Number(d.sent) || 0,
           fail: Number(d.fail) || 0,
           upFail: Number(d.upFail) || 0,

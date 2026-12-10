@@ -13,6 +13,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.autoreply.app.BuildConfig
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.Feature
+import com.autoreply.app.core.diag.Diag
 import com.autoreply.app.core.guard.PacerGuard
 import com.autoreply.app.core.guard.SentTracker
 import com.autoreply.app.notify.MessageNotificationListener
@@ -250,6 +251,24 @@ class CaptureService : AccessibilityService() {
          * 两次足够（实测同城首屏 1~2 秒），再多会让"真的没话说"的会话白等。
          */
         private const val DEMO_EMPTY_RETRY_MAX = 2
+
+        /**
+         * 心跳间隔。
+         *
+         * 60 秒是权衡出来的：再密（15 秒）面板更"实时"，但一条几十字节 × 上百台
+         * 就是浪费，而且断网时重试会更频繁；再疏（5 分钟）「它卡住了」会晚十几分钟
+         * 才显示，那时人可能已经坐在旁边看屏幕了。**判断"卡住"靠的不是间隔，
+         * 是 [Diag.Snap.idleSec]** —— 心跳再密，只要 idleSec 骗不了人。
+         */
+        private const val DIAG_BEAT_MS = 60_000L
+
+        /**
+         * 第一条心跳早一点发。
+         *
+         * 60 秒后才发第一条，人装完打开面板会以为"没上报"（然后就去关开关）。
+         * 8 秒是等系统把服务、配置、无障碍都绑好之后再报，不至于报出个空白状态。
+         */
+        private const val DIAG_BEAT_FIRST_MS = 8_000L
     }
 
     private var config: AppConfig? = null
@@ -595,6 +614,78 @@ class CaptureService : AccessibilityService() {
         // 没有这条，用户只能看到"没反应"，分不清是没收到、还是收到了被忽略。
         MessageNotificationListener.diag = { note -> logAuto(note) }
         registerClipListener()
+
+        // 心跳：进程活着就一直报。挂服务自己的 handler，不挂面板的刷新定时器
+        // （那个在 onStop 里会被撤掉，锁屏后正好全变灰）。
+        startDiagBeat()
+    }
+
+    /**
+     * 起自动心跳。已经起着就先撤再排，不会叠出两条链。
+     *
+     * 关掉开关后**这条循环仍然在跑**，只是 `Diag.beat` 自己会提前 return。
+     * 这样做是为了"用户中途打开开关立刻生效" —— 排下一次的地方如果也跟着
+     * 开关走，打开开关后要等下次重连服务才会开始报，看起来就是"开关没用"。
+     */
+    private fun startDiagBeat() {
+        stopDiagBeat()
+        val task = object : Runnable {
+            override fun run() {
+                // 已经被换掉/撤掉（stopDiagBeat 之后队列里还留着这一条）→ 不再接力
+                if (diagBeatTask !== this) return
+                val cfg = config
+                if (cfg != null) {
+                    val idle = if (lastSendOkAt <= 0L) {
+                        null
+                    } else {
+                        (SystemClock.elapsedRealtime() - lastSendOkAt) / 1000
+                    }
+                    // 回调是空的：**上报失败绝不写进 autoLog**。断网时它每分钟
+                    // 失败一次，写进去就把用户唯一能看的四行日志刷没了。
+                    Diag.beat(
+                        this@CaptureService,
+                        cfg,
+                        Diag.Snap(
+                            pkg = lastTargetPkg.orEmpty(),
+                            demo = demoActive,
+                            sent = diagSent,
+                            fail = diagFail,
+                            idleSec = idle,
+                        ),
+                    )
+                }
+                mainHandler.postDelayed(this, DIAG_BEAT_MS)
+            }
+        }
+        diagBeatTask = task
+        mainHandler.postDelayed(task, DIAG_BEAT_FIRST_MS)
+    }
+
+    private fun stopDiagBeat() {
+        diagBeatTask?.let { mainHandler.removeCallbacks(it) }
+        diagBeatTask = null
+    }
+
+    /**
+     * 记一次「确认发出」（心跳报的 sent / idleSec）。
+     *
+     * **有两条链会走到这里，所以必须去重**：
+     *  - 演示：`demoConfirmSent` —— 按界面形状判"刚才那句上屏了没有"
+     *  - 通知 / 自动回复：界面变化回调里的 `sentConfirmed` —— 按"右侧多了我说的那句"判
+     *
+     * 实测（2026-12-10 模拟器）：只接后者的话，演示发了 2 条，心跳报的 sent 还是 0 ——
+     * 演示根本走不到那一段（它确认得更早，而且 mock 平台那句话读不回来）。
+     * 两条链对同一条消息的确认相隔最多一两秒，所以 1 秒内只记一次。
+     *
+     * 代价：**沙盒的 drill 模式（0.5~1.2 秒一条）可能少记一条**。真机演示间隔
+     * 4~10 秒、自动回复更疏，不会撞上。沙盒自测看日志条数即可，别拿这个数对账。
+     */
+    private fun noteSentOk() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastSentNoteAt < 1_000L) return
+        lastSentNoteAt = now
+        diagSent++
+        lastSendOkAt = now
     }
 
     override fun onDestroy() {
@@ -609,6 +700,7 @@ class CaptureService : AccessibilityService() {
         releaseDemoWakeLock()
         demoBeat?.let { mainHandler.removeCallbacks(it) }
         demoBeat = null
+        stopDiagBeat()
         super.onDestroy()
     }
 
@@ -874,6 +966,36 @@ class CaptureService : AccessibilityService() {
      * 输入框里躺着一句草稿等用户自己点发送。
      */
     private var demoBeat: Runnable? = null
+
+    /**
+     * 自动心跳的循环。
+     *
+     * **必须挂在服务自己的 [mainHandler] 上，不能挂面板的刷新定时器**
+     * （[notesTick] 那一路在 `onStop` 里 `removeCallbacks`）—— 挂上去的效果是
+     * "用户在前台时面板绿着，一锁屏全部变灰"，而那正是最需要知道状态的时段。
+     */
+    private var diagBeatTask: Runnable? = null
+
+    /** 本次运行以来**确认发出**的条数（心跳报的 sent）。只统计真的到对方手里。 */
+    private var diagSent = 0
+
+    /** 本次运行以来「点了发送但没生效」的次数（心跳报的 fail）。 */
+    private var diagFail = 0
+
+    /**
+     * 最后一次确认发出的时刻（elapsedRealtime）。
+     *
+     * 心跳报的 `idleSec` 就是它算的。**不能用「最后一次日志」**当代理：
+     * 卡住的时候日志也在滚（"等第 N 次才能进到聊天页"），会把"20 分钟没动"
+     * 报成"30 秒前刚动过"，面板全绿 —— 那就白设这个字段了。
+     */
+    private var lastSendOkAt = 0L
+
+    /**
+     * 上次记 [noteSentOk] 的时刻。两条确认链（演示 / 界面回调）可能对同一条消息
+     * 各报一次，1 秒内只认第一次。
+     */
+    private var lastSentNoteAt = 0L
 
     /**
      * 最近一次真写进输入框的时刻。
@@ -1986,6 +2108,10 @@ class CaptureService : AccessibilityService() {
                     }
                     else -> {
                         demoPendingSend = false
+                        // 这是「点了发送但没生效」唯一的收口 —— 三档都试过、都没上屏。
+                        // 心跳报的 fail 就从这里 +1：面板上「失败 3 次」才有意义
+                        // （其它出口都是"没点成"或"卡住"，不是"点了没用"）。
+                        diagFail++
                         stopDemo(
                             "演示停下：点了三次发送，消息区始终没出现「${demoDraftText.take(12)}…」—— " +
                                 "上面几行写着每次点的是哪儿，把它发我"
@@ -2034,6 +2160,7 @@ class CaptureService : AccessibilityService() {
         // 已经发出去了：等粘贴结束，排着的轮询作废（它只该在「框还是空的」时跑）。
         cancelPasteWait()
         demoSent++
+        noteSentOk()
         batchLeft = (demoLimit - demoSent).coerceAtLeast(0)
         logAuto("演示：已发出 $demoSent/$demoLimit 条（$why）")
         if (!demoGuardOk()) return
@@ -3624,6 +3751,7 @@ class CaptureService : AccessibilityService() {
         val sentConfirmed = if (demoActive) sentByText else (sentByCount || sentByText)
         if (sentConfirmed) {
             PacerGuard(this, cfg).recordSent(nowWall)
+            noteSentOk()
             // 记下"我说了什么、有没有带问号"，这些都是回复率的分析维度
             val myLastSent = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
             dbAsync {

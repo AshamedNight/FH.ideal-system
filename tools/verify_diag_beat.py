@@ -55,6 +55,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RELAY = os.path.join(ROOT, 'relay', 'relay.js')
 DIAG = os.path.join(ROOT, 'app/src/main/java/com/autoreply/app/core/diag/Diag.kt')
+CAP = os.path.join(ROOT, 'app/src/main/java/com/autoreply/app/capture/CaptureService.kt')
 NET = os.path.join(ROOT, 'app/src/main/java/com/autoreply/app/core/net/Net.kt')
 LLM = os.path.join(ROOT, 'app/src/main/java/com/autoreply/app/core/llm/LlmClient.kt')
 
@@ -111,11 +112,41 @@ def body_of(src, signature):
     return ''
 
 
+def body_of_fn(src, signature):
+    """取函数体，但**跳过签名行里的前几个大括号**。
+
+    为什么不能用 body_of：Kotlin 签名里能出现 `= {}`（默认参数）和 `= { e -> }`
+    （lambda 参数）。body_of 从签名后第一个 `{` 开始配对，正好撞上那个空的 `{}`，
+    depth 立刻归零 → 返回空字符串 → 判据永远查不到东西，而且**看起来是"没实现"**
+    而不是"判据写错了"。取签名所在行的最后一个 `{` 才对。
+    """
+    i = src.find(signature)
+    if i < 0:
+        return ''
+    eol = src.find('\n', i)
+    if eol < 0:
+        eol = len(src)
+    j = src.rfind('{', i, eol)
+    if j < 0:
+        return ''
+    depth = 0
+    for k in range(j, len(src)):
+        c = src[k]
+        if c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+            if depth == 0:
+                return src[j + 1:k]
+    return ''
+
+
 def main():
     relay = strip_comments(read(RELAY))
     diag = strip_comments(read(DIAG))
     net = strip_comments(read(NET))
     llm = strip_comments(read(LLM))
+    cap = strip_comments(read(CAP))
 
     print('\n[1] relay：心跳口本身')
     need("'/v1/beat'" in relay, '/v1/beat 路由存在')
@@ -150,8 +181,13 @@ def main():
     ent = body_of(relay, 'function deviceEntry(deviceId)')
     need("typeof d.demo !== 'boolean'" in ent,
          'deviceEntry 给 demo 兜布尔初值（否则日志打出 undefined）')
-    need('for (const k of [' in ent and 'idleSec' in ent,
-         'deviceEntry 给计数类字段兜数字初值（sent/fail/upFail/qlen/idleSec）')
+    need('for (const k of [' in ent and 'sent' in ent,
+         'deviceEntry 给计数类字段兜数字初值（sent/fail/upFail/qlen）')
+    # idleSec 相反：**它不许兜 0**。0 会被读成「刚刚发过」，而这台可能从没发出过。
+    need('d.idleSec = null' in ent,
+         'idleSec 没值时为 null（兜 0 会被面板读成「0 秒前刚动过」）')
+    need('idleSec' not in ent.split('for (const k of')[1].split(']')[0],
+         'idleSec 不在那个数字兜底循环里 —— 否则上面那条形同虚设')
 
     print('\n[5] relay：五种状态，含"活着但没动"')
     st = body_of(relay, 'function stateOf(d, now)')
@@ -169,9 +205,13 @@ def main():
 
     print('\n[7] app：Diag 这个类')
     need('fun beatOnce(' in diag, 'beatOnce 存在')
-    bo = body_of(diag, 'fun beatOnce(')
+    # 闸门在 beat() 里 —— beatOnce 现在只是转调（设置页按钮和自循环共用同一条链，
+    # 各写一遍闸门必然出现「按钮有拦截、心跳没有」）
+    bo = body_of_fn(diag, 'fun beat(')
     need('if (!cfg.reportOn)' in bo and 'return' in bo,
          'reportOn 是闸门（关着就直接 return）')
+    need('beat(ctx, cfg, null, onDone)' in diag,
+         'beatOnce 转调 beat（闸门只写一遍 —— 按钮和心跳共用同一条链）')
     need('Thread {' in diag and 'main.post' in diag,
          '请求在子线程、回调回主线程')
     need('logAuto' not in diag,
@@ -186,6 +226,56 @@ def main():
          'LlmClient.openConnection 委托给 Net.open（否则代理规则两份）')
     need('openConnection(Proxy(' not in llm,
          'LlmClient 里没留第二份代理实现')
+
+    print('\n[9] app：心跳是服务自己的循环（挂面板定时器会在 onStop 后全变灰）')
+    need('DIAG_BEAT_MS' in cap and 'DIAG_BEAT_FIRST_MS' in cap,
+         '心跳间隔与首次延迟有常量')
+    svc = body_of(cap, 'override fun onServiceConnected()')
+    need('startDiagBeat()' in svc,
+         '服务连上就起心跳（不在这里起 → 要等某次重连才开始报）')
+    beat = body_of(cap, 'private fun startDiagBeat()')
+    need('mainHandler.postDelayed(this, DIAG_BEAT_MS)' in beat,
+         '自己接力排下一次（只排一次的话报完第一条就没了）')
+    need('notesTick' not in beat and 'btn_demo' not in beat,
+         '心跳不许挂面板的刷新定时器：那一路在 onStop 里 removeCallbacks，'
+         '挂上去就是「前台绿、锁屏全灰」，而那正是最该看状态的时段')
+    need('stopDiagBeat()' in body_of(cap, 'override fun onDestroy()'),
+         'onDestroy 要撤掉心跳（不撤，服务销毁后还会每分钟醒一次）')
+    need('lastSendOkAt' in beat and 'SystemClock.elapsedRealtime() - lastSendOkAt' in beat,
+         'idleSec 从「最后一次确认发出」算')
+    need('lastLogAt' not in beat and 'lastAutoNote' not in beat,
+         'idleSec 不许拿日志时间顶替 —— 卡住时日志也在滚，'
+         '会把「20 分钟没动」报成「30 秒前刚动过」，面板全绿')
+    need('Diag.beat(' in beat,
+         '自循环真的发 Diag.beat（否则只是个空转的定时器）')
+
+    conf = body_of_fn(cap, 'if (sentConfirmed) {')
+    need('noteSentOk()' in conf,
+         '界面回调那一支要记（通知 / 自动回复链靠它）')
+    dc = body_of_fn(cap, 'private fun demoConfirmSent(')
+    need('noteSentOk()' in dc,
+         '演示确认那一支也要记 —— 实测只接前者时：演示发了 2 条，心跳报的 sent 还是 0，'
+         '因为演示根本走不到那段界面回调')
+    note = body_of_fn(cap, 'private fun noteSentOk()')
+    need('diagSent++' in note and 'lastSendOkAt = now' in note,
+         '收口函数里推进 sent 与 idleSec')
+    need('1_000L' in note,
+         '有去重窗口 —— 两条链会对同一条消息各报一次，不去重面板上「已发」翻倍')
+    need(cap.count('diagSent++') == 1,
+         'diagSent 只在一处 ++（写两处比不写更糟：同一条计两次，对账时看不出真假）')
+    i = cap.find('diagFail++')
+    need(i >= 0 and 'stopDemo(' in cap[i:i + 400],
+         'fail 记在「三次都没上屏」那一支（它紧接着 stopDemo）')
+
+    need(all(k in diag for k in ['val pkg', 'val demo', 'val sent', 'val fail', 'val idleSec']),
+         'Diag.Snap 五个业务字段')
+    need('snap.idleSec?.let' in diag,
+         'idleSec 为 null 时不发这个字段 —— 发 0 会被面板读成「刚刚发过」')
+    need(diag.count('upFail.incrementAndGet()') == 1,
+         'upFail 只有一处 +1（多写一处会让面板的失败数翻倍）')
+    need('upFail.incrementAndGet()' in body_of(diag, 'onFailure = { e ->'),
+         'upFail 只在「真的试了但没成」时 +1 —— 地址没配、开关关着都不算，'
+         '那不是报不上来，是压根没打算报')
 
     print()
     if bad:

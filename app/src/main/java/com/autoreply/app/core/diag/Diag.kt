@@ -10,12 +10,14 @@ import com.autoreply.app.core.net.Net
 import org.json.JSONObject
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 设备运行状况：**正常只发心跳，出错才上报现场**。
  *
- * 这一版（M0）只有心跳，没有现场。原因很简单：先把「手机 → relay → 面板」这条线
- * 走通，再往里填内容。线没通就写业务，出问题时你分不清是"没抓到"还是"没传上去"。
+ * 这一版（M1）心跳带上了业务状态（在跑哪个应用、演示开着没有、回过几条、多久没动）。
+ * 原因很直接：**心跳只能证明进程活着，不能证明它还在干活**。卡在「等输入框」里的
+ * 服务照样每分钟发心跳，面板会全绿，而实际早就停了 —— 720 那台当初就是这个形状。
  *
  * 三条硬约束：
  *  1. **绝不在主线程发请求。** 上报失败也不许影响通话/演示。
@@ -26,6 +28,32 @@ import java.security.MessageDigest
 object Diag {
 
     private val main = Handler(Looper.getMainLooper())
+
+    /**
+     * 累计上报失败次数（进程内）。
+     *
+     * 存在的理由：**报不上来的时候 relay 什么也收不到**，面板上那台就是"安静"，
+     * 和"锁屏了"长得一样。所以失败次数只能在设备端攒着，等某一次通了随心跳带上去，
+     * 面板才知道「它曾经连不上」。
+     */
+    private val upFail = AtomicInteger(0)
+
+    /**
+     * 心跳的业务部分。
+     *
+     * 全部由调用方给 —— Diag 不该去猜"演示开着吗""发了几条"，那属于服务。
+     * 字段可以缺：**缺了就不发**，relay 只更新这次真带了的那些。
+     * 宁可缺，也不填 0 占位 —— 0 会被面板读成"发过 0 条""刚刚动过"，
+     * 而真值是"不知道"。排查时假数据比没数据更坏。
+     */
+    data class Snap(
+        val pkg: String = "",
+        val demo: Boolean = false,
+        val sent: Int = 0,
+        val fail: Int = 0,
+        /** null = 本次运行还没成功发出过一条。别报 0：0 会被读成"刚刚发过"。 */
+        val idleSec: Long? = null,
+    )
 
     /**
      * 机型指纹：判「同号双机」和「疑似重装」用。
@@ -49,7 +77,7 @@ object Diag {
     }
 
     /** 组装一条心跳。字段可以缺，relay 只更新这次真带了的那些。 */
-    private fun payload(ctx: Context, cfg: AppConfig): JSONObject {
+    private fun payload(ctx: Context, cfg: AppConfig, snap: Snap?): JSONObject {
         val dm = ctx.resources.displayMetrics
         return JSONObject().apply {
             put("v", BuildConfig.VERSION_NAME)
@@ -59,19 +87,28 @@ object Diag {
             put("w", dm.widthPixels)
             put("h", dm.heightPixels)
             put("machineHash", machineHash(ctx))
-            // 下面这几项 M1 才真正有值，现在先不填 —— 填 0 会被面板当成"发过 0 条"
-            // （那和"还没开始"看起来一样，但含义完全不同）
             put("dev", cfg.deviceId)
+            if (snap != null) {
+                if (snap.pkg.isNotEmpty()) put("pkg", snap.pkg)
+                put("demo", snap.demo)
+                put("sent", snap.sent)
+                put("fail", snap.fail)
+                snap.idleSec?.let { put("idleSec", it) }
+            }
+            val uf = upFail.get()
+            if (uf > 0) put("upFail", uf)
         }
     }
 
     /**
      * 发一条心跳。回调在主线程。
      *
-     * 返回值是**给人看的一句话**：成功时报本机短号，失败时报到能直接动手的程度
+     * [snap] 为 null 时只报身份（设置页「测试上报一次」、M3 的安装回执都走这条）。
+     *
+     * 回调里是**给人看的一句话**：成功时报本机短号，失败时报到能直接动手的程度
      * （连不上 / 401 令牌 / 400 编码），不写"网络异常"这种没有下一步的词。
      */
-    fun beatOnce(ctx: Context, cfg: AppConfig, onDone: (String) -> Unit) {
+    fun beat(ctx: Context, cfg: AppConfig, snap: Snap?, onDone: (String) -> Unit = {}) {
         val url = cfg.reportUrl
         if (url.isBlank()) {
             onDone("没有上报地址：开发版在设置页填，分发版检查 distribution.json")
@@ -91,23 +128,40 @@ object Diag {
             return
         }
         val body = try {
-            payload(ctx, cfg).toString()
+            payload(ctx, cfg, snap).toString()
         } catch (e: Exception) {
             onDone("心跳都拼不出来：${e.javaClass.simpleName}")
             return
         }
 
         Thread {
-            val msg = try {
-                send(url, token, body, cfg.llmProxy)
-            } catch (e: Exception) {
-                "连不上 $url（${e.javaClass.simpleName}）"
-            }
+            val result = runCatching { send(url, token, body, cfg.llmProxy) }
+            val msg = result.fold(
+                onSuccess = { got ->
+                    if (got > 0) {
+                        if (cfg.reportNo != got) cfg.reportNo = got
+                        "已上报：本机 #%02d · %s".format(got, BuildConfig.VERSION_NAME)
+                    } else {
+                        // 200 但没号：服务端是老版本，或者发号逻辑坏了。
+                        // 这不是网络问题，别记进 upFail —— 面板会以为"报不上来"。
+                        "已上报（服务端没回短号，检查 relay 版本）"
+                    }
+                },
+                onFailure = { e ->
+                    upFail.incrementAndGet()
+                    "连不上 $url（${e.message ?: e.javaClass.simpleName}）"
+                },
+            )
             main.post { onDone(msg) }
         }.apply { isDaemon = true }.start()
     }
 
-    private fun send(url: String, token: String, body: String, proxy: String): String {
+    /** 设置页按钮用：只报身份，不关心业务状态。 */
+    fun beatOnce(ctx: Context, cfg: AppConfig, onDone: (String) -> Unit) =
+        beat(ctx, cfg, null, onDone)
+
+    /** @return 服务端回的短号；0 = 回了 200 但没有号（旧版 relay）。 */
+    private fun send(url: String, token: String, body: String, proxy: String): Int {
         val u = URL(url)
         val conn = Net.open(u, proxy)
         try {
@@ -124,20 +178,16 @@ object Diag {
             val code = conn.responseCode
             val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.use { it.readText() }.orEmpty()
-            return when (code) {
-                in 200..299 -> {
-                    val no = try {
-                        JSONObject(text).optInt("no", 0)
-                    } catch (_: Exception) {
-                        0
-                    }
-                    if (no > 0) "已上报：本机 #%02d · %s".format(no, BuildConfig.VERSION_NAME)
-                    else "已上报（服务端没回短号，检查 relay 版本）"
+            when (code) {
+                in 200..299 -> return try {
+                    JSONObject(text).optInt("no", 0)
+                } catch (_: Exception) {
+                    0
                 }
-                401 -> "401 令牌不对：本机 deviceId 与 relay 的 SHARED_KEY 不匹配"
-                400 -> "400 请求不是合法 JSON（这边拼错了，看 logcat）"
-                403 -> "403 被拒：检查 ADMIN_TOKEN / 地址是否指向了管理接口"
-                else -> "HTTP $code：${text.take(80)}"
+                400 -> throw IllegalStateException("请求不是合法 JSON（这边拼错了，看 logcat）")
+                401 -> throw IllegalStateException("令牌不对：deviceId 与 relay 的 SHARED_KEY 不匹配")
+                403 -> throw IllegalStateException("被拒：地址是否指向了管理接口")
+                else -> throw IllegalStateException("HTTP $code：${text.take(80)}")
             }
         } finally {
             try {

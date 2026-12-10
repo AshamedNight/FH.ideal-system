@@ -143,6 +143,17 @@ class SettingsActivity : Activity() {
                 config.reportOn = it
             }
         )
+        // 短号必须显示出来，否则分发时"这个号是谁"永远对不上人。
+        // 号是服务端发的：客户端自己生成的 deviceId 两台机可以重名，
+        // 而短号一旦分配就不再变、也不复用。
+        val reportNo = config.reportNo
+        root.addView(note(
+            if (reportNo > 0) {
+                "本机编号 #%02d —— 让用户把这行报给你，就能在面板上对到这台机".format(reportNo)
+            } else {
+                "本机编号：还没上报成功过（点下面的「测试上报一次」就会分配）"
+            }
+        ))
         root.addView(note(
             "心跳每 60 秒一条、几十字节：只说「还活着、在跑什么、回过多少条」，不发聊天内容。\n" +
                 "出错时才发一份现场：当时的输入框位置、发送落点、卡在哪一步、" +
