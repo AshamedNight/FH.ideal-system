@@ -778,6 +778,19 @@ function adminPage() {
            font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-all;
            max-height:360px;overflow:auto}
   .inc .loading{color:var(--faint);font-size:11px;padding:6px 0}
+  /* 「哪几台」里的短号：可点，点了直接展开那台的现场列表（复用设备表那套 openDetail）。
+     写成小胶囊而不是纯文字，是因为它是这一页唯一"能点进去"的东西，
+     长得像链接才有人点。 */
+  .chip{display:inline-block;margin:0 6px 0 0;padding:0 6px;border-radius:99px;
+        border:1px solid var(--line);background:#f7f5f1;cursor:pointer;
+        font-family:ui-monospace,Consolas,monospace;font-size:11px}
+  .chip:hover{border-color:#c9c4ba}
+  .chip.more{cursor:default;color:var(--faint);font-family:inherit}
+  /* 时窗切换：今天 / 最近 7 天。选中的那个要一眼看出来，否则点完不知道看的是哪段。 */
+  .rng{margin-left:10px;font-size:11px;letter-spacing:0}
+  .rng a{margin-left:8px;color:var(--faint);cursor:pointer;text-decoration:none;
+         border-bottom:1px solid transparent;padding-bottom:1px}
+  .rng a.on{color:var(--ink);border-bottom-color:var(--ink)}
   .err{margin-top:16px;color:var(--bad);font-size:12px}
   .empty{color:var(--faint);padding:22px 12px}
 </style>
@@ -795,6 +808,11 @@ function adminPage() {
 <th>机型</th><th>设备</th><th>今日已发</th><th>失败</th><th>失败率</th><th>今日报错</th><th>最差那台</th>
 </tr></thead><tbody id="hrows"></tbody></table></div>
 <div class="err" id="herr"></div>
+<h2 class="h2">问题 · 按 code<span class="cap" id="ccap"></span><span class="rng"><a data-d="1" class="on">今天</a><a data-d="7">最近 7 天</a></span></h2>
+<div class="tscroll"><table class="ht"><thead><tr>
+<th>问题</th><th>code</th><th>影响</th><th>次数</th><th>最近一次</th><th>哪几台</th>
+</tr></thead><tbody id="crows"></tbody></table></div>
+<div class="err" id="cerr"></div>
 <div class="detail" id="detail" hidden></div>
 <div class="err" id="err"></div>
 </div>
@@ -945,6 +963,10 @@ function draw(d){
  * 还得先关掉 —— 表格下面直接展开，滚一下就能对照。
  */
 var CURDEV=null;
+// 当前展开的现场是按哪个 code 过滤的（空 = 这台的全部现场）。
+// 「按 code 看影响几台」点进去要能看见**这一个错**在这台机器上的每一条，
+// 否则点 CRASH 的 #01 会看到 TARGET_LOST 混在里面，还得自己挑。
+var CURCODE='';
 function mmdd(t){
   var d0=new Date(t);
   var p=function(n){return String(n).padStart(2,'0');};
@@ -952,25 +974,29 @@ function mmdd(t){
 }
 function closeDetail(){
   CURDEV=null;
+  CURCODE='';
   var box=document.getElementById('detail');
   box.hidden=true;box.textContent='';
 }
 function openDetail(x){
-  if(CURDEV===x.id){closeDetail();return;}
-  CURDEV=x.id;
+  var code=x.code||'';
+  if(CURDEV===x.id&&CURCODE===code){closeDetail();return;}
+  CURDEV=x.id;CURCODE=code;
   var box=document.getElementById('detail');
   box.hidden=false;box.textContent='';
   var head=document.createElement('div');head.className='dhead';
   var who=document.createElement('span');who.className='who';
   who.textContent='#'+(x.no?String(x.no).padStart(2,'0'):'--')
-    +(x.note?' '+x.note:'')+' · 最近上报';
+    +(x.note?' '+x.note:'')
+    +(code?' · '+incLabel(code)+' 这一种':' · 最近上报');
   var xb=document.createElement('span');xb.className='x';xb.textContent='收起';
   xb.onclick=closeDetail;
   head.appendChild(who);head.appendChild(xb);
   box.appendChild(head);
   var wait=document.createElement('div');wait.className='loading';wait.textContent='读取中…';
   box.appendChild(wait);
-  fetch('/admin/api/incidents?dev='+encodeURIComponent(x.id)+'&limit=20',
+  fetch('/admin/api/incidents?dev='+encodeURIComponent(x.id)
+        +(code?'&code='+encodeURIComponent(code):'')+'&limit=20',
         {headers:token?{'X-Admin-Token':token}:{}})
     .then(function(r){
       if(r.status===403)throw new Error('未授权：地址后加 ?token=你的 ADMIN_TOKEN');
@@ -1099,6 +1125,70 @@ function tickHealth(){
       if(b)b.textContent='健康度读不到：'+(e.message||e);
     });
 }
+/* ---------------------------------------------------- 问题 · 按 code
+ * 三张表看的是三个不同的东西，缺一张就有一个问题"看不出要不要修"：
+ *   设备表 —— 这一台现在怎样；
+ *   健康度 —— 这类机型今天怎样；
+ *   这一张 —— **这个错一共影响几台**（同一个 code 可能横跨好几台、几种机型）。
+ * 「影响」和「次数」必须分开写：一台连报 3 次填成「3 台」，人会去查一台不存在的机器。
+ */
+function drawCodes(c){
+  var box=document.getElementById('crows');
+  if(!box)return;
+  document.getElementById('cerr').textContent='';
+  var list=c.codes||[];
+  document.getElementById('ccap').textContent=
+    (c.days>1?'最近 '+c.days+' 天':'今天')+' 共 '+(c.total||0)+' 类问题';
+  box.textContent='';
+  if(!list.length){
+    var tr0=document.createElement('tr'),td0=document.createElement('td');
+    td0.colSpan=6;td0.className='empty';
+    td0.textContent='今天还没有上报过现场包 —— 没有消息就是好消息。';
+    tr0.appendChild(td0);box.appendChild(tr0);return;
+  }
+  list.forEach(function(x){
+    var tr=document.createElement('tr');
+    txt(td(tr,'问题'),x.label,'lost',x.code);
+    txt(td(tr,'code'),x.code,'no faint');
+    txt(td(tr,'影响'),x.devices+' 台',x.devices>1?'bad':'warn',
+      '去重后的设备数：同一台报多次只算一台');
+    txt(td(tr,'次数'),x.count+' 次','faint',
+      '现场包条数 = 各台次数之和；比「影响」大很多 = 同一台在反复报');
+    txt(td(tr,'最近一次'),mmdd(x.lastAt),'faint');
+    var cell=td(tr,'哪几台');
+    (x.devs||[]).slice(0,4).forEach(function(d){
+      var a=document.createElement('span');
+      a.className='chip';
+      a.textContent='#'+(d.no?String(d.no).padStart(2,'0'):'--')+(d.count>1?'×'+d.count:'');
+      a.title=(d.note?d.note+' · ':'')+'报错 '+d.count+' 次，最近 '+mmdd(d.lastAt);
+      a.onclick=function(){openDetail({id:d.id,no:d.no,note:d.note,code:x.code});};
+      cell.appendChild(a);
+    });
+    if(x.devices>4){
+      var more=document.createElement('span');
+      more.className='chip more';
+      more.textContent='等 '+x.devices+' 台';
+      cell.appendChild(more);
+    }
+    box.appendChild(tr);
+  });
+}
+// 与健康度同频：都要读现场包索引，10 秒拉一次没有意义（"今天坏了几台"不会秒变）。
+// 时窗放在这里而不是每次点击里：点「最近 7 天」只是换一个数，拉数的地方只有一个。
+var codeDays=1;
+function tickCodes(){
+  fetch('/admin/api/codes?days='+codeDays,{headers:token?{'X-Admin-Token':token}:{}})
+    .then(function(r){
+      if(r.status===403)throw new Error('未授权');
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.json();
+    })
+    .then(drawCodes)
+    .catch(function(e){
+      var b=document.getElementById('cerr');
+      if(b)b.textContent='问题分类读不到：'+(e.message||e);
+    });
+}
 function tick(){
   fetch('/admin/api/devices',{headers:token?{'X-Admin-Token':token}:{}})
     .then(function(r){
@@ -1113,8 +1203,20 @@ tick();
 // 健康度 30 秒拉一次（3 个 tick）。它要读每台的心跳文件，跟设备表同频没有意义 ——
 // 「今天发了多少条」这个数 10 秒内不会变。
 tickHealth();
+tickCodes();
 setInterval(tick,10000);
 setInterval(tickHealth,30000);
+setInterval(tickCodes,30000);
+// 时窗切换：改一个数再拉一次，不重排整页。
+document.querySelectorAll('.rng a').forEach(function(a){
+  a.onclick=function(){
+    codeDays=Number(a.getAttribute('data-d'))||1;
+    document.querySelectorAll('.rng a').forEach(function(b){
+      b.className=(b===a?'on':'');
+    });
+    tickCodes();
+  };
+});
 </script>
 </body></html>`;
 }
@@ -1410,6 +1512,65 @@ const server = http.createServer((req, res) => {
       since: h.since,
       totals: h.totals,
       groups: h.groups,
+    });
+  }
+
+  // 「这条错影响几台」——按 code 汇总今天（或最近 N 天）的现场包。
+  //
+  // 为什么不让页面自己把 incidents 按 code 分：**「几台」必须是去重后的设备数**。
+  // index 里一台机器可能连报 3 条（凌晨那次 + 两次重试），直接数条数会把
+  // 「一台上坏了 3 次」显示成「3 台都坏了」—— 人会照着这个数去查一台不存在的机器，
+  // 而真正该看的是"同一台反复报"这个更严重的信号。两个数分开给：台 / 条。
+  if (p === '/admin/api/codes' && req.method === 'GET') {
+    if (!adminAllowed(req)) return denyAdmin(res);
+    const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 1, 1), 30);
+    const limit = Math.min(Number(url.searchParams.get('limit')) || 20, 100);
+    const since = startOfToday(Date.now()) - (days - 1) * 24 * 3600 * 1000;
+    const byCode = {};
+    for (const row of readIncidentIndex()) {
+      const at = Number(row.at) || 0;
+      const code = row.code || '';
+      // 没设备号的行（早期版本没带）不能进 devs —— 会凭空多出一台叫 undefined 的机器。
+      if (at < since || !code || !row.dev) continue;
+      const c = byCode[code] ||
+        (byCode[code] = { code, label: incLabel(code), count: 0, lastAt: 0, devs: {} });
+      c.count++;
+      if (at > c.lastAt) c.lastAt = at;
+      const d = c.devs[row.dev] ||
+        (c.devs[row.dev] = { id: row.dev, count: 0, lastAt: 0 });
+      d.count++;
+      if (at > d.lastAt) d.lastAt = at;
+    }
+    const list = Object.keys(byCode).map((k) => {
+      const c = byCode[k];
+      const devs = Object.keys(c.devs)
+        .map((id) => {
+          const d = store.devices[id] || {};
+          return {
+            id,
+            no: Number(d.no) || 0,
+            note: d.note || '',
+            count: c.devs[id].count,
+            lastAt: c.devs[id].lastAt,
+          };
+        })
+        .sort((a, b) => b.lastAt - a.lastAt);
+      return {
+        code: c.code,
+        label: c.label,
+        count: c.count,
+        lastAt: c.lastAt,
+        // **去重后的设备数**，不是条数（见上面的注释）。
+        devices: devs.length,
+        devs,
+      };
+    }).sort((a, b) => (b.devices - a.devices) || (b.count - a.count) || (b.lastAt - a.lastAt));
+    return json(res, 200, {
+      now: Date.now(),
+      days,
+      since,
+      total: list.length,
+      codes: list.slice(0, limit),
     });
   }
 

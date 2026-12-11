@@ -36,6 +36,38 @@ CASES = [
      "  if (p === '/admin/api/health' && req.method === 'GET') {\n"
      "    if (!adminAllowed(req)) return denyAdmin(res);",
      "  if (p === '/admin/api/health' && req.method === 'GET') {"),
+
+    # ---- [11] 按 code 看影响几台：这三种是最容易被"顺手改掉"的写法 ----
+
+    # 这一条是全节命门：把条数当台数。改完页面照样渲染、数字照样不是 0，
+    # 只是「一台坏 3 次」变成了「3 台坏了」—— 不响、不崩、不报错。
+    ('R6 「影响几台」直接用条数', R,
+     '        devices: devs.length,',
+     '        devices: c.count,'),
+
+    ('R7 面板「影响」绑 count', R,
+     "    txt(td(tr,'影响'),x.devices+' 台'",
+     "    txt(td(tr,'影响'),x.count+' 台'"),
+
+    ('R8 没有设备号的行也进桶（凭空多一台 undefined）', R,
+     "      if (at < since || !code || !row.dev) continue;",
+     "      if (at < since || !code) continue;"),
+
+    # 点短号不带 code：页面照常打开，只是点 CRASH 的 #01 会把这台所有错一起列出来
+    # （CRASH 3 条里混着 TARGET_LOST 1 条），用户看不出"这一种错在这台发生过几次"。
+    ('R9 点短号不按 code 过滤（点 CRASH 看见 TARGET_LOST）', R,
+     "      a.onclick=function(){openDetail({id:d.id,no:d.no,note:d.note,code:x.code});};",
+     "      a.onclick=function(){openDetail({id:d.id,no:d.no,note:d.note});};"),
+
+    # CURCODE 不收：同一个短号换一个 code 点，会走「收起」分支，等于点不动。
+    ('R10 收起不清 CURCODE（换 code 点同一个短号点不动）', R,
+     "function closeDetail(){\n  CURDEV=null;\n  CURCODE='';",
+     "function closeDetail(){\n  CURDEV=null;"),
+
+    # 时窗写着能切、请求里写死 days=1：点「最近 7 天」表格纹丝不动，人会读成「7 天内没别的事」。
+    ('R11 时限入口在、请求写死 days=1', R,
+     "  fetch('/admin/api/codes?days='+codeDays,",
+     "  fetch('/admin/api/codes?days=1',"),
 ]
 
 

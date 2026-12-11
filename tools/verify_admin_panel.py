@@ -143,7 +143,9 @@ need("'faint'" in page, '非演示用 faint（只作参考）')
 print('\n[5] 失联设备不许从列表里消失')
 # 终点必须卡在**下一个** /admin/api/ 路由之前：后面那两个（incidents / incident）
 # 里确实有 .filter()，切片带进来就会把"不许按状态过滤"判成红的。
-api = slice_between(src, "if (p === '/admin/api/devices'", "if (p === '/admin/api/incidents'")
+# 2026-12-11 又加了 /admin/api/codes，它夹在 health 与 incidents 之间 ——
+# 切片终点一旦放宽，这一节和 [9] 都会因为"别的分支里也有这几行"而假绿。
+api = slice_between(src, "if (p === '/admin/api/devices'", "if (p === '/admin/api/health'")
 need(bool(api), '取到 /admin/api/devices 分支')
 need('Object.keys(store.devices).map' in api, '全部设备都进列表')
 need('.filter(' not in api and 'state !==' not in api,
@@ -170,7 +172,7 @@ need('innerHTML' not in page, '页面没有 innerHTML（备注是手填的）')
 need('textContent' in page, '用 textContent 写文本')
 
 print('\n[9] 健康度：按机型分组，且不许把「今天发了多少」算成最后一条')
-health = slice_between(src, "if (p === '/admin/api/health'", "if (p === '/admin/api/incidents'")
+health = slice_between(src, "if (p === '/admin/api/health'", "if (p === '/admin/api/codes'")
 need('adminAllowed(req)' in health, '健康度接口要鉴权（同一个中转上有别人的设备）')
 need("'/admin/api/health'" in health, '有 /admin/api/health 路由')
 bg = body_of_fn(src, 'function healthGroups(')
@@ -194,6 +196,45 @@ need(ap.count('`') == 2,
 # 整个 <script> 语法错误、表格永远空白、而且页面不报错（2026-12-11 实测）。
 single_n = ap.count('\\n') - ap.count('\\\\n')
 need(single_n <= 0, '模板里没有单个反斜杠+n（会被解析成真换行，整段 JS 报废）')
+
+print('\n[11] 按 code 看影响几台：「台」和「次」必须是两个数')
+# 这一节只守一个错法：**把现场包条数当成设备数**。
+# 一台机器凌晨坏了、重试两次，索引里就是 3 条 —— 直接数条数会说「3 台都坏了」，
+# 人会照着这个数去找一台根本不存在的机器，而真正该看的信号（同一台反复报）被抹掉。
+codes = slice_between(src, "if (p === '/admin/api/codes'", "if (p === '/admin/api/incidents'")
+need(bool(codes), '取到 /admin/api/codes 分支')
+need("'/admin/api/codes'" in src, '有 /admin/api/codes 路由')
+need('adminAllowed(req)' in codes, '按 code 汇总也要鉴权（同一个中转上还有别人的设备）')
+need('incLabel(code)' in codes, 'code 翻成人话（半夜被叫起来不用回头查表）')
+need('c.devs[row.dev]' in codes, '按设备号建桶（一台一个桶，不是一条一个桶）')
+need('devices: devs.length' in codes, '「影响几台」= 去重后的设备数')
+need('devices: c.count' not in codes, '不许把条数当台数（一台连报 3 次会被读成 3 台）')
+need('!row.dev' in codes, '没有设备号的行要跳过（否则多出一台叫 undefined 的机器）')
+need('count: c.count' in codes, '条数单独给（「同一台反复报」靠它看出来）')
+dc = body_of_fn(src, 'function drawCodes(')
+need(bool(dc), '页面有 drawCodes')
+need("x.devices+' 台'" in dc, '面板「影响」写的是台')
+need("x.count+' 次'" in dc, '面板「次数」写的是次')
+need("x.count+' 台'" not in dc, '面板不许把条数写成台数')
+need('openDetail(' in dc, '点短号能打开那台的现场列表（否则只知道有几台、打不开）')
+# 点进去必须带上 code：不带的话，点 CRASH 的 #01 会把这台所有错一起列出来
+# （CRASH 三条里混着 TARGET_LOST 一条），用户还得自己一行行挑。
+need('code:x.code' in dc, '点短号要带上这一行的 code（否则点 CRASH 会看见别的错混在里面）')
+od = slice_between(src, 'function openDetail(x)', 'function drawIncList(')
+need("x.code||''" in od, 'openDetail 要取 x.code（否则 chip 传了也用不上）')
+need('&code=' in od, '按 code 点进去 → 拉现场时要真的带 code 参数')
+cd = slice_between(src, 'function closeDetail()', 'function openDetail(x)')
+need("CURCODE=''" in cd, '收起时要清 CURCODE（只清设备号的话，同一个短号换个 code 点还是「收起」）')
+need('id="crows"' in page, '面板有问题分类区块')
+need('setInterval(tickCodes' in page, '按 code 汇总单独拉（要读现场索引，比设备表慢）')
+# 时窗得真接上：页面写着「最近 7 天」但请求里还是 days=1 的话，
+# 点下去表格纹丝不动，人会以为「7 天内没别的问题」。
+tc = slice_between(src, 'function tickCodes(){', 'setInterval(tickCodes,30000)')
+need('codeDays' in tc and 'days=1' not in tc,
+     'tickCodes 要用 codeDays 拼时窗（写死 days=1 → 点「最近 7 天」表格不动）')
+need("data-d=\\\"7\\\"" in page or 'data-d="7"' in page, '页面上要有「最近 7 天」这个入口')
+need('tickCodes();' in slice_between(page, "querySelectorAll('.rng a')", '</script>'),
+     '切换时窗后要重新拉一次（只改高亮不拉数 = 看着切换了实际没变）')
 
 print()
 if fails:

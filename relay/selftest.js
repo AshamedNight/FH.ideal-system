@@ -595,9 +595,54 @@ async function incident(port, token, payload) {
   check('面板按 null 分支渲染「没动过」',
     /if\(g\.rate===null\|\|g\.rate===undefined\)\{[\s\S]{0,120}?没动过/.test(hPage), true);
 
+  console.log('\n【19】按 code 看影响几台：一台报两次是 1 台，不是 2 台');
+  // 这一节只考一件事：**「影响几台」是去重后的设备数**。
+  // 直接数现场包条数，会把「一台上坏了两次」显示成「两台都坏了」——
+  // 人会照着这个数去查一台不存在的机器，而真正该看的信号（同一台反复报）被抹掉。
+  const codesNoTok = await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/codes`);
+  check('按 code 汇总无口令 → 403', codesNoTok.status, 403);
+
+  const tokE = `phoneEEEEEE.${FAKE}`;
+  // 同一台、同一个 code、两条不同 msg（同 msg 会被 24h 去重挡住，那是另一件事）
+  await incident(PINNED_PORT, tokE, { v: '1.0.0', code: 'READ_EMPTY', msg: '列表页读不到' });
+  await incident(PINNED_PORT, tokE, { v: '1.0.0', code: 'READ_EMPTY', msg: '聊天页也读不到' });
+  // 【17】那 3 条 LLM_ERROR 是 phoneDDDDDD 的；再加 E 一条 → 跨设备、2 台 4 次
+  await incident(PINNED_PORT, tokE, { v: '1.0.0', code: 'LLM_ERROR', msg: '上游 500' });
+  await incident(PINNED_PORT, tokE, { v: '1.0.0', code: 'SOMETHING_NEW', msg: '还没登记的新错' });
+
+  const codes = await (await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/codes?days=1`, {
+    headers: { 'X-Admin-Token': ADM },
+  })).json();
+  const byCode = (c) => (codes.codes || []).find((x) => x.code === c) || {};
+  const re = byCode('READ_EMPTY');
+  check('同一个 code 一台报两次 → 影响 1 台', re.devices, 1);
+  check('次数照实记 2 次（不被台数吞掉）', re.count, 2);
+  check('code 带人话', re.label, '读不到消息');
+  const llm = byCode('LLM_ERROR');
+  check('跨设备的同一个 code 才算 2 台', llm.devices, 2);
+  check('两台各自的次数要加起来', llm.count, 4);
+  check('「台」和「次」是两个数（不是同一个数）', llm.count !== llm.devices, true);
+  check('devs 里带设备 id（否则点不进去）', (llm.devs || []).every((d) => !!d.id), true);
+  const dd = llm.devs || [];
+  check('devs 按最近一次排（新的在前）', dd.length === 2 && dd[0].lastAt >= dd[1].lastAt, true);
+  check('没登记过的 code 直接显示 code 本身（不写成「未知问题」）',
+    byCode('SOMETHING_NEW').label, 'SOMETHING_NEW');
+  check('每种 code 只出一行', new Set((codes.codes || []).map((x) => x.code)).size,
+    (codes.codes || []).length);
+  check('面板有问题分类区块', /id="crows"/.test(hPage), true);
+  // 假绿的典型：页面上有「台」也有「次」，但两者都绑在 count 上。
+  // 要查的是它们各自绑到哪个字段。
+  check('面板「影响」绑 devices 而不是 count',
+    /x\.devices\+' 台'/.test(hPage) && !/x\.count\+' 台'/.test(hPage), true);
+  // 点短号只带设备号不带 code 的话：点 CRASH 的 #01 会把 TARGET_LOST 也列出来，
+  // 「这一种错在这台上发生了 3 次」就看不出来了。
+  check('点短号带上这一行的 code（点进去只看这一种）',
+    /openDetail\(\{id:d\.id,no:d\.no,note:d\.note,code:x\.code\}\)/.test(hPage), true);
+  // 页面写了能切「最近 7 天」、请求却写死 days=1：点了没变化 = 被读成「7 天内没别的事」。
+  check('时窗切换真带天数', /codes\?days='\+codeDays/.test(hPage), true);
+
   pinR.kill();
   up.close();
-
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
   process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => {
