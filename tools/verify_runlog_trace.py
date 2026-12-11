@@ -205,17 +205,26 @@ def main():
             ok("只记 TYPE_WINDOW_STATE_CHANGED（不记 WINDOWS_CHANGED）")
 
     tw = fn_body(kt, "fun traceWindow(pkg: String?, cls: String?)")
+    lb = fn_body(kt, "private fun pkgLabel(pkg: String?)")
     if tw is None:
         bad("找不到 traceWindow 函数")
     else:
         if "winTrace.removeLast()" not in tw:
             bad("轨迹没有上限：一直涨会吃内存")
-        elif "桌面" not in tw:
-            bad("轨迹没把 launcher 翻成人话：用户看不懂 com.miui.home 是桌面")
+        elif "pkgLabel(" not in tw:
+            bad("轨迹没走 pkgLabel：包名 → 人话必须只有一份（否则「桌面」和 launcher 会混着出现）")
         elif "3_000L" not in tw:
             bad("没有同窗口去重：输入法自绘会连着发同一条，把有效轨迹挤掉")
         else:
-            ok("有上限 · 有去重 · launcher 翻成「桌面」")
+            ok("有上限 · 有去重 · 包名走唯一的 pkgLabel")
+    if lb is None:
+        bad("找不到 pkgLabel：launcher 又没人翻成人话了")
+    elif "桌面" not in lb:
+        bad("pkgLabel 没把 launcher 翻成人话：用户看不懂 com.miui.home 是桌面")
+    elif kt.count('"别的"') != 1:
+        bad("「别的」这个兜底标签出现了不止一次：分类被写成了两套")
+    else:
+        ok("pkgLabel · launcher 翻成「桌面」· 分类只有一处")
     if kt.count("WIN_TRACE_MAX") < 2:
         bad("WIN_TRACE_MAX 没被用上（声明了不接线）")
 

@@ -142,6 +142,26 @@ class CaptureService : AccessibilityService() {
         private const val DEMO_HEARTBEAT_MS = 15_000L
 
         /**
+         * 前台轮询的间隔（[armFgWatch]）。
+         *
+         * 1.5 秒是"人眼还能对上"和"不白烧 IPC"的折中：窗口切换本身要几百毫秒，
+         * 再密也只是重复读同一个包名；再疏就会漏掉「闪一下又回去」。
+         */
+        private const val FG_TICK_MS = 1_500L
+
+        /** 这条 tick 迟到超过这么久，就不是调度抖动，是主线程真的被占住了。 */
+        private const val FG_TICK_LATE_MS = 3_000L
+
+        /** 连续几次 tick 一条无障碍事件都没有 → 判「事件断流」。 */
+        private const val FG_QUIET_TICKS = 3
+
+        /** 同一桩「事件断流」最多 15 秒喊一次（断流可能持续很久）。 */
+        private const val FG_QUIET_NOTE_MS = 15_000L
+
+        /** 发完 startActivity 多久回看一眼「到底切过去没有」。 */
+        private const val SWITCH_VERIFY_MS = 800L
+
+        /**
          * 多久一行日志都没有就报"可能卡住了"。
          *
          * 正常推进每一步都会写一行；真正的静默只有一个含义 ——
@@ -429,18 +449,58 @@ class CaptureService : AccessibilityService() {
         if (key == winTraceKey && now - winTraceAt < 3_000L) return
         winTraceKey = key
         winTraceAt = now
-        val hhmm = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-        // 标签必须一眼能读：用户看不懂 `com.miui.home` 是桌面。
-        val what = when {
-            pkg == null -> "窗口=?"
-            pkg == packageName -> "自己"
-            isTarget(pkg) -> "目标"
-            pkg == "com.miui.home" || pkg.endsWith(".launcher") || pkg == "com.android.launcher3" ->
-                "桌面"
-            else -> "别的"
-        }
         val short = cls?.substringAfterLast('.')?.takeIf { it.isNotEmpty() } ?: "-"
-        winTrace.addFirst("[$hhmm] $what $pkg · $short")
+        winTrace.addFirst("[${hhmmNow()}] ${pkgLabel(pkg)} $pkg · $short")
+        while (winTrace.size > WIN_TRACE_MAX) winTrace.removeLast()
+    }
+
+    /**
+     * 包名 → 人话（目标 / 自己 / 桌面 / 别的）。
+     *
+     * **只此一份。** 事件驱动的那条轨迹和轮询发现的那条（[tracePoll]）说的是同一件事，
+     * 各写一份必然有一天只改了一处 —— 用户会在同一条轨迹里看到「桌面」和「launcher」
+     * 两种叫法，然后开始怀疑日志是两套程序写的。
+     */
+    private fun pkgLabel(pkg: String?): String = when {
+        pkg == null -> "窗口=?"
+        pkg == packageName -> "自己"
+        isTarget(pkg) -> "目标"
+        pkg == "com.miui.home" || pkg.endsWith(".launcher") || pkg == "com.android.launcher3" ->
+            "桌面"
+        else -> "别的"
+    }
+
+    /** 统一时间戳（轨迹 / 体检 / 轮询共用一种写法）。 */
+    private fun hhmmNow(): String =
+        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+
+    /**
+     * 记一次「程序自己发的切换动作」。
+     *
+     * 只有结果、没有动作，是最难读的一种轨迹：720 那台上用户看到的是
+     * 「正在切到目标应用…」后面紧跟「前台是 com.miui.home」，而这中间
+     * **到底有没有真的 startActivity**、发了之后前台动没动，一个字都没有。
+     * 动作进了轨迹，这三件事就能按时间排成一句人话。
+     */
+    @Synchronized
+    private fun traceAction(what: String) {
+        winTrace.addFirst("[${hhmmNow()}] 动作·$what")
+        while (winTrace.size > WIN_TRACE_MAX) winTrace.removeLast()
+    }
+
+    /**
+     * 记一次「前台变了」，但**是轮询看到的、不是事件告诉我的**。
+     *
+     * 这一条专治 2026-12-11 那个假象：轨迹最新一条停在 `21:05:21`，
+     * 30 秒后前台已经是桌面，中间**一条窗口事件都没有** —— 于是"掉到桌面"
+     * 这件事在轨迹里彻底缺席，只剩一句结论。事件可以断，前台不会凭空变：
+     * 自己看一眼前台是谁，比等事件可靠。
+     */
+    @Synchronized
+    private fun tracePoll(cur: String?, ev: Long) {
+        winTrace.addFirst(
+            "[${hhmmNow()}] 轮询·${pkgLabel(cur)} $cur" + if (ev == 0L) " · 无事件" else "",
+        )
         while (winTrace.size > WIN_TRACE_MAX) winTrace.removeLast()
     }
 
@@ -464,7 +524,7 @@ class CaptureService : AccessibilityService() {
         val now = SystemClock.elapsedRealtime()
         if (now - beatTraceAt < 30_000L) return
         beatTraceAt = now
-        val hhmm = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val hhmm = hhmmNow()
         val pm = getSystemService(PowerManager::class.java)
         RunLog.append(
             this,
@@ -472,8 +532,97 @@ class CaptureService : AccessibilityService() {
                 "cool=${demoCoolStart > 0} draft=${demoDraftText.length} " +
                 "skip=${demoSkippedDraft.length} pend=$demoPendingSend " +
                 "paste=${demoPasteUntil > 0} fg=${rootInActiveWindow?.packageName ?: "null"} " +
-                "screen=${if (pm?.isInteractive == true) "on" else "off"}",
+                "screen=${if (pm?.isInteractive == true) "on" else "off"} ev=$evRecv",
         )
+    }
+
+    /**
+     * 前台轮询：**不问事件，自己每 1.5 秒看一眼前台是谁**。
+     *
+     * 为什么必须另起一路：2026-12-11 720 那台的截图里，轨迹最新一条停在
+     * `21:05:21`，而结论写在 `21:05:51`，前台已经是 `com.miui.home` ——
+     * 中间 30 秒**一条 `TYPE_WINDOW_STATE_CHANGED` 都没有**。事件层对
+     * "什么也没发生的那 30 秒"是瞎的，而问题恰恰全在那 30 秒里。
+     *
+     * 一路仪器同时回答三个问题，缺一条就还得靠猜：
+     *   1. **前台什么时候变成谁的** —— 不看事件，看现在（`tracePoll` 补进轨迹）；
+     *   2. **事件流还活着吗** —— 连续 4.5 秒零事件就是断流（服务被冻结 / 降权）；
+     *   3. **主线程还转吗** —— 这条 tick 自己迟到了多久（迟到 ≠ 空转，是排队）。
+     *
+     * 只在演示 / 连点 / 单条自动时才轮询：平时每 1.5 秒一次跨进程读窗口是白烧电。
+     */
+    private fun armFgWatch() {
+        stopFgWatch()
+        fgTickAt = 0L
+        fgPollPkg = null
+        evRecvAtTick = evRecv
+        fgQuietTicks = 0
+        val task = object : Runnable {
+            override fun run() {
+                // 已经被 stopFgWatch 换掉（队列里还留着这一条）→ 不再接力
+                if (fgTickTask !== this) return
+                mainHandler.postDelayed(this, FG_TICK_MS)
+                val now = SystemClock.elapsedRealtime()
+                val gap = if (fgTickAt == 0L) 0L else now - fgTickAt
+                fgTickAt = now
+                val busy = demoActive || batchActive || autoRunning
+                if (!busy) {
+                    evRecvAtTick = evRecv
+                    fgQuietTicks = 0
+                    fgPollPkg = null
+                    return
+                }
+                val pm = getSystemService(PowerManager::class.java)
+                val screenOn = pm?.isInteractive == true
+                // **迟到 ≠ 空转**：doze 和「主线程被某个动作占住」都会让 tick 迟到，
+                // 两种处置相反，所以 screen 必须和它一起写。
+                if (gap > FG_TICK_LATE_MS) {
+                    RunLog.append(
+                        this@CaptureService,
+                        "[${hhmmNow()}] 前台轮询迟到 ${gap / 1000} 秒（screen=" +
+                            (if (screenOn) "on" else "off") + " 演示=$demoActive 连点=$batchActive）" +
+                            " —— 主线程被占，或者机器在 doze / 息屏",
+                    )
+                }
+                val ev = evRecv - evRecvAtTick
+                evRecvAtTick = evRecv
+                // **读窗口要能失败**：这是主线程上的 Runnable，抛出去就是整机崩溃 ——
+                // 换个 ROM 读不到窗口是常事，取证工具绝不能变成新的故障源。
+                val cur = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+                // `null` 也是一种前台（读不到窗口：服务没绑上 / 没拿到窗口内容权限），
+                // 但不能从"一开始就是 null"那一刻开始刷 —— 那是常态，不是变化。
+                if (cur != fgPollPkg && (cur != null || fgPollPkg != null)) {
+                    // 只有「这段时间零事件」才补记：有事件的时候事件层自己记过了，
+                    // 这里再记一条会让每个切面在轨迹里出现两行，反而更难读。
+                    if (ev == 0L || fgPollPkg == null || cur == null) tracePoll(cur, ev)
+                    fgPollPkg = cur
+                    fgQuietTicks = 0
+                    return
+                }
+                if (ev == 0L) {
+                    fgQuietTicks++
+                    if (fgQuietTicks >= FG_QUIET_TICKS && now - fgQuietNoteAt > FG_QUIET_NOTE_MS) {
+                        fgQuietNoteAt = now
+                        RunLog.append(
+                            this@CaptureService,
+                            "[${hhmmNow()}] 连续 ${FG_TICK_MS * FG_QUIET_TICKS / 1000} 秒" +
+                                "没收到任何无障碍事件（前台=$cur screen=" +
+                                (if (screenOn) "on" else "off") + "）" +
+                                " —— 事件流断了，轨迹里这一段必然是空白",
+                        )
+                    }
+                } else {
+                    fgQuietTicks = 0
+                }
+            }
+        }
+        fgTickTask = task
+        mainHandler.postDelayed(task, FG_TICK_MS)
+    }
+
+    private fun stopFgWatch() {
+        fgTickTask?.let { mainHandler.removeCallbacks(it) }
+        fgTickTask = null
     }
 
     @Synchronized
@@ -718,6 +867,11 @@ class CaptureService : AccessibilityService() {
      * 症状全是"能生成但不会自动"：通知不进来、心跳停了、剪贴板认不出粘贴。
      */
     private fun attachAsConnected() {
+        // 前台轮询要在 `attached` 这道闸**之前**挂：系统 unbind 之后重新连上走的是
+        // onRebind，那时 attached 已经是 true、这里会提前 return —— 挂在后面
+        // 等于"重新连上之后再出事，取证就没了"，而那恰恰是最容易出事的时候。
+        // armFgWatch 自己会先撤旧的，重复调用无害。
+        armFgWatch()
         // 已经接过一次就只补心跳，别的都不再挂。
         // `listeners` 是 CopyOnWriteArrayList，重复 add 同一个 hitListener 会让
         // 一条通知被处理两遍（去重能挡住重复回复，但白烧一次模型）；有的 ROM
@@ -854,6 +1008,7 @@ class CaptureService : AccessibilityService() {
         releaseDemoWakeLock()
         demoBeat?.let { mainHandler.removeCallbacks(it) }
         demoBeat = null
+        stopFgWatch()
         stopDiagBeat()
         super.onDestroy()
     }
@@ -1169,6 +1324,24 @@ class CaptureService : AccessibilityService() {
      * "用户在前台时面板绿着，一锁屏全部变灰"，而那正是最需要知道状态的时段。
      */
     private var diagBeatTask: Runnable? = null
+
+    /** 前台轮询的循环（见 [armFgWatch]）。常驻，但只在演示 / 连点时才真的去读。 */
+    private var fgTickTask: Runnable? = null
+
+    /** 上一次轮询看到的前台包名（不是从事件里抄来的，是自己读的）。 */
+    private var fgPollPkg: String? = null
+
+    private var fgTickAt = 0L
+
+    /** 收到过多少条无障碍事件（只做计数，用来判「事件流断了没有」）。 */
+    private var evRecv = 0L
+
+    private var evRecvAtTick = 0L
+
+    /** 连续几次轮询零事件。 */
+    private var fgQuietTicks = 0
+
+    private var fgQuietNoteAt = 0L
 
     /** 本次运行以来**确认发出**的条数（心跳报的 sent）。只统计真的到对方手里。 */
     private var diagSent = 0
@@ -2638,6 +2811,7 @@ class CaptureService : AccessibilityService() {
                     val intent = packageManager.getLaunchIntentForPackage(here)
                         ?: return "「$here」启动不了（没装或包名写错）"
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    traceAction("切→$here（连点中，就地接管）")
                     return try {
                         startActivity(intent)
                         null
@@ -2679,6 +2853,7 @@ class CaptureService : AccessibilityService() {
             // 这条对"从列表进不去"的平台是唯一能用的路（BOSS 那种没有可读未读标记的
             // 平台同理），所以不能靠 `listUnread` 配得全来兜。
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            traceAction("切→$pkg")
             return try {
                 startActivity(intent)
                 null
@@ -2825,6 +3000,26 @@ class CaptureService : AccessibilityService() {
                         if (trace.isEmpty()) "（一条都没有 —— 服务可能刚被系统重新绑定）"
                         else "\n" + trace.joinToString("\n") { " · $it" }
                 )
+                // **切完 0.8 秒回看一眼：到底切过去没有。**
+                //
+                // 「正在切到目标应用…」这句话只说明 startActivity 没抛异常，
+                // **不代表系统真的切了**：MIUI 关掉「后台弹出界面」时，后台启动
+                // 会被静默丢弃（连询问框都不弹），startActivity 照样返回成功。
+                // 720 那台的表现就是这句话之后一直等到 16 秒才报超时 ——
+                // 用户以为它在等动画，实际早就被拒了。
+                // 回看一眼就能把 16 秒的悬案变成 1 秒的结论，且不动任何行为
+                //（不改判定、不重试、不切平台，只是说一句话）。
+                mainHandler.postDelayed({
+                    if (!batchActive) return@postDelayed
+                    val after = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+                    if (after == null || !isTarget(after)) {
+                        logAuto(
+                            "切了 ${SWITCH_VERIFY_MS} 毫秒，前台还是「${after ?: "null"}」" +
+                                " —— 这次启动被系统拦了，不是还在等动画。" +
+                                "去系统设置里给 AutoReply 开「后台弹出界面」和「自启动」"
+                        )
+                    }
+                }, SWITCH_VERIFY_MS)
             } else if (frontFailCount == 8) {
                 // 第 8 次（约 6 秒）还没看到，多半是那个确认框在等用户点
                 logAuto("还看不到目标界面 —— 如果屏幕上有「想要打开同城夜聊」的询问，请点打开并勾选始终允许")
@@ -4240,6 +4435,10 @@ class CaptureService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        // **所有事件都数一遍**（不只是窗口切换）：这个计数是"事件流还活着吗"的
+        // 唯一证人 —— 2026-12-11 720 那台有 30 秒一条事件都没进来，而轨迹里
+        // 看不出这 30 秒是"没人切窗口"还是"服务根本没在收事件"。见 [armFgWatch]。
+        evRecv++
         val pkg = event.packageName?.toString()
 
         // **窗口轨迹要在"只认目标平台"之前记。**
@@ -4314,6 +4513,7 @@ class CaptureService : AccessibilityService() {
         MessageNotificationListener.diag = null
         unregisterClipListener()
         stopDiagBeat()
+        stopFgWatch()
 
         // 返回 true：接受系统以后再绑回来，那时走 `onRebind`（服务实例不重建）。
         // 返回 false 也能用 —— 系统会改走 `onServiceConnected`。两条路现在都接到
