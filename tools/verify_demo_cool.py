@@ -153,12 +153,15 @@ def main():
         elif branch.count("stopDemo(") != 1:
             bad("演示收场里有 %d 处 stopDemo：除了「框里有字且认不出是我们写的」之外不该再停"
                 % branch.count("stopDemo("))
-        elif "&& hasDraft" not in branch:
+        elif "&& demoBoxHasText(root, profile)" not in branch:
             # 有的平台发送键恒常可见（那一格和框里有没有字无关）——
             # 只看形状会把"已经发完、框是空的"也判成"上一条没发出去"，
             # 然后在这条分支上来回打转（本机实测：每 8 秒转一圈）。
-            bad("SEND 那道闸没配「框里真的有字」（hasDraft）：发送键恒常可见的平台上会空转")
-        elif seq(branch, "if (tail == NodeQuery.InputRowTail.SEND && hasDraft) {",
+            # 判据原来写的是 `&& hasDraft`（就地算内容/形状），2026-12-11 收成
+            # demoBoxHasText 一份 —— 它内部就是"内容优先、读不到只认我们自己的账"，
+            # 720x1600 那台空框恒判 SEND 的病根正是在它里面修的。
+            bad("SEND 那道闸没配「框里真的有字」：发送键恒常可见的平台上会空转")
+        elif seq(branch, "if (tail == NodeQuery.InputRowTail.SEND && demoBoxHasText(root, profile)) {",
                  "demoSendWhatIsThere(", "stopDemo(",
                  "enterDemoCool(") is not None:
             bad("顺序不对：必须先「框里有字 → 自己点发送」，发不了才停；其余才进冷却")

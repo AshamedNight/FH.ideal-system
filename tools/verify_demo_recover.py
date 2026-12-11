@@ -96,7 +96,9 @@ def main():
             bad("框里的字不比对我们写的那句：会把用户自己打了一半的话发出去")
         elif "usingSkipped" not in send:
             bad("没有区分「当前草稿」和「跳过的那句」：后者读不到内容时不该照形状发")
-        elif "NodeQuery.inputRowTail" not in send or "InputRowTail.NO_SEND" not in send:
+        # 形状判据现在只在 demoBoxHasText 里（2026-12-11 收成一份）；
+        # 这里只要求「这一处判有没有字」真的走了它，细节由 verify_demo_boxtext.py 守。
+        elif "demoBoxHasText(root, profile)" not in send:
             bad("读不到输入框内容时没有形状判据：摘掉输入框的平台会被当成「框里没字」")
         elif "armDemoSend(" not in send:
             bad("最后没有 armDemoSend：判完就完了，还是不点发送")
@@ -127,20 +129,20 @@ def main():
     gate = "切下一个会话之前，输入框里还留着字"
     if gate not in bs:
         bad("没有「切会话之前不许有满框」这道闸：下一段会接在旧字后面，或者丢在别人的对话框里")
-    elif "if (demoActive) {\n            val boxNow" not in bs:
+    elif "if (demoActive) {\n            if (demoBoxHasText(root, profile) &&" not in bs:
         # 这道闸只在演示里做（连点是人在按，替他发是另一回事）。条件被挪出这个
         # `if (demoActive)` 就是"看着接了、其实永远不会走"。
         bad("闸门不在「演示中」这个作用域里：看着接了，实际永远走不到")
-    elif "if (boxHasText && demoSendWhatIsThere(" not in bs:
+    elif "if (demoBoxHasText(root, profile) &&\n                demoSendWhatIsThere(" not in bs:
         # 只查「这句话在文件里」不够：套一个 `if (false)` 或挪进别的分支照样能过 ——
         # 2026-12-07 反向验证第 7 向就是这么假绿的。
         bad("闸门不在「框里有字 → 先发」这个条件里：等于没接上")
     elif seq(bs, gate, "clickNextUnread(") is not None:
         bad("这道闸排在点「下一个未读」之后：照样带着满框切走")
-    elif seq(bs, "val boxNow = NodeQuery.inputText(root, profile)", gate) is not None:
-        bad("闸门没先读输入框内容：发送键恒常可见的平台上会把「已经发完、框是空的」也判成有字")
-    elif "val boxHasText" not in bs or "InputRowTail.NO_SEND" not in bs:
-        bad("闸门没有形状兜底：摘掉输入框的平台会漏掉这一道")
+    elif "demoBoxHasText(root, profile)" not in bs:
+        # 「内容优先、形状兜底」现在是 demoBoxHasText 内部的事（见 verify_demo_boxtext.py）。
+        # 这里只钉住"闸门问的是那一份判据"，不再在脚本里复刻它的分支。
+        bad("闸门没有走统一判据：摘掉输入框的平台会漏掉这一道")
     else:
         ok("切会话前：框里有字 → 先处理，再点「下一个未读」（内容优先，形状兜底）")
 

@@ -1128,14 +1128,7 @@ class CaptureService : AccessibilityService() {
             val rootNow = targetRoot()
             val profNow = rootNow?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
             if (rootNow != null && profNow != null) {
-                val cur = NodeQuery.inputText(rootNow, profNow)
-                val hasText = if (cur != null) {
-                    cur.isNotEmpty()
-                } else {
-                    // 输入框不在树里的平台（同城）：右端已经是发送键 = 框里有字
-                    NodeQuery.inputRowTail(rootNow, profNow) == NodeQuery.InputRowTail.SEND
-                }
-                if (hasText) {
+                if (demoBoxHasText(rootNow, profNow)) {
                     logAuto("收到一条迟到的「被清空」回调，但框里已经有字了（重放已成功），忽略")
                     return@post
                 }
@@ -2249,6 +2242,15 @@ class CaptureService : AccessibilityService() {
         // 发过的草稿不许再被心跳"救"一次（否则会去点发送把同一句再发一遍）。
         demoRescued = true
         demoSkippedDraft = ""
+        // **账也要销。**（2026-12-11）
+        //
+        // 这句原来只在 [demoSkipDraft] 里清，确认发出这条路没清 —— 于是"刚发出去的那句"
+        // 一直挂在账上，而它此刻就躺在消息区里：下一轮 [demoSendWhatIsThere] 会
+        // 用 [demoSeenOwnDraft] 把历史里的这句重新认成"框里那句"，判"消息区已有，
+        // 算它发过" → [demoSkipDraft] → 本轮 return，**永远走不到"点下一个未读"**。
+        // 1080 那台因为空框判 NO_SEND，这一轮压根不会进那个分支，所以从没暴露；
+        // 720x1600 那台（[demoBoxHasText] 里那张表）每轮都进，症状就是"发完不往下走"。
+        demoDraftText = ""
         // 已经发出去了：等粘贴结束，排着的轮询作废（它只该在「框还是空的」时跑）。
         cancelPasteWait()
         demoSent++
@@ -2828,13 +2830,9 @@ class CaptureService : AccessibilityService() {
         // 框里有字就先把它处理掉（是我们写的那句就发出去，见 demoSendWhatIsThere）；
         // 认不出是谁写的就往下走，绝不覆盖。
         if (demoActive) {
-            val boxNow = NodeQuery.inputText(root, profile)
-            val boxHasText = if (boxNow != null) {
-                boxNow.isNotEmpty()
-            } else {
-                NodeQuery.inputRowTail(root, profile) != NodeQuery.InputRowTail.NO_SEND
-            }
-            if (boxHasText && demoSendWhatIsThere("切下一个会话之前，输入框里还留着字")) return
+            if (demoBoxHasText(root, profile) &&
+                demoSendWhatIsThere("切下一个会话之前，输入框里还留着字")
+            ) return
         }
 
         // 点之前重新取一次根节点：上面 readMessages 会把列表滚到底，
@@ -2925,11 +2923,10 @@ class CaptureService : AccessibilityService() {
                 // 那一格和框里有没有字无关 —— 只看形状会把"已经发完、框是空的"
                 // 也判成"上一条没发出去"，然后在这条分支上来回打转。
                 // 输入框读得到就**以内容为准**，读不到（摘出无障碍树的那类平台）
-                // 才退回形状。
-                val boxNow = NodeQuery.inputText(root, profile)
-                val hasDraft = if (boxNow != null) boxNow.isNotEmpty() else true
+                // 才退回形状 —— 但形状只能证明"这一排右端空出了一格"，
+                // 不能证明"框里有字"（见 [demoBoxHasText]）。
                 val tail = NodeQuery.inputRowTail(root, profile)
-                if (tail == NodeQuery.InputRowTail.SEND && hasDraft) {
+                if (tail == NodeQuery.InputRowTail.SEND && demoBoxHasText(root, profile)) {
                     // **框里还留着没发出去的那句 —— 自己点发送，不要让人手动点。**
                     //
                     // 原来这里直接 stopDemo（"先手动点一下发送，再点开始演示续上"）。
@@ -3151,6 +3148,55 @@ class CaptureService : AccessibilityService() {
     }
 
     /**
+     * **框里现在有没有我们没发出去的那句** —— 全项目唯一判据。
+     *
+     * 这份判据原来散在四处（迟到清空回调 / 切会话前 / 箭头不见 / 发框里剩下的字），
+     * 每处都写一遍 "读得到就比内容，读不到就看形状，判不了按有字"。四处一起错的时候，
+     * 症状不像 bug，像"程序不肯往下走"。
+     *
+     * ## 为什么形状判不了「有没有字」（2026-12-11，720x1600 那台）
+     *
+     * 形状判据的前提是「空框时右端那格贴屏幕右缘，有字时才空出一格」。两份真机 dump
+     * 摆在一起，这个前提在**窄屏上不成立**：
+     *
+     * | 机器 | 形态 | 表情键右距 | 占屏宽 |
+     * |---|---|---|---|
+     * | 1080x2248 | 空框 | 33px | 3.1% |
+     * | 1080x2248 | **有字** | 201px | **18.6%** |
+     * | 720x1600 | **空框** | 160px | **22.2%** |
+     *
+     * 22.2% > 18.6% —— 这台空框时的右边距，比那台**有字**时还大。任何单一比例
+     * （`RIGHT_EDGE_RATIO` 取 0.10 也好、0.20 也好）都会把其中一台判反。
+     * 所以这台机器上 `inputRowTail` 的空框就恒回 SEND，形状永远说"框里有字"。
+     *
+     * 后果不是"点不中发送键"（那已在 2026-12-10 用 `sendSlotPoint` 修掉），
+     * 而是**每发完一条，下一轮都以为框里还留着没发出去的那句**：
+     * 走到 [demoSendWhatIsThere] → 发现消息区已经有这句 → [demoSkipDraft] → 本轮返回，
+     * 永远走不到下面那句"点下一个未读"。1080 那台因为空框判 NO_SEND，从来没暴露。
+     *
+     * ## 所以：形状只能证明"右端有发送位"，不能证明"框里有字"
+     *
+     * 读不到内容时，必须有第二个证人 —— 只能是**我们自己的账**：
+     * [demoDraftText] / [demoSkippedDraft] 只在"写进去了、但还没确认发出"时非空，
+     * 确认发出那一刻就清（见 [demoConfirmSent]）。有账 = 框里那句是我们的/我们还没发掉；
+     * 没账 = 框是空的（或者里头是用户自己打的，那不归我们管，见下方说明）。
+     *
+     * **代价写在这里**：用户自己手打了半句、我们账上又没有 —— 这个函数会说"没字"，
+     * 于是切会话时那半句留在原会话里。这是**故意**的：原来四处一律按"有字"处理，
+     * 结果是窄屏机器上一轮也过不去；而"认不出是谁写的就往下走，绝不覆盖"本来就是
+     * 那几处注释里写下的原则（`demoSendWhatIsThere` 认不出就不发，照样往下走）。
+     */
+    private fun demoBoxHasText(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        val text = NodeQuery.inputText(root, profile)
+        // 读得到内容：以内容为准，这是最硬的一条。
+        if (text != null) return text.isNotEmpty()
+        // 读不到：右端只有表情/加号 → 这一排没有发送位，框里不可能有字。
+        if (NodeQuery.inputRowTail(root, profile) == NodeQuery.InputRowTail.NO_SEND) return false
+        // 右端空出一格 ≠ 框里有字（窄屏上那格恒常可见）。只认我们自己的账。
+        return demoDraftText.isNotBlank() || demoSkippedDraft.isNotBlank()
+    }
+
+    /**
      * 「写不进去了，可框里也许已经有字」—— **就把框里现有的字发出去**。
      *
      * 这是 2026-12-07 真机那个死结的出口：平台连着清空两次，重放预算烧完，
@@ -3159,7 +3205,7 @@ class CaptureService : AccessibilityService() {
      * 界面就定在那里，一个字都不动。用户的原话：
      * 「无论输入框有没有内容，都会一直卡在这里，不点发送」。
      *
-     * **判据和 [demoDoSend] 里那两条必须一致**（框里读不到内容时看这一排的形状），
+     * **判据统一走 [demoBoxHasText]**（框里读不到内容时它也只认我们自己的账），
      * 两处给相反结论的话，就会出现"这里说没字、那里说有字"的死循环。
      *
      * 只发**我们自己写的那句**：框里的字跟草稿对不上（用户自己打了一半）
@@ -3194,14 +3240,9 @@ class CaptureService : AccessibilityService() {
             return true
         }
 
-        val hasText = if (text != null) {
-            text.isNotEmpty()
-        } else {
-            // 输入框不在无障碍树里：右端不是表情键就说明框里有字（判不了时按有字处理，
-            // 与 demoDoSend 同一条判据）。
-            NodeQuery.inputRowTail(root, profile) != NodeQuery.InputRowTail.NO_SEND
-        }
-        if (!hasText) return false
+        // 判据只有一份（[demoBoxHasText]）。走到这里 `ours` 已经非空，
+        // 所以读不到内容时它一定判"有字" —— 与调用方的结论天然一致。
+        if (!demoBoxHasText(root, profile)) return false
 
         // 认不出框里那句是不是我们的，就不替他发：
         //   · 读得到内容 → 逐字比（"跳过的那句"必须**完全**是它）；

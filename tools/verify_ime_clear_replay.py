@@ -173,7 +173,11 @@ def main():
             bad("没丢掉「迟到的清空回调」：那次回读挂在主线程队列上，等它挤出来时"
                 "往往已经重放成功、框里有字 —— 再重放一次就是两行「草稿已上屏」，"
                 "输入框里的字还会被插成两遍（2026-12-07 本机实测）")
-        elif seq(ob, "demoPendingSend", "inputRowTail(", "removeCallbacks", "demoReplayDraft("):
+        # **判「框里有没有字」的入口名换过一次**（2026-12-11）：原来是就地
+        # `NodeQuery.inputRowTail(...)`，现在统一走 `demoBoxHasText(...)` ——
+        # 720 那台空框也判 SEND，形状单独作证会每轮都以为框里还有字。
+        # 判据跟的是"这一步有没有判"，所以认新名字，不认旧写法。
+        elif seq(ob, "demoPendingSend", "demoBoxHasText(", "removeCallbacks", "demoReplayDraft("):
             bad("顺序不对：必须 判已发 → 判迟到（框里已有字就忽略）→ 撤发送 → 重放。"
                 "先撤发送的话，迟到的回调会把已经上屏的那条撤掉")
         else:
