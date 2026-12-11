@@ -1028,6 +1028,25 @@ class CaptureService : AccessibilityService() {
     private var demoRestTask: Runnable? = null
 
     /**
+     * 列表页兜底：连点进去过几次、上一次点的是谁。
+     *
+     * 有些设备的未读红点**不进无障碍树**（720x1600 那台实测：列表行 `cl_content`
+     * 一行行都命中，`tv_unread_count` 一个都读不到），于是停在列表页时
+     * [NodeQuery.listUnreadRow] 恒为 null —— 程序只能报「列表页上没有可识别的
+     * 未读角标」然后停下。用户看到的是「发出一条就停了」，而且中间只有
+     * 「下一条约 N 秒后」一行日志（那 4~10 秒是主间隔），完全看不出发生了什么。
+     *
+     * 兜底走「最上面那一行」。但它可能是**已读**的：进去 → 不用回 → 又回列表
+     * → 又点同一行，会原地空转。所以两道上限：
+     *   · [LIST_FALLBACK_MAX] 次；
+     *   · 连续两次点到**同一个**会话就停（[listFallbackPeer]）。
+     * 真正发出去一条之后才清零（[demoConfirmSent]）—— 那说明这条路确实
+     * 找到了待回的会话，不该因为之前多试了两次就少干活。
+     */
+    private var listFallbackTry = 0
+    private var listFallbackPeer = ""
+
+    /**
      * 演示心跳（保险丝）。
      *
      * 主循环每推进一步都写一行日志，正常情况下 15 秒内必有一行。
@@ -1189,6 +1208,14 @@ class CaptureService : AccessibilityService() {
 
     /** 找不到「下一个未读」时最多重试几次（每次间隔递增，合计约 7 秒）。 */
     private val nextMissLimit = 3
+
+    /**
+     * 停在列表页、又读不到未读红点时，最多按「最上面一行」进几次。
+     *
+     * 3 是"够用且不会绕圈"的数：一台机器一屏列表里，最上面那行不是待回会话
+     * 通常只会连着遇到一两次；再往上就是真没活了，停掉比空转好。
+     */
+    private val LIST_FALLBACK_MAX = 3
 
     /**
      * 演示「冷却待命」的起点（0 = 不在冷却）。
@@ -1576,6 +1603,10 @@ class CaptureService : AccessibilityService() {
         demoSendTask = null
         demoRestTask = null
         demoBeat = null
+        // 「按最上面一行进去」的额度按**场**算，不带进下一场：
+        // 留着的话，上一场用掉的两次会让下一场从第一次就进不去列表里的会话。
+        listFallbackTry = 0
+        listFallbackPeer = ""
     }
 
     /** 停当前正在跑的那个（演示优先）。分不清的时候用它，避免各处写两遍 if。 */
@@ -1882,6 +1913,44 @@ class CaptureService : AccessibilityService() {
      * **点右侧**（62% 宽度处）而不是正中：正中常常落在头像上，
      * 那一下会进个人主页，不是进聊天 —— 用户看到的就是"点了没反应，还跳了个页面"。
      */
+    /**
+     * 停在列表页、又读不到任何未读红点时，退一步按「最上面一行」进去。
+     *
+     * 只服务「红点不进无障碍树」的设备（2026-12-11 那台 720x1600 实测：列表行
+     * `cl_content` 一行行都命中，`tv_unread_count` 在树里一个都没有）。这类机器上
+     * 一旦页面退到列表，[NodeQuery.listUnreadRow] 恒 null，程序只能报
+     * 「列表页上没有可识别的未读角标」然后停下 —— 用户看到的就是
+     * 「发完一条就停了」，而且日志里只有前面那行「下一条约 N 秒后」。
+     *
+     * 「点开 → 不用回 → 又回列表 → 再点同一行」是这条路唯一的坏结局，所以两道上限：
+     *   · 连续两次点到**同一个**会话 → 不再点（列表最上面那行确实没活）；
+     *   · 累计到 [LIST_FALLBACK_MAX] 次 → 不再点（[demoConfirmSent] 真的发出去一条才清零）。
+     * 两条都只拦"继续点"，不拦第一次 —— 这台设备读不到红点，这是唯一入口。
+     *
+     * @return 该点的那一行；null = 不该再兜底（调用方按「真的没有未读」处理）。
+     */
+    private fun listFallbackRow(
+        listRoots: List<AccessibilityNodeInfo>,
+        profile: PlatformProfile,
+    ): AccessibilityNodeInfo? {
+        if (!demoActive) return null
+        if (profile.listItem.isEmpty()) return null
+        if (listFallbackTry >= LIST_FALLBACK_MAX) return null
+        val first = listRoots.firstNotNullOfOrNull { NodeQuery.listFirstRow(it, profile) }
+            ?: return null
+        val name = NodeQuery.listRowName(first, profile)
+        // 连着点同一个会话第二次 = 上一轮进去过、没活、又回来了。再点就是空转。
+        if (name.isNotEmpty() && name == listFallbackPeer) return null
+        listFallbackTry++
+        listFallbackPeer = name
+        logAuto(
+            "列表页读不到未读角标（这台的红点不进无障碍树），按最上面一行进去" +
+                (if (name.isEmpty()) "" else "「$name」") +
+                "（第 $listFallbackTry/$LIST_FALLBACK_MAX 次）"
+        )
+        return first
+    }
+
     private fun clickListRow(row: AccessibilityNodeInfo): Boolean {
         val r = Rect()
         row.getBoundsInScreen(r)
@@ -2236,6 +2305,11 @@ class CaptureService : AccessibilityService() {
     private fun demoConfirmSent(why: String) {
         if (!demoActive || !demoPendingSend) return
         demoPendingSend = false
+        // 真的发出去一条 = 「按最上面一行进去」这条路确实找到了待回会话，
+        // 兜底计数清零。不清的话：这台设备前两次兜底用掉之后，后面即使
+        // 列表里全是未读，也再不会自己进去（只会停）。
+        listFallbackTry = 0
+        listFallbackPeer = ""
         // 这条已经确认发出，重放预算作废 —— 留着的话，下一个会话的某个空框
         // 会把上一句再写一遍（跨会话发错人是最坏的一种错）。
         demoReplayLeft = 0
@@ -2659,7 +2733,11 @@ class CaptureService : AccessibilityService() {
             // 运行中演示不再主动回列表（见 batchStep 尾部），所以这里只负责"进去"。
             val listRoots = allTargetRoots().filter { it.packageName?.toString() == profile.pkg }
                 .ifEmpty { listOf(root) }
-            val row = listRoots.firstNotNullOfOrNull { NodeQuery.listUnreadRow(it, profile) }
+            // 先按红点找（准）；找不到再退一步按「最上面一行」兜底（这台设备读不到红点）。
+            var row = listRoots.firstNotNullOfOrNull { NodeQuery.listUnreadRow(it, profile) }
+            if (row == null) {
+                row = listFallbackRow(listRoots, profile)
+            }
             if (row == null) {
                 val leftOnList = listRoots.firstNotNullOfOrNull {
                     NodeQuery.listUnreadCount(it, profile)
@@ -2691,6 +2769,11 @@ class CaptureService : AccessibilityService() {
                                 "还是不是配置里那个；也可以手动点进一个会话，再点「开始演示」，演示就地接管"
                         else
                             "演示停下：列表页上没有可识别的未读角标 —— listUnread 配的 id 在这台设备上一行都没命中。" +
+                                // 兜底试过几次也要说：不然用户以为程序一次都没试。
+                                // 0 次 = 没走这条路（非演示 / 没配 listItem），不能写成"试了 0 次"。
+                                (if (listFallbackTry > 0)
+                                    "已经按「最上面一行」试过 $listFallbackTry 次（连续点到同一个会话就停了）。"
+                                else "") +
                                 "两条路：① 手动点进一个会话，再点「开始演示」，演示会就地接管（不用列表）；" +
                                 "② 抓一份这台设备的会话列表 dump，按它的红点重配 listUnread"
                     )
@@ -2699,10 +2782,11 @@ class CaptureService : AccessibilityService() {
             }
             val rowName = NodeQuery.listRowName(row, profile)
             if (!clickListRow(row)) {
-                stopDemo("演示停下：找到了未读会话行，但点击没派发出去（检查无障碍手势权限）")
+                stopDemo("演示停下：找到了会话行，但点击没派发出去（检查无障碍手势权限）")
                 return
             }
-            logAuto("在会话列表页点开${if (rowName.isEmpty()) "一个未读会话" else "「$rowName」"}，等它渲染…")
+            // 兜底进来的那行不一定带红点，文案不能写"未读会话"（再说一遍谎就没人信日志了）。
+            logAuto("在会话列表页点开${if (rowName.isEmpty()) "一个会话" else "「$rowName」"}，等它渲染…")
             enterChatFromList(attempt = 1)
             return
         }

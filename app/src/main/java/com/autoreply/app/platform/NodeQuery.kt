@@ -2289,6 +2289,29 @@ object NodeQuery {
         return ordered.firstOrNull { rowHasUnreadMark(it, profile) }
     }
 
+    /**
+     * 列表里**最上面那一行**，不看红点。
+     *
+     * 只给「红点不进无障碍树」的设备兜底（2026-12-11 那台 720x1600 实测：
+     * 列表行 `cl_content` 一行行都命中，但 `tv_unread_count` 在树里一个都没有
+     * → [listUnreadRow] 恒 null → 一旦页面退到列表，程序就再也进不去会话，
+     * 表现是「发完一条就停」）。
+     *
+     * **调用方必须自己限次数。** 最上面那行可能是已读的：进去 → 不用回 →
+     * 又回列表 → 又点同一行，会原地空转（见 CaptureService 的 listFallbackTry）。
+     * 尺寸不在这里筛：0 宽高的行交给 clickListRow 判，它本来就返回 false。
+     */
+    fun listFirstRow(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.listItem.isEmpty()) return null
+        val rows = collect(root) { n -> profile.listItem.any { it.matches(n) } }
+        if (rows.isEmpty()) return null
+        return rows.minByOrNull { n ->
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            r.top
+        }
+    }
+
     private fun rowHasUnreadMark(row: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
         if (profile.listUnread.isNotEmpty()) {
             if (profile.listUnread.any { it.matches(row) }) return true
