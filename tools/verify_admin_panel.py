@@ -169,6 +169,32 @@ print('\n[8] 不用 innerHTML')
 need('innerHTML' not in page, '页面没有 innerHTML（备注是手填的）')
 need('textContent' in page, '用 textContent 写文本')
 
+print('\n[9] 健康度：按机型分组，且不许把「今天发了多少」算成最后一条')
+health = slice_between(src, "if (p === '/admin/api/health'", "if (p === '/admin/api/incidents'")
+need('adminAllowed(req)' in health, '健康度接口要鉴权（同一个中转上有别人的设备）')
+need("'/admin/api/health'" in health, '有 /admin/api/health 路由')
+bg = body_of_fn(src, 'function healthGroups(')
+need("String(d.model || '').trim() || '未知机型'" in bg, '按机型分组（空机型归「未知机型」）')
+need('g.rate = tries > 0 ? g.fail / tries : null;' in bg,
+     '一次没尝试过 → rate 是 null，不是 0（0% 读起来像「零失败，很健康」）')
+tc = body_of_fn(src, 'function todayCounters(')
+need('beatStep(b.sent, prevSent)' in tc, '今日已发 = 心跳增量累加（不是取最后一条）')
+need('if (at < since) {' in tc, '零点之前的心跳只当基准，不算今日增量')
+need("if (typeof prev !== 'number' || !isFinite(prev) || cur < prev) return cur;" in src,
+     '计数变小判新进程（低端机一天被回收几次，直接取最后一条会少算）')
+need('健康度' in page and 'hrows' in page, '面板有健康度区块')
+need('没动过' in page, '面板把 rate=null 画成「没动过」，不画 0%')
+need('30' in page and 'setInterval(tickHealth' in page, '健康度单独拉（读盘比设备表慢，不许连累它）')
+
+print('\n[10] 整页 HTML 是模板字符串：一个多余的字符就能让页面空白')
+ap = body_of_fn(src, 'function adminPage(')
+need(ap.count('`') == 2,
+     '模板字符串里没有多余的反引号（中间多一个就提前截断，node --check 报 Unknown identifier）')
+# 模板里的 JS 转义要写 \\n：写 '\n' 会被模板先解析成真换行，
+# 整个 <script> 语法错误、表格永远空白、而且页面不报错（2026-12-11 实测）。
+single_n = ap.count('\\n') - ap.count('\\\\n')
+need(single_n <= 0, '模板里没有单个反斜杠+n（会被解析成真换行，整段 JS 报废）')
+
 print()
 if fails:
     print('面板判据未通过 %d 项' % len(fails))

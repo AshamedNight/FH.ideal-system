@@ -724,7 +724,7 @@ function adminPage() {
   .badge{display:inline-block;margin-left:6px;font-size:10px;line-height:1.7;padding:0 5px;
          border-radius:4px;background:#eef3f0;color:var(--ok);vertical-align:1px}
   .badge.demo{background:#fbf1e0;color:var(--warn)}
-  .legend{margin-top:12px;color:var(--faint);font-size:11px}
+  .legend{margin-top:12px;color:var(--faint);font-size:11px;overflow-wrap:anywhere}
   /* 健康度：按机型分组。设备表回答"这台现在怎样"，这里回答"这类机器今天怎样"——
      720 那台上天天失败、1080 那条一次不失败，混在一起看总数只会得出"成功率 97%，还行"。
      这张表的 min-width 必须归 0：继承上面那张表的 1220px 会让它右边空一大片。 */
@@ -743,8 +743,14 @@ function adminPage() {
     .tscroll{overflow:visible}
     tr{padding:8px 0;border-bottom:1px solid var(--line)}
     tr:last-child{border-bottom:none}
-    td{border:none;padding:2px 12px;display:flex;gap:10px;align-items:baseline}
-    td::before{content:attr(data-l);color:var(--faint);font-size:11px;flex:0 0 76px}
+    /* 用 block + inline-block 的列名，不用 flex / grid：
+       flex 的匿名文本项 min-width:auto 不收缩（长机型串把页面撑到屏幕外）；
+       grid 会把 td 里的**每个**子元素各占一格（状态格的圆点和文字被拆成两行）。
+       block 才是「一段流 + 前面一个固定宽度的标签」最稳的写法。 */
+    td{border:none;padding:2px 12px;display:block;
+       word-break:break-word;overflow-wrap:anywhere}
+    td::before{content:attr(data-l);display:inline-block;min-width:76px;
+               color:var(--faint);font-size:11px}
     td.empty{display:block}
     td.empty::before{display:none}
     .sum{gap:6px}
