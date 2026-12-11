@@ -331,6 +331,124 @@ async function beat(port, token, payload) {
   check('/admin 页面含标题', /设备运行状况/.test(pageHtml), true);
 
   pinned.kill();
+  await sleep(200);
+
+  // ---------------------------------------------------------- 面板三色（M2）
+  // 这一节测的是「推送之后怎么知道下游坏没坏」。判据只有一条：
+  // **没心跳的设备必须还是列表里的一行，只是变黄变红** —— 从列表里消失的话，
+  // 你会以为"它没装"，而它其实装了、只是挂了，处理方式完全不同。
+  //
+  // 造这个场景不用真等 30 分钟：直接把落盘的 lastSeen 往回拨，重启后
+  // 由 stateOf 现算 —— 走的正是线上那条路径（读账本 → 算状态 → 出 JSON）。
+  const DATA3 = path.join(tmp, 'data3.json');
+  const pinEnv = () => ({
+    UPSTREAM: `http://127.0.0.1:${UP_PORT}/v1`,
+    UPSTREAM_KEY: 'test-key',
+    DAILY_LIMIT: '1',
+    AUTH_MODE: 'pinned',
+    SHARED_KEY: FAKE,
+    ADMIN_TOKEN: ADM,
+    DATA: DATA3,
+    REPORTS: path.join(tmp, 'rep3'),
+  });
+  function patchDevices(fn) {
+    const j = JSON.parse(fs.readFileSync(DATA3, 'utf8'));
+    fn(j.devices);
+    fs.writeFileSync(DATA3, JSON.stringify(j));
+  }
+  async function restartPinned() {
+    const c = startRelay(PINNED_PORT, pinEnv());
+    if (!(await waitUp(`http://127.0.0.1:${PINNED_PORT}/healthz`))) {
+      console.log('pinned 重启没起来');
+      process.exit(1);
+    }
+    return c;
+  }
+  async function devList() {
+    const r = await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/devices`, {
+      headers: { 'X-Admin-Token': ADM },
+    });
+    return r.json();
+  }
+
+  console.log('\n【11】面板三色：没心跳是变黄变红，不是从列表里消失');
+  const NOW0 = Date.now();
+  patchDevices((dv) => {
+    dv.phoneDDDDDD.lastSeen = NOW0 - 5 * 60 * 1000;   // 5 分钟没心跳 → 静默（黄）
+    dv.phoneEEEEEE.lastSeen = NOW0 - 40 * 60 * 1000;  // 40 分钟 → 失联（红）
+    // 只有档案、一次心跳都没收到（M3 的「装了没启用」就是这台）
+    dv.phoneFFFFFF = {
+      no: 999, note: '装了没启用', limit: 30, days: {}, demo: false,
+      v: '', model: '', pkg: '', idleSec: null,
+      sent: 0, fail: 0, upFail: 0, qlen: 0, w: 0, h: 0, sdk: 0,
+    };
+  });
+  let pinR = await restartPinned();
+  const l1 = await devList();
+  const by = (id) => (l1.devices || []).find((x) => x.id === id) || {};
+  check('5 分钟没心跳 → 静默', by('phoneDDDDDD').state, 'silent');
+  check('40 分钟没心跳 → 失联', by('phoneEEEEEE').state, 'lost');
+  check('只有档案没心跳 → 未启用', by('phoneFFFFFF').state, 'never');
+  check('失联的设备仍在列表里（没有消失）', l1.devices.length, 5);
+  check('失联的 ageSec 是 40 分钟上下', Math.round(by('phoneEEEEEE').ageSec / 60), 40);
+  check('未启用的 ageSec = -1（从没报过）', by('phoneFFFFFF').ageSec, -1);
+  // 面板画什么全靠这些键，缺一个就是整列空白 —— 判"字段齐"要逐键查，不能只看有几个键
+  const NEED = ['id', 'no', 'note', 'state', 'ageSec', 'firstSeen', 'version', 'model',
+    'sdk', 'w', 'h', 'pkg', 'demo', 'idleSec', 'sent', 'fail', 'upFail', 'qlen',
+    'used', 'limit', 'dual'];
+  check('接口字段齐（缺哪个面板就空哪列）',
+    NEED.filter((k) => !(k in by('phoneDDDDDD'))).join(','), '');
+  check('接口带三色时窗', JSON.stringify(l1.thresholds),
+    JSON.stringify({ onlineSec: 180, silentSec: 1800, stuckSec: 600 }));
+  const page2 = await (await fetch(`http://127.0.0.1:${PINNED_PORT}/admin`)).text();
+  // 页面里的时窗必须就是接口那一份：页面自己抄一份 600 的话，
+  // 以后改了常量，面板还按老值染黄 —— 而且是看不出来的那种错。
+  check('页面时窗与接口同源',
+    page2.indexOf('var T=' + JSON.stringify(l1.thresholds) + ';') >= 0, true);
+  // 三色都得有类名，否则"静默"和"失联"看起来一样
+  check('页面有 ok/stuck/silent/lost/never 五行类名',
+    ['ok', 'stuck', 'silent', 'lost', 'never'].every((k) => new RegExp('\\.' + k + '\\{').test(page2)
+      || new RegExp('\\.(no|st)\\.' + k).test(page2)), true);
+  check('页面有「多久没动」列', /多久没动/.test(page2), true);
+  check('页面有汇总条', page2.indexOf("'共 '+list.length+' 台'") >= 0, true);
+  check('页面有双机标记', /双机/.test(page2), true);
+
+  console.log('\n【12】「卡住」只对演示判，非演示安静不算故障');
+  pinR.kill();
+  await sleep(200);
+  patchDevices((dv) => {
+    dv.phoneDDDDDD.lastSeen = Date.now();
+    dv.phoneDDDDDD.demo = true;
+    dv.phoneDDDDDD.idleSec = 700;   // 演示中 11 分钟没发出
+    dv.phoneEEEEEE.lastSeen = Date.now();
+    dv.phoneEEEEEE.demo = false;
+    dv.phoneEEEEEE.idleSec = 700;   // 非演示同样 11 分钟没发出
+  });
+  pinR = await restartPinned();
+  const l2 = await devList();
+  const by2 = (id) => (l2.devices || []).find((x) => x.id === id) || {};
+  check('演示中久没发出 → 卡住', by2('phoneDDDDDD').state, 'stuck');
+  check('非演示同样久没发出 → 仍在线（安静不是故障）', by2('phoneEEEEEE').state, 'ok');
+  check('非演示的 idleSec 照样报上去（面板当参考值显示）', by2('phoneEEEEEE').idleSec, 700);
+
+  console.log('\n【13】心跳里的 null 能清掉账本旧值（重启后「多久没动」不会定格）');
+  // 手机重启后这个进程还没发过任何一条，心跳会带 idleSec:null。relay 若像别的
+  // 数字字段那样"只写有值的那次"，账本里 700 就永远留着 —— 面板上那台一直显示
+  // 「11 分钟前动过」，几个小时后还是 11 分钟。
+  await beat(PINNED_PORT, `phoneDDDDDD.${FAKE}`, { v: '1.0.0', demo: true, idleSec: null, sent: 0 });
+  const l4 = await devList();
+  const by4 = (id) => (l4.devices || []).find((x) => x.id === id) || {};
+  check('显式 null 把账本里的旧 idleSec 清掉', by4('phoneDDDDDD').idleSec, null);
+  check('清掉后不再判「卡住」', by4('phoneDDDDDD').state, 'ok');
+
+  console.log('\n【14】心跳回来就立刻恢复，不用人工重置');
+  await beat(PINNED_PORT, `phoneEEEEEE.${FAKE}`, { v: '1.0.0', demo: false, idleSec: 1 });
+  const l3 = await devList();
+  const by3 = (id) => (l3.devices || []).find((x) => x.id === id) || {};
+  check('失联那台发了心跳 → 立刻在线', by3('phoneEEEEEE').state, 'ok');
+  check('心跳回来 → 最后心跳归零', by3('phoneEEEEEE').ageSec <= 2, true);
+
+  pinR.kill();
   up.close();
 
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);

@@ -275,13 +275,37 @@ def main():
 
     need(all(k in diag for k in ['val pkg', 'val demo', 'val sent', 'val fail', 'val idleSec']),
          'Diag.Snap 五个业务字段')
-    need('snap.idleSec?.let' in diag,
-         'idleSec 为 null 时不发这个字段 —— 发 0 会被面板读成「刚刚发过」')
+    # 语义是「显式发 null」，不是「省略这个键」：省略的话 relay 会保留上次的值，
+    # 手机重启后「多久没动」就永远停在重启前那个数（实测：面板一直显示 34 分钟前）。
+    # 也别发 0 —— 0 会被读成「刚刚发过」。
+    need('put("idleSec", snap.idleSec ?: JSONObject.NULL)' in diag,
+         'idleSec 为 null 时**显式发 null** —— 省掉键会让 relay 留着旧值，'
+         '重启后永远显示同一个数；发 0 又会被读成「刚刚发过」')
+    need('idleSec?.let' not in diag,
+         'idleSec 不许用 ?.let 跳过 null（那就是省键的老写法）')
     need(diag.count('upFail.incrementAndGet()') == 1,
          'upFail 只有一处 +1（多写一处会让面板的失败数翻倍）')
     need('upFail.incrementAndGet()' in body_of(diag, 'onFailure = { e ->'),
          'upFail 只在「真的试了但没成」时 +1 —— 地址没配、开关关着都不算，'
          '那不是报不上来，是压根没打算报')
+
+    # ---- 「多久没动」要跨重启也算得对
+    # 只在内存里记的话，进程一被回收，心跳就不再带这个字段，而 relay 账本里
+    # 还留着上次的数值 —— 面板上那台永远显示「34 分钟前」，十小时后还是 34 分钟。
+    # 那不是"没动"，是"我读不到"，两者的处置完全相反。
+    cfg = read('app/src/main/java/com/autoreply/app/core/AppConfig.kt')
+    need('reportLastSentAt' in cfg, 'AppConfig 有 reportLastSentAt（落盘的发出时刻）')
+    need('KEY_REPORT_LAST_SENT' in cfg, '有独立键名（别复用 report_no，那是短号）')
+    note = body_of(cap, 'private fun noteSentOk()')
+    need('reportLastSentAt = System.currentTimeMillis()' in note,
+         '确认发出一句就落盘（用墙上时间：elapsedRealtime 开机归零、不跨重启）')
+    need('reportLastSentAt' in cap, '心跳读得到这个值')
+    need('lastSendOkAt > 0L' in cap,
+         '本进程发过就用单调时钟（不受用户改系统时间影响），没发过才回落落盘值')
+    ago = body_of(cap, 'private fun lastSentAgoSec(')
+    need(bool(ago), '有 lastSentAgoSec 把落盘值换成秒')
+    need('return null' in ago and 'diff < 0' in ago,
+         '算不出来宁可 null（时钟被拨回 / 从没发过），不许兜 0 —— 0 会被读成「刚刚动过」')
 
     print()
     if bad:

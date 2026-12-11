@@ -582,6 +582,22 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putInt(KEY_REPORT_NO, value).apply()
 
     /**
+     * 最后一次「确认发出」的墙上时间（毫秒）。0 = 从来没发出过。
+     *
+     * 为什么必须落盘：心跳报的 `idleSec` 是「多久没动」，而**面板要的正是这件事**。
+     * 只在内存里记的话，手机重启 / 进程被回收之后这个值就丢了，心跳不再带字段，
+     * 而 relay 账本里还留着上次的数 —— 面板上那台于是永远显示「34 分钟前」，
+     * 十小时后还是 34 分钟。那不是"没动"，是"我读不到"，两者处置完全相反。
+     *
+     * 用 `System.currentTimeMillis` 而不是 `elapsedRealtime`：后者开机归零、不跨重启。
+     * 代价是用户手动改系统时间时会跳，所以在 [CaptureService] 那边对负数和不合理的
+     * 大值都做了丢弃（宁可显示"不知道"，也不显示一个假数）。
+     */
+    var reportLastSentAt: Long
+        get() = sp.getLong(KEY_REPORT_LAST_SENT, 0L)
+        set(value) = sp.edit().putLong(KEY_REPORT_LAST_SENT, value).apply()
+
+    /**
      * 「问答助手」单独用的接口地址 / Key / 模型。
      *
      * 为什么要能分开：助手是**纯消耗**（问一次就是一次完整的正文 + 两三千字知识源），
@@ -811,6 +827,7 @@ class AppConfig(context: Context) {
         private const val KEY_REPORT_ON = "report_on"
         private const val KEY_REPORT_URL = "report_url"
         private const val KEY_REPORT_NO = "report_no"
+        private const val KEY_REPORT_LAST_SENT = "report_last_sent_at"
         private const val KEY_HELP_URL = "help_url"
         private const val KEY_HELP_KEY = "help_key"
         private const val KEY_HELP_MODEL = "help_model"

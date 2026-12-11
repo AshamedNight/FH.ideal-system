@@ -58,9 +58,20 @@ const KEEP_DAYS = 3;
 
 // 状态的三个时窗。判「活着」和判「在干活」是两件事，必须分开：
 // 卡在等输入框的进程照样每分钟发心跳。
-const ONLINE_MS = 3 * 60 * 1000;
-const SILENT_MS = 30 * 60 * 1000;
-const STUCK_IDLE_MS = 10 * 60 * 1000;
+//
+// **只此一份。** 单位是秒：`stateOf` 用它判，`/admin/api/devices` 原样发给面板，
+// 面板照它画图例、照它决定什么时候把「多久没动」染黄。页面里再抄一份数字的话，
+// 改了这里面板还按老值染黄 —— 而且是"看起来正常"的那种错，没人会发现。
+const STATE_WINDOWS = { onlineSec: 3 * 60, silentSec: 30 * 60, stuckSec: 10 * 60 };
+
+/** 发给面板的那一份（拷贝，别让页面改到常量）。 */
+function stateWindows() {
+  return {
+    onlineSec: STATE_WINDOWS.onlineSec,
+    silentSec: STATE_WINDOWS.silentSec,
+    stuckSec: STATE_WINDOWS.stuckSec,
+  };
+}
 // 单设备心跳文件：超过 256KB 才裁一次，留最近 2000 行
 const BEAT_TRIM_BYTES = 256 * 1024;
 const BEAT_KEEP_LINES = 2000;
@@ -206,13 +217,14 @@ function appendBeat(deviceId, obj) {
  */
 function stateOf(d, now) {
   if (!d || !d.lastSeen) return 'never';
-  const age = now - d.lastSeen;
-  if (age > SILENT_MS) return 'lost';
-  if (age > ONLINE_MS) return 'silent';
+  const ageSec = (now - d.lastSeen) / 1000;
+  const W = STATE_WINDOWS;
+  if (ageSec > W.silentSec) return 'lost';
+  if (ageSec > W.onlineSec) return 'silent';
   // 「卡住」只判演示中的设备。非演示时 idleSec 大是**正常**的 ——
   // 一上午没有新消息，它就是没动过，那时我们分不清"闲着"和"卡住"，
   // 硬判会把所有安静的设备染黄。演示是明确"应该一直在动"的场景，才判得准。
-  if (d.demo && d.idleSec !== null && Number(d.idleSec) * 1000 > STUCK_IDLE_MS) return 'stuck';
+  if (d.demo && d.idleSec !== null && Number(d.idleSec) > W.stuckSec) return 'stuck';
   return 'ok';
 }
 
@@ -382,67 +394,185 @@ function adminPage() {
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--ink);
        font:13px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-  .wrap{max-width:1040px;margin:0 auto;padding:28px 20px 60px}
+  .wrap{max-width:1120px;margin:0 auto;padding:28px 20px 60px}
   h1{font-size:15px;font-weight:500;letter-spacing:.08em;margin:0 0 4px}
-  .sub{color:var(--faint);font-size:12px;margin-bottom:18px}
-  table{width:100%;border-collapse:collapse;background:var(--card);
+  .sub{color:var(--faint);font-size:12px;margin-bottom:14px}
+  .sum{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 12px}
+  .cnt{color:var(--faint);font-size:12px;margin-right:2px}
+  .pill{font-size:12px;padding:1px 8px;border-radius:99px;border:1px solid var(--line);
+        background:var(--card);cursor:default}
+  .pill.ok{color:var(--ok);border-color:#c3e2d0}
+  .pill.stuck,.pill.silent{color:var(--warn);border-color:#e9d6ae}
+  .pill.lost{color:var(--bad);border-color:#eec4c0}
+  .pill.never{color:var(--faint)}
+  /* 窄一点时让它横滚，而不是把每格挤成两行 —— 中文一折行，「早已看不出
+     哪列对哪列」，比横滚难读得多。 */
+  .tscroll{overflow-x:auto;border-radius:12px}
+  table{width:100%;min-width:1040px;border-collapse:collapse;background:var(--card);
         border:1px solid var(--line);border-radius:12px;overflow:hidden}
-  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line)}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);
+        white-space:nowrap}
   th{font-weight:500;font-size:11px;letter-spacing:.1em;color:var(--faint);background:#f5f3ef}
   tr:last-child td{border-bottom:none}
   .no{font-family:ui-monospace,Consolas,monospace}
   .st{font-weight:500}
   .ok{color:var(--ok)}.stuck{color:var(--warn)}.silent{color:var(--warn)}
-  .lost{color:var(--bad)}.never{color:var(--faint)}
+  .lost{color:var(--bad)}.never{color:var(--faint)}.faint{color:var(--faint)}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;
+       vertical-align:1px;background:var(--faint)}
+  .dot.ok{background:var(--ok)}.dot.stuck,.dot.silent{background:var(--warn)}
+  .dot.lost{background:var(--bad)}
+  .badge{display:inline-block;margin-left:6px;font-size:10px;line-height:1.7;padding:0 5px;
+         border-radius:4px;background:#eef3f0;color:var(--ok);vertical-align:1px}
+  .badge.demo{background:#fbf1e0;color:var(--warn)}
+  .legend{margin-top:12px;color:var(--faint);font-size:11px}
+  /* 手机竖屏：表格挤成竖排文字、右边几列直接看不见。改成一行一张卡，
+     每格前面带列名 —— 在外面用手机看哪台挂了，这个比横滑好读得多。 */
+  @media (max-width:760px){
+    table,thead,tbody,tr,td{display:block}
+    thead{display:none}
+    table{min-width:0;border-radius:12px}
+    td{white-space:normal}
+    .tscroll{overflow:visible}
+    tr{padding:8px 0;border-bottom:1px solid var(--line)}
+    tr:last-child{border-bottom:none}
+    td{border:none;padding:2px 12px;display:flex;gap:10px;align-items:baseline}
+    td::before{content:attr(data-l);color:var(--faint);font-size:11px;flex:0 0 76px}
+    td.empty{display:block}
+    td.empty::before{display:none}
+    .sum{gap:6px}
+  }
   .err{margin-top:16px;color:var(--bad);font-size:12px}
   .empty{color:var(--faint);padding:22px 12px}
 </style>
 </head><body><div class="wrap">
 <h1>AUTOREPLY · 设备运行状况</h1>
-<div class="sub">正常只发心跳，出错才上报现场 · 每 10 秒刷新</div>
-<table><thead><tr>
+<div class="sub">正常只发心跳（每分钟一条），出错才上报现场 · 每 10 秒刷新</div>
+<div class="sum" id="sum"></div>
+<div class="tscroll"><table><thead><tr>
 <th>短号</th><th>备注</th><th>状态</th><th>版本</th><th>机型 / 屏</th>
-<th>最后心跳</th><th>今日已发</th><th>上报</th>
-</tr></thead><tbody id="rows"></tbody></table>
+<th>最后心跳</th><th>多久没动</th><th>本次已发</th><th>上报</th>
+</tr></thead><tbody id="rows"></tbody></table></div>
+<div class="legend" id="legend"></div>
 <div class="err" id="err"></div>
 </div>
 <script>
+// 时窗只有一个源头（relay.js 的 STATE_WINDOWS），这里由服务端内联进来。
+// 页面里再抄一份「600」的话，改了常量面板还按老数染黄，而且看不出是谁错。
+var T=${JSON.stringify(stateWindows())};
 var token=(new URLSearchParams(location.search)).get('token')||localStorage.getItem('adminToken')||'';
 if(token)localStorage.setItem('adminToken',token);
-var LABEL={ok:'在线',stuck:'卡住了',silent:'静默',lost:'失联',never:'未启用'};
-function ago(s){
-  if(s<0)return '从没报过';
-  if(s<60)return s+' 秒前';
-  if(s<3600)return Math.round(s/60)+' 分钟前';
-  return Math.round(s/3600)+' 小时前';
+var LBL={ok:'在线',stuck:'卡住',silent:'静默',lost:'失联',never:'未启用'};
+var HINT={
+  ok:'有档案，心跳新鲜',
+  stuck:'心跳还新鲜，但演示中很久没发出过一条',
+  silent:'一段时间没有心跳了',
+  lost:'很久没有心跳了',
+  never:'有档案，但一次心跳都没收到'
+};
+function dur(s){
+  if(s<0)return '—';
+  if(s<60)return s+' 秒';
+  if(s<3600)return Math.round(s/60)+' 分钟';
+  return Math.round(s/3600)+' 小时';
 }
-function cell(tr,text,cls){
-  var td=document.createElement('td');
-  td.textContent=text;
-  if(cls)td.className=cls;
-  tr.appendChild(td);
+function ago(s){return s<0?'从没报过':dur(s)+'前';}
+function td(tr,l){var e=document.createElement('td');if(l)e.dataset.l=l;tr.appendChild(e);return e;}
+function txt(e,t,cls,title){e.textContent=t;if(cls)e.className=cls;if(title)e.title=title;}
+function badge(c,t,cls,title){
+  var b=document.createElement('span');
+  b.className='badge'+(cls?' '+cls:'');
+  b.textContent=t;
+  if(title)b.title=title;
+  c.appendChild(b);
+}
+function drawLegend(){
+  document.getElementById('legend').textContent=
+    '在线 = '+dur(T.onlineSec)+'内有心跳 · 静默 = '+dur(T.onlineSec)+'~'+dur(T.silentSec)
+    +' · 失联 = 超过 '+dur(T.silentSec)+' · 卡住 = 演示中且超过 '+dur(T.stuckSec)+' 没发出'
+    +' · 未启用 = 有档案没心跳过'
+    +' · 「多久没动」只在演示中判黄，非演示安静是正常的';
 }
 function draw(d){
+  var list=d.devices||[];
+  if(d.thresholds)T=d.thresholds;
+  drawLegend();
+  // 汇总先说"几台不正常"，不然十几行里找那一行红的，迟早看漏
+  var order=['ok','stuck','silent','lost','never'];
+  var cnt={};
+  list.forEach(function(x){cnt[x.state]=(cnt[x.state]||0)+1;});
+  var sum=document.getElementById('sum');
+  sum.textContent='';
+  var c0=document.createElement('span');
+  c0.className='cnt';
+  c0.textContent='共 '+list.length+' 台';
+  sum.appendChild(c0);
+  order.forEach(function(k){
+    if(!cnt[k])return;
+    var p=document.createElement('span');
+    p.className='pill '+k;
+    p.textContent=LBL[k]+' '+cnt[k];
+    p.title=HINT[k]||'';
+    sum.appendChild(p);
+  });
+
   var tb=document.getElementById('rows');
   tb.textContent='';
-  var list=d.devices||[];
   if(!list.length){
     var tr0=document.createElement('tr');
     var td0=document.createElement('td');
-    td0.colSpan=8;td0.className='empty';td0.textContent='还没有任何设备上报过。';
+    td0.colSpan=9;td0.className='empty';
+    td0.textContent='还没有任何设备上报过。装好 App 后打开一次就会出现。';
     tr0.appendChild(td0);tb.appendChild(tr0);
     return;
   }
   list.forEach(function(x){
     var tr=document.createElement('tr');
-    cell(tr,'#'+(x.no?String(x.no).padStart(2,'0'):'--'),'no');
-    cell(tr,x.note||'—');
-    cell(tr,LABEL[x.state]||x.state,'st '+x.state);
-    cell(tr,x.version||'?');
-    cell(tr,(x.model||'?')+' · '+x.w+'x'+x.h);
-    cell(tr,ago(x.ageSec));
-    cell(tr,String(x.sent));
-    cell(tr,'失败 '+x.upFail+' / 积压 '+x.qlen,x.upFail?'lost':'');
+    // 短号
+    var c1=td(tr,'短号');
+    txt(c1,'#'+(x.no?String(x.no).padStart(2,'0'):'--'),'no');
+    if(x.dual>0)badge(c1,'双机×'+x.dual,'',
+      '同一 deviceId 出现过不同机器指纹。多数是克隆 / 换机恢复；'
+      +'系统大版本升级、改过分辨率也会让它变，不一定是两台机');
+    // 备注
+    txt(td(tr,'备注'),x.note||'—');
+    // 状态
+    var c3=td(tr,'状态');
+    var dot=document.createElement('span');
+    dot.className='dot '+x.state;
+    c3.appendChild(dot);
+    var st=document.createElement('span');
+    st.className='st '+x.state;
+    st.textContent=LBL[x.state]||x.state;
+    st.title=HINT[x.state]||'';
+    c3.appendChild(st);
+    // 版本（演示中要标出来：那是唯一"应该一直在动"的机器）
+    var c4=td(tr,'版本');
+    txt(c4,x.version||'?');
+    if(x.demo)badge(c4,'演示中','demo','正在跑演示，多久没动才算卡住对它有效');
+    // 机型 / 屏
+    txt(td(tr,'机型 / 屏'),(x.model||'?')+' · '+(x.w&&x.h?x.w+'×'+x.h:'—'));
+    // 最后心跳
+    txt(td(tr,'最后心跳'),ago(x.ageSec),x.ageSec<0?'faint':'');
+    // 多久没动：**只显示不判红**。非演示设备一上午没消息就是没动过，
+    // 把它染黄等于把所有安静的机器都报成故障。
+    var c7=td(tr,'多久没动');
+    if(x.idleSec===null||x.idleSec===undefined){
+      txt(c7,'还没发过','faint','这台设备还没成功发出过任何一条');
+    }else{
+      var cls=x.demo?(x.idleSec>T.stuckSec?'warn':'ok'):'faint';
+      txt(c7,dur(x.idleSec)+'前',cls,x.demo
+        ?'演示中：超过 '+dur(T.stuckSec)+'没发出即「卡住」'
+        :'非演示：安静时这个数会很大，仅作参考，不据此判故障');
+    }
+    // 已发
+    txt(td(tr,'本次已发'),String(x.sent),'','今日模型调用 '+x.used+'/'+x.limit);
+    // 上报
+    // 上报失败是**本机启动以来的累计**：能收到这条心跳就说明现在报得上来，
+    // 所以在线时这个数是历史，用灰的；只有它本身不在线时才是当下在失败。
+    txt(td(tr,'上报'),'失败 '+x.upFail+' · 积压 '+x.qlen,
+      x.upFail?(x.state==='ok'?'faint':'warn'):'',
+      '失败是本机启动以来的累计次数；能收到这条心跳说明现在报得上来');
     tb.appendChild(tr);
   });
 }
@@ -600,7 +730,13 @@ const server = http.createServer((req, res) => {
       num('sdk');
       num('w');
       num('h');
-      num('idleSec');
+      // idleSec 要认**显式 null**，不能跟别的数字字段一样"只写有值的那次"。
+      // 它表示「本进程最后一次确认发出距今」，手机重启后就没有这个值了 ——
+      // 不认 null 的话旧值会永远留在账本里：面板上那台一直显示「34 分钟前动过」，
+      // 十小时后还是 34 分钟，把"我读不到"说成了"它没动"。
+      if (Object.prototype.hasOwnProperty.call(b, 'idleSec')) {
+        d.idleSec = (typeof b.idleSec === 'number' && isFinite(b.idleSec)) ? b.idleSec : null;
+      }
       num('sent');
       num('fail');
       num('upFail');
@@ -632,6 +768,8 @@ const server = http.createServer((req, res) => {
     const now = Date.now();
     return json(res, 200, {
       now,
+      // 时窗跟面板同源：面板拿到就照它染色，不自己算阈值。
+      thresholds: stateWindows(),
       devices: Object.keys(store.devices).map((id) => {
         const d = store.devices[id];
         return {
@@ -642,12 +780,15 @@ const server = http.createServer((req, res) => {
           // 一律用服务器算出来的相对时差，不让浏览器拿本地时钟去减 ——
           // 手机端时钟本来就不准，浏览器那台也未必准。
           ageSec: d.lastSeen ? Math.round((now - d.lastSeen) / 1000) : -1,
+          // 建档时间：判「刚装上还没跑起来」和「跑了一天突然没了」要用到
+          firstSeen: Number(d.firstSeen) || 0,
           version: d.version || '',
           model: d.model || '',
           sdk: d.sdk || 0,
           w: d.w || 0,
           h: d.h || 0,
           pkg: d.pkg || '',
+          demo: !!d.demo,
           demo: !!d.demo,
           // null 原样传出去：面板要能说「还没发过」，而不是「0 秒前刚动过」。
           idleSec: d.idleSec === null ? null : Number(d.idleSec) || 0,

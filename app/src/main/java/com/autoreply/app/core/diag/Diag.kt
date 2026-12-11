@@ -93,7 +93,10 @@ object Diag {
                 put("demo", snap.demo)
                 put("sent", snap.sent)
                 put("fail", snap.fail)
-                snap.idleSec?.let { put("idleSec", it) }
+                // **null 也要发出去**（JSON null，不是省略键）。
+                // 省略键的话 relay 会保留上次的值：手机重启后「多久没动」就永远停在
+                // 重启前那个数，看起来像"一直没动"，其实是"这个进程还没发过"。
+                put("idleSec", snap.idleSec ?: JSONObject.NULL)
             }
             val uf = upFail.get()
             if (uf > 0) put("upFail", uf)

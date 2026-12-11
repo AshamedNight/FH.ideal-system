@@ -675,10 +675,14 @@ class CaptureService : AccessibilityService() {
                 if (diagBeatTask !== this) return
                 val cfg = config
                 if (cfg != null) {
-                    val idle = if (lastSendOkAt <= 0L) {
-                        null
-                    } else {
+                    // 「多久没动」= 距最后一次**确认发出**多久。两个来源，优先级有别：
+                    // 本进程发过就用单调时钟（不受用户改系统时间影响，最准）；
+                    // 本进程还没发过才回落到落盘的墙上时间（重启后仍然算得对）。
+                    // 两个都没有 → null。**不许兜 0**：0 会被面板读成"刚刚动过"。
+                    val idle = if (lastSendOkAt > 0L) {
                         (SystemClock.elapsedRealtime() - lastSendOkAt) / 1000
+                    } else {
+                        lastSentAgoSec(cfg.reportLastSentAt)
                     }
                     // 回调是空的：**上报失败绝不写进 autoLog**。断网时它每分钟
                     // 失败一次，写进去就把用户唯一能看的四行日志刷没了。
@@ -726,6 +730,24 @@ class CaptureService : AccessibilityService() {
         lastSentNoteAt = now
         diagSent++
         lastSendOkAt = now
+        // 落盘的那份用墙上时间：它要跨重启活下来，单调时钟做不到（开机归零）。
+        config?.reportLastSentAt = System.currentTimeMillis()
+    }
+
+    /**
+     * 跨重启的「多久没动」：由落盘的墙上时间算，单位秒；算不出来就 null。
+     *
+     * 三种情况必须给 null，而不是给个数：
+     *  - 从没发出过（0）
+     *  - 系统时间被往回拨（差值为负）
+     *  - 差值大到不可能（超过 30 天，说明那份值是别的机器 / 别的时代留下的）
+     * 宁可显示「还没发过」，也不要显示一个假数 —— 面板上唯一能看见的就是这些数。
+     */
+    private fun lastSentAgoSec(atMs: Long): Long? {
+        if (atMs <= 0L) return null
+        val diff = System.currentTimeMillis() - atMs
+        if (diff < 0 || diff > 30L * 24 * 3600 * 1000) return null
+        return diff / 1000
     }
 
     override fun onDestroy() {
