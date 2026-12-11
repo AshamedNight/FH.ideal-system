@@ -532,6 +532,69 @@ async function incident(port, token, payload) {
   // 否则次数对不上，人会以为服务端丢数据。
   check('被去重的有计数（不是悄悄丢）', by7.incDropped, 1);
 
+  console.log('\n【18】健康度：按机型分组 + 进程重启不把增量算反');
+  // 这一节只考一件事：**「今天发了多少条」怎么算**。
+  // 设备报的 sent/fail 是"本进程启动以来"的累计，低端机一天被回收几次就归零几次。
+  // 取最后一条 = 面板显示「今天发了 9 条」而实际发了 14 条，而且看起来完全正常。
+  const healthNoTok = await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/health`);
+  check('健康度无口令 → 403', healthNoTok.status, 403);
+
+  // 机型是分组依据：先把两台钉成不同机型
+  patchDevices((dv) => {
+    if (dv.phoneDDDDDD) dv.phoneDDDDDD.model = 'Redmi Note 12';
+    if (dv.phoneEEEEEE) dv.phoneEEEEEE.model = 'Mi 11';
+  });
+  const NOWH = Date.now();
+  const yAt = NOWH - 26 * 3600 * 1000;      // 昨天：只当基准，绝不进今日增量
+  const t0 = NOWH - 20 * 60 * 1000;
+  const rec = (at, sent, fail) => JSON.stringify({ at, sent, fail, idleSec: 5 }) + '\n';
+  const beatDirD = path.join(tmp, 'rep3', 'devices', 'phoneDDDDDD');
+  const beatDirE = path.join(tmp, 'rep3', 'devices', 'phoneEEEEEE');
+  fs.mkdirSync(beatDirD, { recursive: true });
+  fs.mkdirSync(beatDirE, { recursive: true });
+  // 昨天 400 → 今天 401 / 405 是同一次运行；3 / 9 是重启后的新进程。
+  // 期望 todaySent = 1 + 4 + 3 + 6 = 14（不是 9，也不是 405）。
+  fs.writeFileSync(path.join(beatDirD, 'beat.jsonl'),
+    rec(yAt, 400, 10) + rec(t0, 401, 10) + rec(t0 + 15000, 405, 12)
+    + rec(t0 + 30000, 3, 0) + rec(t0 + 45000, 9, 2));
+  // 另一台今天一次都没发过：它是「没动过」，不是「零失败，很健康」
+  fs.writeFileSync(path.join(beatDirE, 'beat.jsonl'),
+    rec(t0, 0, 0) + rec(t0 + 30000, 0, 0));
+
+  const hres = await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/health`, {
+    headers: { 'X-Admin-Token': ADM },
+  });
+  const hlth = await hres.json();
+  check('健康度 200', hres.status, 200);
+  const gD = (hlth.groups || []).find((x) => x.model === 'Redmi Note 12') || {};
+  const gE = (hlth.groups || []).find((x) => x.model === 'Mi 11') || {};
+  // 账本里还躺着前几节造的设备，不能断言"总共两组"——那会把别的测试算进来。
+  // 能断言的是：这两个机型各成一组，且组名不重复（重复 = 分组键没起作用）。
+  const models = (hlth.groups || []).map((x) => x.model);
+  check('两台不同机型各成一组', gD.devices === 1 && gE.devices === 1, true);
+  check('分组键不重复', new Set(models).size, models.length);
+  // 这一条是整节的命门：14 说明基准和重启都对了。
+  // 405 = 把昨天的一起算进来；9 = 只取最后一条。
+  check('今日已发 = 心跳增量累加（跨进程重启）', gD.sent, 14);
+  check('今日失败同样累加（跨进程重启）', gD.fail, 4);
+  check('尝试数 = 已发 + 失败', gD.tries, 18);
+  check('失败率按尝试算', gD.rate, 4 / 18);
+  // 一次没试过必须是 null：0 会被读成"零失败很健康"，而真值是"还没干活"
+  check('没动过的机型 rate 是 null 不是 0', gE.rate, null);
+  check('没动过的机型 sent 是 0', gE.sent, 0);
+  check('没动过的机型也出现在表里（不是消失）', gE.devices, 1);
+  check('最差那台在组里（不是 null）', !!(gD.worst && gD.worst.no > 0), true);
+  const sumDev = (hlth.groups || []).reduce((n, x) => n + (x.devices || 0), 0);
+  check('总数 = 各组设备数之和', (hlth.totals || {}).devices, sumDev);
+
+  const hPage = await (await fetch(`http://127.0.0.1:${PINNED_PORT}/admin`)).text();
+  check('面板有健康度区块', /健康度/.test(hPage), true);
+  // 只查「页面上有『没动过』这三个字」是假绿：把 null 分支改成 `if(false)`，
+  // 那三个字还留在 else 里，判据照样绿（本脚本 R7 实测如此）。
+  // 要查的是「它挂在 null 判定这个分支体内」。
+  check('面板按 null 分支渲染「没动过」',
+    /if\(g\.rate===null\|\|g\.rate===undefined\)\{[\s\S]{0,120}?没动过/.test(hPage), true);
+
   pinR.kill();
   up.close();
 

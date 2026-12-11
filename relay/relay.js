@@ -378,6 +378,133 @@ function appendBeat(deviceId, obj) {
   }
 }
 
+/** 本地零点。用户理解的「今天」是本地零点，不是 UTC —— 差 8 小时会让"今日"多算或少算半天。 */
+function startOfToday(now) {
+  const t = new Date(now || Date.now());
+  t.setHours(0, 0, 0, 0);
+  return t.getTime();
+}
+
+/**
+ * 一次计数增量。`cur < prev` 只可能一个原因：**新进程**（计数器从头开始）。
+ *
+ * 这一格是整个健康度的地基：`sent/fail` 是**本进程启动以来**的累计，
+ * 低端机一天被回收几次就归零几次。直接取最后一条，面板会出现
+ * 「今天发了 3 条」而实际发了 400 条 —— 而且它看起来完全正常。
+ */
+function beatStep(cur, prev) {
+  if (typeof cur !== 'number' || !isFinite(cur)) return 0;
+  if (typeof prev !== 'number' || !isFinite(prev) || cur < prev) return cur;
+  return cur - prev;
+}
+
+/**
+ * 今日「发了多少 / 失败多少」= 心跳里 sent/fail 的**增量累加**。
+ *
+ * 为什么要读 beat.jsonl 而不是取设备最后一条心跳：见 beatStep 的注释。
+ * 今日零点之前的心跳只用来定基准（不算增量），否则今天第一条会把昨天的也算进来。
+ *
+ * 已知取舍：文件被裁到 2000 行之后，更早的基准会丢 —— 那时今天第一条会按
+ * 「新进程」累加整段，数字**偏大**。1440 条/天 × 200B ≈ 288KB 才触发裁切，
+ * 且裁切只保留最后 2000 行，正常一天到不了。宁可偶尔偏大，也不要偏小：
+ * 偏大只是难看，偏小会让人以为「今天没出活」。
+ */
+function todayCounters(deviceId, since) {
+  let lines;
+  try {
+    lines = fs.readFileSync(beatFile(deviceId), 'utf8').split('\n');
+  } catch (_) {
+    return { sent: 0, fail: 0, beats: 0, lastAt: 0 };
+  }
+  let sent = 0, fail = 0, beats = 0, lastAt = 0;
+  let prevSent, prevFail;
+  for (const ln of lines) {
+    if (!ln) continue;
+    let b;
+    try { b = JSON.parse(ln); } catch (_) { continue; }
+    const at = Number(b.at) || 0;
+    if (at < since) {
+      // 只当基准，不计增量
+      if (typeof b.sent === 'number') prevSent = b.sent;
+      if (typeof b.fail === 'number') prevFail = b.fail;
+      continue;
+    }
+    beats++;
+    if (at > lastAt) lastAt = at;
+    sent += beatStep(b.sent, prevSent);
+    fail += beatStep(b.fail, prevFail);
+    if (typeof b.sent === 'number') prevSent = b.sent;
+    if (typeof b.fail === 'number') prevFail = b.fail;
+  }
+  return { sent, fail, beats, lastAt };
+}
+
+/**
+ * 健康度：**按机型分组**。
+ *
+ * 为什么必须按机型：同一条代码在 1080 那台上一条不失败、在 720 那台上天天失败。
+ * 混在一起看总数只会得出「成功率 97%，还行」，而那一台其实是 0%。
+ * 分组之后，第一行就是答案：这台机型失败率最高、最差的那台是 #07。
+ *
+ * `worst` 按「失败次数」排，不按失败率 —— 只试了 1 次失败 1 次（100%）的机器
+ * 不如试了 200 次失败 30 次的机器值得看。两者都在行里，不二选一。
+ */
+function healthGroups(now) {
+  const since = startOfToday(now);
+  const incByDev = {};
+  for (const row of readIncidentIndex()) {
+    const at = Number(row.at) || 0;
+    if (at >= since && row.dev) incByDev[row.dev] = (incByDev[row.dev] || 0) + 1;
+  }
+  const byModel = {};
+  for (const id of Object.keys(store.devices)) {
+    const d = store.devices[id];
+    const c = todayCounters(id, since);
+    const model = String(d.model || '').trim() || '未知机型';
+    const g = byModel[model] || (byModel[model] = {
+      model, devices: 0, sent: 0, fail: 0, inc: 0, items: [],
+    });
+    const row = {
+      no: Number(d.no) || 0,
+      note: d.note || '',
+      id,
+      sent: c.sent,
+      fail: c.fail,
+      inc: incByDev[id] || 0,
+      lastAt: c.lastAt,
+    };
+    g.devices++;
+    g.sent += row.sent;
+    g.fail += row.fail;
+    g.inc += row.inc;
+    g.items.push(row);
+  }
+  const groups = Object.keys(byModel).map((k) => {
+    const g = byModel[k];
+    const tries = g.sent + g.fail;
+    g.tries = tries;
+    // 一次都没试过时 rate 是 null 不是 0：0 会被读成「零失败，很健康」，
+    // 而真值是「今天它还没干过活」——这两件事处置完全不同。
+    g.rate = tries > 0 ? g.fail / tries : null;
+    g.items.sort((a, b) => (b.fail - a.fail) || (b.inc - a.inc) || (a.no - b.no));
+    g.worst = g.items[0] || null;
+    delete g.items;
+    return g;
+  });
+  groups.sort((a, b) => (b.rate === null ? -1 : b.rate) - (a.rate === null ? -1 : a.rate)
+    || b.devices - a.devices);
+  const totals = { devices: 0, sent: 0, fail: 0, inc: 0, tries: 0 };
+  for (const g of groups) {
+    totals.devices += g.devices;
+    totals.sent += g.sent;
+    totals.fail += g.fail;
+    totals.inc += g.inc;
+    totals.tries += g.tries;
+  }
+  totals.rate = totals.tries > 0 ? totals.fail / totals.tries : null;
+  return { since, groups, totals };
+}
+
 /**
  * 五种状态，没有一种是空白 —— 「看不到」本身必须是一种状态，否则会被当成正常。
  *
@@ -598,6 +725,14 @@ function adminPage() {
          border-radius:4px;background:#eef3f0;color:var(--ok);vertical-align:1px}
   .badge.demo{background:#fbf1e0;color:var(--warn)}
   .legend{margin-top:12px;color:var(--faint);font-size:11px}
+  /* 健康度：按机型分组。设备表回答"这台现在怎样"，这里回答"这类机器今天怎样"——
+     720 那台上天天失败、1080 那条一次不失败，混在一起看总数只会得出"成功率 97%，还行"。
+     这张表的 min-width 必须归 0：继承上面那张表的 1220px 会让它右边空一大片。 */
+  .h2{font-size:12px;font-weight:500;letter-spacing:.08em;color:var(--faint);
+      margin:26px 0 8px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+  .h2 .cap{letter-spacing:0;font-weight:400;color:var(--ink)}
+  .ht{min-width:0}
+  .rate{font-family:ui-monospace,Consolas,monospace}
   /* 手机竖屏：表格挤成竖排文字、右边几列直接看不见。改成一行一张卡，
      每格前面带列名 —— 在外面用手机看哪台挂了，这个比横滑好读得多。 */
   @media (max-width:760px){
@@ -647,6 +782,11 @@ function adminPage() {
 <th>最后心跳</th><th>多久没动</th><th>本次已发</th><th>上报</th>
 </tr></thead><tbody id="rows"></tbody></table></div>
 <div class="legend" id="legend"></div>
+<h2 class="h2">健康度 · 按机型<span class="cap" id="hcap"></span></h2>
+<div class="tscroll"><table class="ht"><thead><tr>
+<th>机型</th><th>设备</th><th>今日已发</th><th>失败</th><th>失败率</th><th>今日报错</th><th>最差那台</th>
+</tr></thead><tbody id="hrows"></tbody></table></div>
+<div class="err" id="herr"></div>
 <div class="detail" id="detail" hidden></div>
 <div class="err" id="err"></div>
 </div>
@@ -881,6 +1021,76 @@ function drawIncList(box,res,x){
     box.appendChild(d0);
   });
 }
+/* ---------------------------------------------------------------- 健康度
+ * 「今天这台机器一共发出多少条、失败几次」不能取设备最后一条心跳 ——
+ * 那个数是**本进程启动以来**的累计，低端机一天被回收几次就归零几次。
+ * 服务端已经把心跳增量累加好了（todayCounters），这里只负责画。
+ */
+function pct(v){return (Math.round(v*1000)/10)+'%';}
+function drawHealth(h){
+  var box=document.getElementById('hrows');
+  if(!box)return;
+  document.getElementById('herr').textContent='';
+  var tot=h.totals||{};
+  var cap=document.getElementById('hcap');
+  cap.textContent='今天发出 '+(tot.sent||0)+' 条 · 失败 '+(tot.fail||0)+' 次 · 报错 '+(tot.inc||0)+' 条'
+    +(tot.rate===null||tot.rate===undefined?'':' · 失败率 '+pct(tot.rate));
+  var gs=h.groups||[];
+  box.textContent='';
+  if(!gs.length){
+    var tr0=document.createElement('tr'),td0=document.createElement('td');
+    td0.colSpan=7;td0.className='empty';
+    td0.textContent='还没有心跳，算不出今天的情况。';
+    tr0.appendChild(td0);box.appendChild(tr0);return;
+  }
+  gs.forEach(function(g){
+    var tr=document.createElement('tr');
+    txt(td(tr,'机型'),g.model);
+    txt(td(tr,'设备'),String(g.devices));
+    txt(td(tr,'今日已发'),String(g.sent));
+    // 失败次数是 0 时也给出来（不是留空）：留空会让人以为"没统计"，
+    // 而"0 次失败"本身是好消息，值得写在脸上。
+    txt(td(tr,'失败'),String(g.fail),g.fail?'warn':'ok',
+      g.fail?'发送尝试失败，不是报错次数':'今天一次都没失败');
+    // 一次都没试过 → 「没动过」，不显示 0%。0% 会被读成"零失败，很健康"，
+    // 而真值是"今天还没干活"，处置完全不同（一个要修，一个要等它开工）。
+    var rt=td(tr,'失败率');
+    rt.className='rate';
+    if(g.rate===null||g.rate===undefined){
+      txt(rt,'没动过','faint','今天这台机型还没发出过任何一条，失败率无从谈起');
+    }else{
+      txt(rt,pct(g.rate),g.rate>0.05?'bad':(g.rate>0?'warn':'ok'),
+        '失败 '+(g.fail||0)+' / 尝试 '+(g.tries||0));
+    }
+    txt(td(tr,'今日报错'),String(g.inc),g.inc?'bad':'faint',
+      g.inc?'现场包条数（去重后）':'今天没有现场包');
+    var w=g.worst;
+    if(w&&(w.fail||w.inc)){
+      txt(td(tr,'最差那台'),
+        '#'+(w.no?String(w.no).padStart(2,'0'):'--')+(w.note?' '+w.note:'')
+          +' · 失败 '+w.fail+' / 报错 '+w.inc,
+        'bad','去上面设备表点那一行，看它报过的现场');
+    }else{
+      txt(td(tr,'最差那台'),'—','faint','这台机型今天没有失败也没有报错');
+    }
+    box.appendChild(tr);
+  });
+}
+// 健康度要读心跳文件，比设备表慢。拉它失败**不能连带**把设备表也打成错误 ——
+// 两张表各自容错，各自报错。
+function tickHealth(){
+  fetch('/admin/api/health',{headers:token?{'X-Admin-Token':token}:{}})
+    .then(function(r){
+      if(r.status===403)throw new Error('未授权');
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.json();
+    })
+    .then(drawHealth)
+    .catch(function(e){
+      var b=document.getElementById('herr');
+      if(b)b.textContent='健康度读不到：'+(e.message||e);
+    });
+}
 function tick(){
   fetch('/admin/api/devices',{headers:token?{'X-Admin-Token':token}:{}})
     .then(function(r){
@@ -892,7 +1102,11 @@ function tick(){
     .catch(function(e){document.getElementById('err').textContent=String(e.message||e);});
 }
 tick();
+// 健康度 30 秒拉一次（3 个 tick）。它要读每台的心跳文件，跟设备表同频没有意义 ——
+// 「今天发了多少条」这个数 10 秒内不会变。
+tickHealth();
 setInterval(tick,10000);
+setInterval(tickHealth,30000);
 </script>
 </body></html>`;
 }
@@ -1171,6 +1385,23 @@ const server = http.createServer((req, res) => {
           incDropped: Number(d.incDropped) || 0,
         };
       }).sort((a, b) => (a.no || 9999) - (b.no || 9999)),
+    });
+  }
+
+  // 健康度：按机型分组的「今日发了几条 / 失败几次 / 报错几次」。
+  // 单独一个接口而不是塞进 devices：设备表回答"这台现在怎样"，
+  // 健康度回答"这类机器今天整体怎样"。两件事的刷新频率和失败容忍度都不一样
+  // （这个接口要读心跳文件，比 devices 慢，慢了不能拖累设备表）。
+  if (p === '/admin/api/health' && req.method === 'GET') {
+    if (!adminAllowed(req)) return denyAdmin(res);
+    const now = Date.now();
+    const h = healthGroups(now);
+    return json(res, 200, {
+      now,
+      day: dayKey(),
+      since: h.since,
+      totals: h.totals,
+      groups: h.groups,
     });
   }
 

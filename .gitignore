@@ -9,6 +9,8 @@ captures/
 .cxx/
 *.apk
 *.aab
+# 下载器/浏览器留下的「xxx.apk.1」「xxx.apk.crdownload」—— 上面的 *.apk 匹配不到
+*.apk.*
 *.keystore
 *.p12
 testkey.p12
@@ -39,6 +41,11 @@ _legacy/gateway/recordings/
 /*.txt
 /dumps/
 
+# 从手机导出的聊天记录（tools/mine_corpus.py 的语料入口）。
+# 和 dumps 同理：里面有**对方的**个人信息，提交上去就是把别人的聊天记录公开了。
+# 放在 dumps/logs/ 也行（已被 /dumps/ 覆盖），这里是防止有人按脚本提示建在根目录。
+/logs/
+
 # 人设与话术的原始素材（聊天示范、旧话术草稿）。内容已经提炼进 人设-小陈大夫.json，
 # 留在这里只是为了将来想改时有个参照 —— 里面同样有真实聊天内容，不入库。
 /素材/
@@ -53,3 +60,6 @@ _apk/
 
 # 本机联调截图（tools/local-dev.sh shot 的产物）
 local-shots/
+
+# 本机临时产物（页面快照、relay 控制台日志、dump 复算的中间文件）。
+.tmp/
