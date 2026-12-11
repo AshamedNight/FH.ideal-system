@@ -141,7 +141,9 @@ need('x.demo?(x.idleSec>T.stuckSec' in page, "「多久没动」按 x.demo 判�
 need("'faint'" in page, '非演示用 faint（只作参考）')
 
 print('\n[5] 失联设备不许从列表里消失')
-api = slice_between(src, "if (p === '/admin/api/devices'", "if (p === '/admin/devices'")
+# 终点必须卡在**下一个** /admin/api/ 路由之前：后面那两个（incidents / incident）
+# 里确实有 .filter()，切片带进来就会把"不许按状态过滤"判成红的。
+api = slice_between(src, "if (p === '/admin/api/devices'", "if (p === '/admin/api/incidents'")
 need(bool(api), '取到 /admin/api/devices 分支')
 need('Object.keys(store.devices).map' in api, '全部设备都进列表')
 need('.filter(' not in api and 'state !==' not in api,

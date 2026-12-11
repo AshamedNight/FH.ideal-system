@@ -39,6 +39,9 @@ const https = require('https');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+// 现场包里的树 + 日志尾很容易过 100KB，设备端用 GZIPOutputStream 压一遍再发。
+// Node 的 http 不会自动解 Content-Encoding，必须自己 gunzip。
+const zlib = require('zlib');
 
 // 8021 而不是 8787：用户 Termux 上现成的穿透就是映射这个端口，别再让他改一遍配置。
 const PORT = Number(process.env.PORT || 8021);
@@ -166,6 +169,173 @@ function ensureDir(p) {
   try {
     fs.mkdirSync(p, { recursive: true });
   } catch (_) {}
+}
+
+// ---------------------------------------------------------- 现场包（incident）
+
+/**
+ * 出错才走这条路。**正常运行的设备一辈子不往这个目录写东西。**
+ *
+ * 为什么必须「失败那一瞬间抓」而不是「把日志传上来再找」：
+ * 树会被下一次渲染改掉、输入框会被平台清空、气泡会滚出去 —— 事后拼不回来。
+ * 心跳能回答「它还活着吗」，只有现场包能回答「它到底坏在哪」。
+ *
+ * 规模控制（不做的话一台设备循环报错就能把磁盘写满、把面板刷爆）：
+ *  - 同 code + 同 msg 24 小时内最多 3 条 → 超出只计数（incDropped），不落盘
+ *  - 单设备每天最多 50 条
+ *  - 单设备最多留 200 个包，超了删最旧的
+ */
+const INCIDENTS = path.join(REPORTS, 'incidents');
+const INC_INDEX = path.join(INCIDENTS, 'index.jsonl');
+const INC_MAX_BYTES = 256 * 1024;
+const INC_KEEP_PER_DEV = 200;
+const INC_SAME_24H = 3;
+const INC_PER_DAY = 50;
+
+/**
+ * code → 一句人话。
+ *
+ * 面板上「当前问题」那一列必须能直接看懂 —— 只给 `SEND_NO_EFFECT` 的话，
+ * 排查时还得回头查表，而人只有在半夜被叫起来时才发现这一点。
+ * 码本身仍然要显示：它是跨版本稳定的，人话会改。
+ */
+const INC_LABEL = {
+  CRASH: '进程崩溃了',
+  SEND_NO_EFFECT: '点了发送没上屏',
+  FILL_TIMEOUT: '填不进输入框',
+  READ_EMPTY: '读不到消息',
+  NO_ACCESSIBILITY: '读屏服务掉了',
+  LLM_ERROR: '模型报错',
+  DEMO_STOP: '演示停了',
+};
+
+function incLabel(code) {
+  return INC_LABEL[code] || (code ? String(code) : '未知问题');
+}
+
+/** devId 会来自请求体/查询串并且要拼进路径，必须挡住 `../`。 */
+function safeId(s) {
+  return String(s || '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 64) || 'unknown';
+}
+
+function incidentDir(devId) {
+  return path.join(INCIDENTS, safeId(devId));
+}
+
+/** 读整条索引。索引只留摘要（几百字节一行），几千行也就是几十 KB。 */
+function readIncidentIndex() {
+  try {
+    return fs
+      .readFileSync(INC_INDEX, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => {
+        try {
+          return JSON.parse(l);
+        } catch (_) {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  } catch (_) {
+    return []; // 还没有任何现场包：空目录不是错误
+  }
+}
+
+/** 时间戳给人看：20261211-111530。排序和肉眼对照都靠它。 */
+function stamp(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return (
+    `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-` +
+    `${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+  );
+}
+
+/**
+ * 收一条现场包。
+ *
+ * @returns {{ok: boolean, id?: string, suppressed?: boolean, reason?: string}}
+ *   suppressed 也是 200：设备端不该因为"服务端嫌它重复"而重试，
+ *   但它必须知道自己这条没被存下来。
+ */
+function saveIncident(devId, d, body) {
+  const now = Date.now();
+  const code = String(body.code || '').slice(0, 40) || 'UNKNOWN';
+  const msg = String(body.msg || '').slice(0, 300);
+
+  const mine = readIncidentIndex().filter((x) => x.dev === devId);
+  const today = dayKey(new Date(now));
+  if (mine.filter((x) => dayKey(new Date(x.at)) === today).length >= INC_PER_DAY) {
+    d.incDropped = (Number(d.incDropped) || 0) + 1;
+    return { ok: true, suppressed: true, reason: '这台今天已经报满 ' + INC_PER_DAY + ' 条' };
+  }
+  // 同 code 同 msg 的重复：同一个故障每 60 秒报一次，一天就是 1440 条，
+  // 而它们说的是同一件事。只留前 3 条，其余计数。
+  const same = mine.filter(
+    (x) => x.code === code && x.msg === msg && now - x.at < 24 * 3600 * 1000,
+  ).length;
+  if (same >= INC_SAME_24H) {
+    d.incDropped = (Number(d.incDropped) || 0) + 1;
+    return { ok: true, suppressed: true, reason: '同样的错误 24 小时内已报 ' + same + ' 次' };
+  }
+
+  const id = `${stamp(new Date(now))}-${Math.random().toString(36).slice(2, 6)}`;
+  // 现场包再大也不许无上限写盘：树 + 日志尾很容易过 100KB。
+  // 超了先砍最长的那个字段（通常是 tree），保留 code/msg/stack 这些判因要用的。
+  let pack = body;
+  let raw = JSON.stringify(pack);
+  if (Buffer.byteLength(raw, 'utf8') > INC_MAX_BYTES) {
+    pack = Object.assign({}, body);
+    pack.tree = String(pack.tree || '').slice(0, 20000);
+    pack.log = (Array.isArray(pack.log) ? pack.log : []).slice(-50);
+    raw = JSON.stringify(pack);
+    if (Buffer.byteLength(raw, 'utf8') > INC_MAX_BYTES) {
+      pack.tree = '';
+      pack.log = (pack.log || []).slice(-20);
+      raw = JSON.stringify(pack);
+    }
+  }
+
+  const dir = incidentDir(devId);
+  ensureDir(dir);
+  try {
+    // 先删最旧的，再写新的：反过来的话，写成功但删失败会让目录慢慢胀满。
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+    while (files.length >= INC_KEEP_PER_DEV) {
+      const old = files.shift();
+      try {
+        fs.unlinkSync(path.join(dir, old));
+      } catch (_) {}
+    }
+    fs.writeFileSync(path.join(dir, `${id}.json`), raw);
+  } catch (e) {
+    console.error('[incident] 写包失败 id=' + devId + '：' + e.message);
+    return { ok: false, reason: '服务端写盘失败' };
+  }
+
+  const entry = {
+    id,
+    dev: devId,
+    no: Number(d.no) || 0,
+    code,
+    msg,
+    at: now,
+    v: String(body.v || d.version || '').slice(0, 24),
+    model: String(body.model || d.model || '').slice(0, 40),
+    demo: !!body.demo,
+  };
+  try {
+    ensureDir(INCIDENTS);
+    fs.appendFileSync(INC_INDEX, JSON.stringify(entry) + '\n');
+  } catch (e) {
+    // 索引写失败不影响包本身：详情还能按 id 打开，只是列表里少一条。
+    console.error('[incident] 写索引失败：' + e.message);
+  }
+
+  d.lastInc = { id, code, msg: msg.slice(0, 120), at: now };
+  d.incCount = (Number(d.incCount) || 0) + 1;
+  saveStore();
+  return { ok: true, id };
 }
 
 /**
@@ -408,12 +578,13 @@ function adminPage() {
   /* 窄一点时让它横滚，而不是把每格挤成两行 —— 中文一折行，「早已看不出
      哪列对哪列」，比横滚难读得多。 */
   .tscroll{overflow-x:auto;border-radius:12px}
-  table{width:100%;min-width:1040px;border-collapse:collapse;background:var(--card);
+  table{width:100%;min-width:1220px;border-collapse:collapse;background:var(--card);
         border:1px solid var(--line);border-radius:12px;overflow:hidden}
   th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);
         white-space:nowrap}
   th{font-weight:500;font-size:11px;letter-spacing:.1em;color:var(--faint);background:#f5f3ef}
   tr:last-child td{border-bottom:none}
+  tr.sel{background:#f8f4ea}
   .no{font-family:ui-monospace,Consolas,monospace}
   .st{font-weight:500}
   .ok{color:var(--ok)}.stuck{color:var(--warn)}.silent{color:var(--warn)}
@@ -442,6 +613,27 @@ function adminPage() {
     td.empty::before{display:none}
     .sum{gap:6px}
   }
+  /* 点一行 → 这一块展开。不做浮层：手机竖屏上浮层会盖住表格，
+     想对照"哪台/什么时候"还得先关掉。 */
+  .detail{margin-top:16px;border:1px solid var(--line);border-radius:12px;
+          background:var(--card);padding:14px 16px}
+  .dhead{display:flex;justify-content:space-between;align-items:baseline;
+         gap:12px;margin-bottom:10px;font-size:13px}
+  .dhead .who{font-weight:500}
+  .dhead .x{cursor:pointer;color:var(--faint);font-size:12px;border:1px solid var(--line);
+            border-radius:99px;padding:0 8px}
+  .inc{border-top:1px solid var(--line);padding:8px 0}
+  .inc:first-of-type{border-top:none}
+  .inc summary{cursor:pointer;list-style:none;display:flex;gap:8px;align-items:baseline}
+  .inc summary::-webkit-details-marker{display:none}
+  .inc .t{color:var(--faint);font-size:11px;flex:0 0 84px}
+  .inc .c{font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--bad)}
+  .inc .m{color:var(--faint);font-size:12px;overflow:hidden;text-overflow:ellipsis;
+          white-space:nowrap;flex:1}
+  .inc pre{margin:8px 0 0;padding:10px;background:#f5f3ef;border-radius:8px;
+           font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-all;
+           max-height:360px;overflow:auto}
+  .inc .loading{color:var(--faint);font-size:11px;padding:6px 0}
   .err{margin-top:16px;color:var(--bad);font-size:12px}
   .empty{color:var(--faint);padding:22px 12px}
 </style>
@@ -450,10 +642,11 @@ function adminPage() {
 <div class="sub">正常只发心跳（每分钟一条），出错才上报现场 · 每 10 秒刷新</div>
 <div class="sum" id="sum"></div>
 <div class="tscroll"><table><thead><tr>
-<th>短号</th><th>备注</th><th>状态</th><th>版本</th><th>机型 / 屏</th>
+<th>短号</th><th>备注</th><th>状态</th><th>当前问题</th><th>版本</th><th>机型 / 屏</th>
 <th>最后心跳</th><th>多久没动</th><th>本次已发</th><th>上报</th>
 </tr></thead><tbody id="rows"></tbody></table></div>
 <div class="legend" id="legend"></div>
+<div class="detail" id="detail" hidden></div>
 <div class="err" id="err"></div>
 </div>
 <script>
@@ -521,7 +714,7 @@ function draw(d){
   if(!list.length){
     var tr0=document.createElement('tr');
     var td0=document.createElement('td');
-    td0.colSpan=9;td0.className='empty';
+    td0.colSpan=10;td0.className='empty';
     td0.textContent='还没有任何设备上报过。装好 App 后打开一次就会出现。';
     tr0.appendChild(td0);tb.appendChild(tr0);
     return;
@@ -546,6 +739,23 @@ function draw(d){
     st.textContent=LBL[x.state]||x.state;
     st.title=HINT[x.state]||'';
     c3.appendChild(st);
+    // 当前问题：**这一列就是为了回答「它到底出了什么毛病」**。
+    // 状态列只说"活不活"，看不出"坏在哪"；只有这里能给出 code 和一句话原因。
+    var ci=td(tr,'当前问题');
+    if(x.curInc){
+      // 主文字给人看（人话 + 多久前坏的），title 里放 code 和原始 msg ——
+      // 排查时要能对上行号和那句话，但一眼扫过去只需要中文。
+      txt(ci,(x.curInc.label||x.curInc.code)+' · '+dur(Math.round((d.now-x.curInc.at)/1000))+'前',
+        'bad',
+        (x.curInc.code||'')+(x.curInc.msg?'：'+x.curInc.msg:'')+'（点这一行看现场）');
+    }else if(x.lastInc){
+      txt(ci,'上次 '+(x.lastInc.label||x.lastInc.code)+' · '+ago(Math.round((d.now-x.lastInc.at)/1000)),
+        'faint','已经好了。这条是历史记录，点开能看当时抓到的现场');
+    }else{
+      txt(ci,'—','faint','没有任何报错记录（正常设备一辈子不会有）');
+    }
+    if(x.incDropped>0)badge(ci,'重复 '+x.incDropped+' 次未存','',
+      '同样的错误 24 小时内最多存 3 条，其余只计数 —— 否则面板会被同一个错刷满');
     // 版本（演示中要标出来：那是唯一"应该一直在动"的机器）
     var c4=td(tr,'版本');
     txt(c4,x.version||'?');
@@ -573,7 +783,101 @@ function draw(d){
     txt(td(tr,'上报'),'失败 '+x.upFail+' · 积压 '+x.qlen,
       x.upFail?(x.state==='ok'?'faint':'warn'):'',
       '失败是本机启动以来的累计次数；能收到这条心跳说明现在报得上来');
+    tr.style.cursor='pointer';
+    if(CURDEV===x.id)tr.className='sel';
+    tr.title='点这一行：看它报过的现场包';
+    tr.onclick=function(){openDetail(x);};
     tb.appendChild(tr);
+  });
+}
+/* ---------------------------------------------------------------- 详情
+ * 表格里的每一行只是"哪台有事"，点开才是"到底出了什么事"。
+ * 这里刻意不做弹层：手机竖屏上弹层会盖住表格，想对照"哪台 / 什么时候"
+ * 还得先关掉 —— 表格下面直接展开，滚一下就能对照。
+ */
+var CURDEV=null;
+function mmdd(t){
+  var d0=new Date(t);
+  var p=function(n){return String(n).padStart(2,'0');};
+  return p(d0.getMonth()+1)+'-'+p(d0.getDate())+' '+p(d0.getHours())+':'+p(d0.getMinutes());
+}
+function closeDetail(){
+  CURDEV=null;
+  var box=document.getElementById('detail');
+  box.hidden=true;box.textContent='';
+}
+function openDetail(x){
+  if(CURDEV===x.id){closeDetail();return;}
+  CURDEV=x.id;
+  var box=document.getElementById('detail');
+  box.hidden=false;box.textContent='';
+  var head=document.createElement('div');head.className='dhead';
+  var who=document.createElement('span');who.className='who';
+  who.textContent='#'+(x.no?String(x.no).padStart(2,'0'):'--')
+    +(x.note?' '+x.note:'')+' · 最近上报';
+  var xb=document.createElement('span');xb.className='x';xb.textContent='收起';
+  xb.onclick=closeDetail;
+  head.appendChild(who);head.appendChild(xb);
+  box.appendChild(head);
+  var wait=document.createElement('div');wait.className='loading';wait.textContent='读取中…';
+  box.appendChild(wait);
+  fetch('/admin/api/incidents?dev='+encodeURIComponent(x.id)+'&limit=20',
+        {headers:token?{'X-Admin-Token':token}:{}})
+    .then(function(r){
+      if(r.status===403)throw new Error('未授权：地址后加 ?token=你的 ADMIN_TOKEN');
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.json();
+    })
+    .then(function(res){
+      wait.remove();
+      drawIncList(box,res,x);
+    })
+    .catch(function(e){
+      wait.textContent='读不到：'+(e.message||e);
+    });
+}
+function drawIncList(box,res,x){
+  var list=res.incidents||[];
+  if(!list.length){
+    var none=document.createElement('div');none.className='sub';
+    none.textContent='还没有上报过现场包。这台出问题的那一瞬间会把现场抓下来存在这里。';
+    box.appendChild(none);
+    return;
+  }
+  var tip=document.createElement('div');tip.className='sub';
+  tip.textContent='共 '+res.total+' 条'+(res.total>list.length?'（只显示最近 '+list.length+' 条）':'')
+    +' · 点一行展开现场';
+  box.appendChild(tip);
+  list.forEach(function(it){
+    var d0=document.createElement('details');d0.className='inc';
+    var sm=document.createElement('summary');
+    var t=document.createElement('span');t.className='t';t.textContent=mmdd(it.at);
+    var c=document.createElement('span');c.className='c';c.textContent=it.code||'?';
+    var m=document.createElement('span');m.className='m';
+    m.textContent=(it.label||'')+(it.msg?' · '+it.msg:'');
+    m.title=m.textContent;
+    sm.appendChild(t);sm.appendChild(c);sm.appendChild(m);
+    d0.appendChild(sm);
+    var loaded=false;
+    d0.addEventListener('toggle',function(){
+      if(!d0.open||loaded)return;
+      loaded=true;
+      var w=document.createElement('div');w.className='loading';w.textContent='读取现场包…';
+      d0.appendChild(w);
+      fetch('/admin/api/incident?dev='+encodeURIComponent(it.dev)+'&id='+encodeURIComponent(it.id),
+            {headers:token?{'X-Admin-Token':token}:{}})
+        .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+        .then(function(r){
+          w.remove();
+          var pre=document.createElement('pre');
+          pre.textContent=JSON.stringify(r.pack,null,2);
+          d0.appendChild(pre);
+        })
+        .catch(function(e){
+          w.textContent='读不到：'+(e.message||e)+'（现场包可能已被裁掉）';
+        });
+    });
+    box.appendChild(d0);
   });
 }
 function tick(){
@@ -737,6 +1041,21 @@ const server = http.createServer((req, res) => {
       if (Object.prototype.hasOwnProperty.call(b, 'idleSec')) {
         d.idleSec = (typeof b.idleSec === 'number' && isFinite(b.idleSec)) ? b.idleSec : null;
       }
+      // 「当前还没恢复的问题」。和 idleSec 一样必须认**显式 null** ——
+      // 它的语义是「这台现在还有没有毛病」，修好了就要能被清掉。
+      // 只写有值的那次的话，一次 SEND_NO_EFFECT 会让这台永远挂着红色，
+      // 而它可能两小时后就自己好了：面板从此不敢信。
+      if (Object.prototype.hasOwnProperty.call(b, 'inc')) {
+        const v = b.inc;
+        d.curInc =
+          v && typeof v === 'object' && v.code
+            ? {
+                code: String(v.code).slice(0, 40),
+                msg: String(v.msg || '').slice(0, 200),
+                at: Number(v.at) || now,
+              }
+            : null;
+      }
       num('sent');
       num('fail');
       num('upFail');
@@ -751,8 +1070,46 @@ const server = http.createServer((req, res) => {
       });
       console.log(`[beat] id=${id} no=${no} v=${d.version || '?'} ${d.model || '?'} `
         + `${d.w}x${d.h} ${buf.length}B demo=${d.demo} `
-        + `idle=${d.idleSec === null ? '还没发过' : d.idleSec + 's'}`);
+        + `idle=${d.idleSec === null ? '还没发过' : d.idleSec + 's'}`
+        + (d.curInc ? ` 当前问题=${d.curInc.code}` : ''));
       return json(res, 200, { ok: true, no, serverTime: now });
+    });
+  }
+
+  // 现场包：**只在出错时**来一条。GZIP 由客户端决定（Node 自己不认
+  // Content-Encoding，所以这里显式解开；设备端用 GZIPOutputStream 传）。
+  if (p === '/v1/incident' && req.method === 'POST') {
+    const id = deviceFromToken(bearer(req));
+    if (!id) {
+      console.log(`[incident] id=${id || '?'} 401 令牌无效`);
+      return json(res, 401, { error: { type: 'unauthorized', message: '设备令牌无效' } });
+    }
+    return readBody(req, (rawBuf) => {
+      let buf = rawBuf;
+      if (String(req.headers['content-encoding'] || '').toLowerCase().includes('gzip')) {
+        try {
+          buf = zlib.gunzipSync(rawBuf);
+        } catch (e) {
+          console.log(`[incident] id=${id} 400 gzip 解不开：${e.message}`);
+          return json(res, 400, { error: 'gzip 解不开' });
+        }
+      }
+      let body;
+      try {
+        body = JSON.parse(buf.toString('utf8'));
+      } catch (_) {
+        console.log(`[incident] id=${id} 400 不是合法 JSON (${buf.length}B)`);
+        return json(res, 400, { error: '请求不是合法 JSON' });
+      }
+      const d = deviceEntry(id);
+      // 现场包本身也要落进心跳的时间线：面板点开时先看「这台报过什么」，
+      // 心跳那边只有状态，说不出"坏在哪"。
+      d.lastSeen = d.lastSeen || Date.now();
+      const got = saveIncident(id, d, body);
+      console.log(`[incident] id=${id} no=${d.no} code=${body.code || '?'} `
+        + `${buf.length}B ${got.ok ? (got.suppressed ? '已去重（' + got.reason + '）' : 'id=' + got.id) : '失败：' + got.reason}`);
+      if (!got.ok) return json(res, 500, { error: got.reason || '写盘失败' });
+      return json(res, 200, { ok: true, id: got.id || '', suppressed: !!got.suppressed });
     });
   }
 
@@ -789,7 +1146,6 @@ const server = http.createServer((req, res) => {
           h: d.h || 0,
           pkg: d.pkg || '',
           demo: !!d.demo,
-          demo: !!d.demo,
           // null 原样传出去：面板要能说「还没发过」，而不是「0 秒前刚动过」。
           idleSec: d.idleSec === null ? null : Number(d.idleSec) || 0,
           sent: Number(d.sent) || 0,
@@ -799,9 +1155,58 @@ const server = http.createServer((req, res) => {
           used: Number((d.days || {})[dayKey()] || 0),
           limit: limitOf(id),
           dual: Number(d.dual) || 0,
+          // 「现在还有没有毛病」由设备自己维护（修好了就发 null 清掉）。
+          // 面板据此染红；一条修好的旧问题不该永远挂着红。
+          curInc: d.curInc
+            ? Object.assign({}, d.curInc, { label: incLabel(d.curInc.code) })
+            : null,
+          // 「最后一次坏是什么时候」。它和 curInc 的差别是：
+          // curInc 为空但有 lastInc = 坏过、已经好了 —— 这个必须能看见，
+          // 否则用户会说「当时明明坏了，后台一条记录都没有」。
+          lastInc: d.lastInc
+            ? Object.assign({}, d.lastInc, { label: incLabel(d.lastInc.code) })
+            : null,
+          incCount: Number(d.incCount) || 0,
+          incDropped: Number(d.incDropped) || 0,
         };
       }).sort((a, b) => (a.no || 9999) - (b.no || 9999)),
     });
+  }
+
+  // 现场包列表：面板点开某一台时拉这个，也是「按 code 看影响几台」的入口。
+  if (p === '/admin/api/incidents' && req.method === 'GET') {
+    if (!adminAllowed(req)) return denyAdmin(res);
+    const dev = url.searchParams.get('dev') || '';
+    const code = url.searchParams.get('code') || '';
+    const since = Number(url.searchParams.get('since')) || 0;
+    const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
+    let rows = readIncidentIndex();
+    if (dev) rows = rows.filter((x) => x.dev === dev);
+    if (code) rows = rows.filter((x) => x.code === code);
+    if (since) rows = rows.filter((x) => Number(x.at) >= since);
+    return json(res, 200, {
+      now: Date.now(),
+      total: rows.length,
+      // 最新的在前：面板是"刚才出了什么事"，不是档案馆。
+      incidents: rows
+        .sort((a, b) => Number(b.at) - Number(a.at))
+        .slice(0, limit)
+        .map((x) => Object.assign({}, x, { label: incLabel(x.code) })),
+    });
+  }
+
+  // 单个现场包全文。**只读、只按 id 取** —— 不做目录遍历。
+  if (p === '/admin/api/incident' && req.method === 'GET') {
+    if (!adminAllowed(req)) return denyAdmin(res);
+    const dev = safeId(url.searchParams.get('dev'));
+    const incId = safeId(url.searchParams.get('id'));
+    if (!incId) return json(res, 400, { error: '缺少 id' });
+    try {
+      const raw = fs.readFileSync(path.join(incidentDir(dev), `${incId}.json`), 'utf8');
+      return json(res, 200, { id: incId, dev, pack: JSON.parse(raw) });
+    } catch (e) {
+      return json(res, 404, { error: '找不到这个现场包（可能已被裁掉）：' + e.message });
+    }
   }
 
   if (p === '/admin/devices' && req.method === 'GET') {

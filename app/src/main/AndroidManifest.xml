@@ -53,6 +53,7 @@
       正式模型地址仍是 https，这条不影响。
     -->
     <application
+        android:name=".App"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"

@@ -567,6 +567,23 @@ class AppConfig(context: Context) {
             return reportUrlOverride
         }
 
+    /**
+     * 现场包地址。**从 [reportUrl] 推，不多维护一个配置**。
+     *
+     * 上报口和心跳永远在同一台机器上：reportUrl 指向 `.../v1/beat`，
+     * 现场包就是同目录下的 `.../v1/incident`。让分发方多填一个地址，
+     * 结果必然是"心跳通了、现场包 404"——而出错时才用到现场包，
+     * 等发现的时候已经在排查事故了。
+     *
+     * 地址不是以 `/v1/beat` 结尾（自定义过）时返回空串：宁可明确报"地址不对"，
+     * 也不要凭猜测往一个可能是对话接口的地址 POST 一棵界面树上去。
+     */
+    val incidentUrl: String
+        get() {
+            val beat = reportUrl.trim()
+            return if (beat.endsWith("/v1/beat")) beat.removeSuffix("beat") + "incident" else ""
+        }
+
     var reportUrlOverride: String
         get() = sp.getString(KEY_REPORT_URL, "") ?: ""
         set(value) = sp.edit().putString(KEY_REPORT_URL, value.trim()).apply()

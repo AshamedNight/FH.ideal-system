@@ -4,13 +4,17 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.autoreply.app.BuildConfig
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.net.Net
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.GZIPOutputStream
 
 /**
  * 设备运行状况：**正常只发心跳，出错才上报现场**。
@@ -97,6 +101,11 @@ object Diag {
                 // 省略键的话 relay 会保留上次的值：手机重启后「多久没动」就永远停在
                 // 重启前那个数，看起来像"一直没动"，其实是"这个进程还没发过"。
                 put("idleSec", snap.idleSec ?: JSONObject.NULL)
+                // 「现在还有没有毛病」。同上：修好了要能**显式清掉**，
+                // 否则一次故障会让那台永远红着，人就开始忽略红色。
+                put("inc", curInc ?: JSONObject.NULL)
+                // 队列里积压的现场包：面板上「积压 N」就是它。
+                put("qlen", pendingCount(ctx))
             }
             val uf = upFail.get()
             if (uf > 0) put("upFail", uf)
@@ -162,6 +171,272 @@ object Diag {
     /** 设置页按钮用：只报身份，不关心业务状态。 */
     fun beatOnce(ctx: Context, cfg: AppConfig, onDone: (String) -> Unit) =
         beat(ctx, cfg, null, onDone)
+
+    // --------------------------------------------------------- 现场包（incident）
+
+    /**
+     * 「这台**现在**还没恢复的问题」。
+     *
+     * [fail] 置位，业务侧确认动作成功时 [clearCurInc] 清空。心跳把它带给服务端，
+     * 面板据此染红。
+     *
+     * 和 [Snap.idleSec] 同一个道理：清空信号必须是**显式 null**。
+     * 只在有值时才发的话，一次故障会让那台永远红着 —— 人很快就会学会
+     * 「反正它一直红」，那比不显示更坏。
+     */
+    @Volatile
+    private var curInc: JSONObject? = null
+
+    /**
+     * 日志尾巴的来源。由 CaptureService 接线。
+     *
+     * 不直接引用 CaptureService 的原因：core 依赖 capture 会变成循环依赖，
+     * 而且设置页/启动回执这些场景根本不需要它。
+     */
+    @Volatile
+    var logProvider: (() -> List<String>)? = null
+
+    fun clearCurInc() {
+        curInc = null
+    }
+
+    /** 队列里还有几条没送出去（心跳的 `qlen`、面板上的「积压」）。 */
+    fun pendingCount(ctx: Context): Int = try {
+        pendingDir(ctx).listFiles()?.count { it.isFile } ?: 0
+    } catch (_: Exception) {
+        0
+    }
+
+    private fun pendingDir(ctx: Context): File = File(ctx.filesDir, "diag/pending")
+
+    /**
+     * 脱敏：**绝不把聊天正文带出去**。
+     *
+     * 引号里的内容一律换成 `[文本]`。宁可把「发送」这种词也误伤 ——
+     * 排查时少看一个词，和把一个陌生人的私聊发到自己服务器上，
+     * 不是一个量级的事。
+     */
+    fun scrub(s: String): String {
+        if (s.isEmpty()) return s
+        return s
+            .replace(Regex("[「“\"'][^」”\"']{1,200}[」”\"']"), "[文本]")
+            // 11 位以上连续数字（手机号 / 证件号）不进日志
+            .replace(Regex("\\d{11,}"), "[数字]")
+    }
+
+    /**
+     * 记一次失败：**先落盘，再上传**。
+     *
+     * 顺序不能反：进程可能在下一秒被系统杀掉（崩溃尤甚）。先上传就等于
+     * "为了汇报错误而丢掉错误现场"；落盘之后哪怕当场死掉，下次启动
+     * [flushPending] 还能补上。
+     *
+     * [urgent] = 崩溃路径：只落盘，不等网络（进程马上就没了，等也白等）。
+     */
+    fun fail(
+        ctx: Context,
+        cfg: AppConfig,
+        code: String,
+        msg: String,
+        extra: JSONObject? = null,
+        stack: String? = null,
+        urgent: Boolean = false,
+    ) {
+        val clean = scrub(msg).take(300)
+        curInc = try {
+            JSONObject().put("code", code).put("msg", clean).put("at", System.currentTimeMillis())
+        } catch (_: Exception) {
+            null
+        }
+        if (BuildConfig.DEBUG) Log.i("AutoReply", "fail code=$code urgent=$urgent：$clean")
+        val pack = try {
+            buildPack(ctx, code, clean, extra, stack)
+        } catch (e: Exception) {
+            Log.e("AutoReply", "现场包组不起来（仍会落一条最小包）：" + e.message)
+            // 抓现场本身也会抛（读 metrics、序列化）。**绝不许把主流程带崩** ——
+            // 为了报告一个错误再制造一个新错误，是最坏的一种。
+            JSONObject()
+                .put("code", code)
+                .put("msg", clean + "（现场抓取失败：${e.javaClass.simpleName}）")
+        }
+        val file = try {
+            writePending(ctx, code, pack)
+        } catch (e: Exception) {
+            Log.e("AutoReply", "现场包落盘失败：" + e.message)
+            null
+        }
+        if (urgent || file == null) return
+        val url = cfg.incidentUrl
+        if (url.isBlank() || !cfg.reportOn) return
+        val token = if (cfg.distributionEnabled) cfg.llmApiKey else cfg.deviceId
+        if (token.isBlank()) return
+        val body = pack.toString()
+        Thread {
+            when (sendIncident(url, token, body, cfg.llmProxy)) {
+                UP_OK, UP_DROP -> try {
+                    file.delete()
+                } catch (_: Exception) {
+                }
+                else -> upFail.incrementAndGet()
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    /** 把上一轮没送出去的现场包补传（启动时 / 每次心跳前）。 */
+    fun flushPending(ctx: Context, cfg: AppConfig, limit: Int = 5) {
+        val url = cfg.incidentUrl
+        if (url.isBlank() || !cfg.reportOn) return
+        val token = if (cfg.distributionEnabled) cfg.llmApiKey else cfg.deviceId
+        if (token.isBlank()) return
+        Thread {
+            val files = try {
+                pendingDir(ctx).listFiles()?.filter { it.isFile }
+                    ?.sortedBy { it.name }?.take(limit).orEmpty()
+            } catch (e: Exception) {
+                Log.e("AutoReply", "读待传目录失败：" + e.message)
+                emptyList()
+            }
+            if (BuildConfig.DEBUG) Log.i("AutoReply", "flushPending：${files.size} 条待传")
+            files.forEach { f ->
+                val body = try {
+                    f.readText()
+                } catch (_: Exception) {
+                    return@forEach
+                }
+                val r = sendIncident(url, token, body, cfg.llmProxy)
+                if (BuildConfig.DEBUG) Log.i("AutoReply", "上传 ${f.name} → $r")
+                when (r) {
+                    UP_OK, UP_DROP -> try {
+                        f.delete()
+                    } catch (e: Exception) {
+                        Log.e("AutoReply", "传上去了但删不掉：" + e.message)
+                    }
+                    else -> return@forEach
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    /**
+     * 装崩溃兜底。
+     *
+     * **不吞异常**：落盘之后必须交还给原来的 handler，让系统照常弹崩溃框、
+     * 照常杀进程。吞掉的话进程会变成"活着但假死"，用户看到的是
+     * 「刚才还好好的，现在点了没反应」—— 那比崩了难查十倍。
+     */
+    fun installCrashHandler(ctx: Context) {
+        // **不要用 ctx.applicationContext**：在 Application.onCreate 里它可能还是 null，
+        // 拿到 null 之后 AppConfig(null) 会在崩溃处理器里 NPE，被下面的 catch 吞掉 ——
+        // 表现就是"崩了，但盘里什么都没有"，而且一点痕迹都不留（实测踩过）。
+        val app = ctx
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                fail(
+                    app,
+                    AppConfig(app),
+                    "CRASH",
+                    (e.message ?: e.javaClass.name).take(200),
+                    JSONObject().put("thread", t.name).put("type", e.javaClass.name),
+                    Log.getStackTraceString(e),
+                    urgent = true,
+                )
+            } catch (t2: Throwable) {
+                // 绝不能在崩溃处理器里再抛，但**必须留一行痕**：
+                // 完全静默的话，"崩了却没现场"就无从查起（这一条就是踩坑换来的）。
+                runCatching { Log.e("AutoReply", "崩溃现场没写下来：" + t2.message) }
+            }
+            if (prev != null) {
+                prev.uncaughtException(t, e)
+            } else {
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }
+        }
+    }
+
+    private fun buildPack(
+        ctx: Context,
+        code: String,
+        msg: String,
+        extra: JSONObject?,
+        stack: String?,
+    ): JSONObject {
+        val dm = ctx.resources.displayMetrics
+        val pack = JSONObject()
+        pack.put("v", BuildConfig.VERSION_NAME)
+        pack.put("code", code)
+        pack.put("msg", msg)
+        pack.put("at", System.currentTimeMillis())
+        pack.put("model", "${Build.BRAND} ${Build.MODEL}".trim())
+        pack.put("sdk", Build.VERSION.SDK_INT)
+        pack.put("w", dm.widthPixels)
+        pack.put("h", dm.heightPixels)
+        pack.put("machineHash", machineHash(ctx))
+        if (extra != null) pack.put("state", extra)
+        if (!stack.isNullOrBlank()) pack.put("stack", scrub(stack).take(8000))
+        // 日志尾是「比用户自己看日志更详细」的来源：首页只显示 4 行，
+        // 这里带 60 行 —— 用户说"我不知道点的时候发生了什么"，靠的就是这一段。
+        val logs = try {
+            logProvider?.invoke() ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        pack.put("log", JSONArray(logs.map { scrub(it).take(300) }))
+        return pack
+    }
+
+    private fun writePending(ctx: Context, code: String, pack: JSONObject): File {
+        val dir = pendingDir(ctx)
+        if (!dir.exists()) dir.mkdirs()
+        val safe = code.replace(Regex("[^A-Za-z0-9_]"), "").take(24).ifEmpty { "INC" }
+        val f = File(dir, "${System.currentTimeMillis()}-$safe.json")
+        f.writeText(pack.toString(), Charsets.UTF_8)
+        return f
+    }
+
+    private const val UP_OK = 0
+    private const val UP_RETRY = 1
+
+    /** 4xx 是「这条永远不会被接受」（令牌错、字段不对），留着只会无限重试。 */
+    private const val UP_DROP = 2
+
+    /**
+     * 发一条现场包。用 GZIP：现场带界面树，几百 KB 很常见。
+     *
+     * 返回三态而不是 Boolean：**4xx 要丢掉，5xx 要留着**。混成 false 的话，
+     * 一个令牌配错的设备会把队列永远攒着，`qlen` 一直涨，面板上看着像"断网"。
+     */
+    private fun sendIncident(url: String, token: String, body: String, proxy: String): Int {
+        return try {
+            val conn = Net.open(URL(url), proxy)
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 8_000
+                conn.readTimeout = 12_000
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.setRequestProperty("Content-Encoding", "gzip")
+                conn.setRequestProperty("Authorization", "Bearer $token")
+                conn.outputStream.use { os ->
+                    GZIPOutputStream(os).use { gz -> gz.write(body.toByteArray(Charsets.UTF_8)) }
+                }
+                val code = conn.responseCode
+                when {
+                    code in 200..299 -> UP_OK
+                    code in 400..499 -> UP_DROP
+                    else -> UP_RETRY
+                }
+            } finally {
+                try {
+                    conn.disconnect()
+                } catch (_: Exception) {
+                }
+            }
+        } catch (e: Exception) {
+            if (BuildConfig.DEBUG) Log.i("AutoReply", "现场包没传上去：" + e.javaClass.simpleName + " " + e.message)
+            UP_RETRY
+        }
+    }
 
     /** @return 服务端回的短号；0 = 回了 200 但没有号（旧版 relay）。 */
     private fun send(url: String, token: String, body: String, proxy: String): Int {

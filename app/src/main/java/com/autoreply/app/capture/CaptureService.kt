@@ -14,6 +14,7 @@ import com.autoreply.app.BuildConfig
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.Feature
 import com.autoreply.app.core.diag.Diag
+import org.json.JSONObject
 import com.autoreply.app.core.guard.PacerGuard
 import com.autoreply.app.core.guard.SentTracker
 import com.autoreply.app.notify.MessageNotificationListener
@@ -653,6 +654,9 @@ class CaptureService : AccessibilityService() {
         // "看到了却没用上"的通知，也写进首页日志。
         // 没有这条，用户只能看到"没反应"，分不清是没收到、还是收到了被忽略。
         MessageNotificationListener.diag = { note -> logAuto(note) }
+        // 现场包里的日志尾：首页只画 4 行（位置不够），上报要 60 行 ——
+        // 「点的时候到底发生了什么」多半在七八步之前。
+        Diag.logProvider = { noteHistory(60) }
         registerClipListener()
 
         // 心跳：进程活着就一直报。挂服务自己的 handler，不挂面板的刷新定时器
@@ -675,6 +679,9 @@ class CaptureService : AccessibilityService() {
                 if (diagBeatTask !== this) return
                 val cfg = config
                 if (cfg != null) {
+                    // 先把上一轮积压的现场包补出去，再报心跳 ——
+                    // 顺序反了的话，面板上「积压 N」会先涨后落，看起来像刚又出错。
+                    Diag.flushPending(this@CaptureService, cfg)
                     // 「多久没动」= 距最后一次**确认发出**多久。两个来源，优先级有别：
                     // 本进程发过就用单调时钟（不受用户改系统时间影响，最准）；
                     // 本进程还没发过才回落到落盘的墙上时间（重启后仍然算得对）。
@@ -732,6 +739,10 @@ class CaptureService : AccessibilityService() {
         lastSendOkAt = now
         // 落盘的那份用墙上时间：它要跨重启活下来，单调时钟做不到（开机归零）。
         config?.reportLastSentAt = System.currentTimeMillis()
+        // 「点了发送没上屏」这一类问题，**唯一能证明它好了的证据就是真的发出去了**。
+        // 不在这里清的话，那台会永远红着 —— 而人很快就学会"它一直红，别看了"。
+        // 注意只在真发出时清：读空、找不到按钮这些"没点成"不算"修好了"。
+        Diag.clearCurInc()
     }
 
     /**
@@ -757,6 +768,7 @@ class CaptureService : AccessibilityService() {
         unregisterClipListener()
         MessageNotificationListener.removeListener(hitListener)
         MessageNotificationListener.diag = null
+        Diag.logProvider = null
         // 服务被系统回收时 WakeLock 必须放掉 —— 否则屏幕会一直被这个进程占着
         // （用户会看到"没开演示，屏幕却永远不灭"，而且找不到原因）
         releaseDemoWakeLock()
@@ -2174,6 +2186,24 @@ class CaptureService : AccessibilityService() {
                         // 心跳报的 fail 就从这里 +1：面板上「失败 3 次」才有意义
                         // （其它出口都是"没点成"或"卡住"，不是"点了没用"）。
                         diagFail++
+                        // 这里抓现场：**这是「点了发送但没生效」唯一的收口**，
+                        // 也是这一年最常坏的那一种。树会被下一次渲染改掉，
+                        // 事后再上传日志就只剩"我没看到"，所以必须当场腌起来。
+                        // 正文一个字都不传：只报草稿长度和点了几次。
+                        config?.let { cfgNow ->
+                            Diag.fail(
+                                this@CaptureService,
+                                cfgNow,
+                                "SEND_NO_EFFECT",
+                                "点了三次发送，消息区始终没出现刚写的那句",
+                                JSONObject()
+                                    .put("attempt", attempt)
+                                    .put("draftLen", demoDraftText.length)
+                                    .put("pkg", lastTargetPkg.orEmpty())
+                                    .put("platform", profile?.label.orEmpty())
+                                    .put("demo", demoActive),
+                            )
+                        }
                         stopDemo(
                             "演示停下：点了三次发送，消息区始终没出现「${demoDraftText.take(12)}…」—— " +
                                 "上面几行写着每次点的是哪儿，把它发我"

@@ -269,9 +269,12 @@ def main():
          '有去重窗口 —— 两条链会对同一条消息各报一次，不去重面板上「已发」翻倍')
     need(cap.count('diagSent++') == 1,
          'diagSent 只在一处 ++（写两处比不写更糟：同一条计两次，对账时看不出真假）')
+    # 同一个出口里现在多了"抓现场"（Diag.fail），窗口要放得下它 ——
+    # 但两件事都必须在这一段里：数字 +1 与现场落盘是同一瞬间的事。
     i = cap.find('diagFail++')
-    need(i >= 0 and 'stopDemo(' in cap[i:i + 400],
-         'fail 记在「三次都没上屏」那一支（它紧接着 stopDemo）')
+    seg = cap[i:i + 1600] if i >= 0 else ''
+    need('Diag.fail(' in seg and 'stopDemo(' in seg,
+         'fail 记在「三次都没上屏」那一支（紧接 stopDemo），并且同一处抓现场')
 
     need(all(k in diag for k in ['val pkg', 'val demo', 'val sent', 'val fail', 'val idleSec']),
          'Diag.Snap 五个业务字段')
@@ -283,8 +286,10 @@ def main():
          '重启后永远显示同一个数；发 0 又会被读成「刚刚发过」')
     need('idleSec?.let' not in diag,
          'idleSec 不许用 ?.let 跳过 null（那就是省键的老写法）')
-    need(diag.count('upFail.incrementAndGet()') == 1,
-         'upFail 只有一处 +1（多写一处会让面板的失败数翻倍）')
+    # **每条上报通道各一处**：心跳（beat 的 onFailure）+ 现场包（sendIncident 失败）。
+    # 同一通道里写两处 = 一次失败记两个数，面板的「失败 N」就对不上账了。
+    need(diag.count('upFail.incrementAndGet()') == 2,
+         'upFail 只有两处 +1（心跳 / 现场包各一处；多写会让失败数翻倍）')
     need('upFail.incrementAndGet()' in body_of(diag, 'onFailure = { e ->'),
          'upFail 只在「真的试了但没成」时 +1 —— 地址没配、开关关着都不算，'
          '那不是报不上来，是压根没打算报')

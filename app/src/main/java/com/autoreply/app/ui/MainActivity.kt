@@ -14,6 +14,7 @@ import android.app.AlertDialog
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import com.autoreply.app.BuildConfig
 import com.autoreply.app.R
 import com.autoreply.app.capture.CaptureService
 import com.autoreply.app.core.AppConfig
@@ -96,6 +97,19 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        // 只给自测用的崩溃开关：`am start --ez crash_test true`。
+        // 造"真崩溃"没法从外面伪造 —— `am crash` 走的是 native 崩溃，
+        // 不会经过这个进程的 UncaughtExceptionHandler，测不到我们那条路径。
+        // 正式包里 BuildConfig.DEBUG 是 false，这段会被整个折掉，不会被人利用。
+        // `am start --ez` 与 `-e`（字符串）两种写法都认：不同 shell 版本
+        // 对 --ez 的解析不一样，为了一个自测钩子折腾半小时不值得。
+        val crashTest = intent?.getBooleanExtra("crash_test", false) == true ||
+            intent?.getStringExtra("crash_test") == "true"
+        android.util.Log.i("AutoReply", "crash_test=$crashTest debug=${BuildConfig.DEBUG}")
+        if (BuildConfig.DEBUG && crashTest) {
+            throw IllegalStateException("自测崩溃：用来验证崩溃现场能上报到面板")
+        }
 
         config = AppConfig(this)
 

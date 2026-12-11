@@ -116,6 +116,24 @@ async function beat(port, token, payload) {
   return { status: r.status, body };
 }
 
+/** 发一条现场包。 */
+async function incident(port, token, payload) {
+  const r = await fetch(`http://127.0.0.1:${port}/v1/incident`, {
+    method: 'POST',
+    headers: Object.assign(
+      { 'Content-Type': 'application/json' },
+      token ? { Authorization: 'Bearer ' + token } : {}
+    ),
+    body: typeof payload === 'string' ? payload : JSON.stringify(payload || {}),
+  });
+  const text = await r.text();
+  let body = null;
+  try {
+    body = JSON.parse(text);
+  } catch (_) {}
+  return { status: r.status, body };
+}
+
 (async () => {  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
   const dataFile = path.join(tmp, 'data.json');
   const up = await startMockUpstream();
@@ -447,6 +465,72 @@ async function beat(port, token, payload) {
   const by3 = (id) => (l3.devices || []).find((x) => x.id === id) || {};
   check('失联那台发了心跳 → 立刻在线', by3('phoneEEEEEE').state, 'ok');
   check('心跳回来 → 最后心跳归零', by3('phoneEEEEEE').ageSec <= 2, true);
+
+  // ------------------------------------------------ 现场包（M4）
+  // 这一节回答的是「面板上看到那台红了，然后呢」。心跳只说"活不活"，
+  // 说不出"坏在哪"；只有现场包能给出 code + 一句话原因 + 当时的树/日志/栈。
+  const tok4 = `phoneDDDDDD.${FAKE}`;
+  const listInc = async (dev) =>
+    (await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/incidents?dev=${dev}`, {
+      headers: { 'X-Admin-Token': ADM },
+    })).json();
+
+  console.log('\n【15】现场包：出错才上传，面板要能说出「坏在哪」');
+  const inc1 = await incident(PINNED_PORT, tok4, {
+    v: '1.0.0', code: 'SEND_NO_EFFECT', msg: '三档都点过，气泡数没变',
+    demo: true, tree: '<node text="发送">', log: ['[09:12] 点发送', '[09:12] 三次都没上屏'],
+  });
+  check('现场包收下（200）', inc1.status, 200);
+  check('回了一个现场 id', !!inc1.body.id, true);
+  const l5 = await devList();
+  const by5 = (id) => (l5.devices || []).find((x) => x.id === id) || {};
+  check('账本记下最后一条现场', by5('phoneDDDDDD').lastInc.code, 'SEND_NO_EFFECT');
+  // 面板那一列必须能直接看懂。只给 SEND_NO_EFFECT 的话，半夜被叫起来还得查表。
+  check('人话标签随接口下发', by5('phoneDDDDDD').lastInc.label, '点了发送没上屏');
+  check('现场计数 +1', by5('phoneDDDDDD').incCount, 1);
+  // 「收到过现场」和「现在还有问题」是两件事：后者要心跳来说，
+  // 混成一件事的话，一条早就修好的旧错会永远挂在面板上红着。
+  check('只收到现场 ≠ 当前有问题', by5('phoneDDDDDD').curInc, null);
+  const il = await listInc('phoneDDDDDD');
+  check('现场列表查得到', il.total, 1);
+  check('列表里也带人话', (il.incidents[0] || {}).label, '点了发送没上屏');
+  const one = await (await fetch(
+    `http://127.0.0.1:${PINNED_PORT}/admin/api/incident?dev=phoneDDDDDD&id=${encodeURIComponent(inc1.body.id)}`,
+    { headers: { 'X-Admin-Token': ADM } },
+  )).json();
+  check('现场全文能取回', (one.pack || {}).msg, '三档都点过，气泡数没变');
+  check('现场全文里的树没被丢', ((one.pack || {}).tree || '').length > 0, true);
+  const noTokInc = await incident(PINNED_PORT, '', { code: 'CRASH' });
+  check('现场包没令牌 → 401', noTokInc.status, 401);
+
+  console.log('\n【16】「当前问题」由心跳维护：报上来变红，修好了要能自己清掉');
+  await beat(PINNED_PORT, tok4, {
+    v: '1.0.0', inc: { code: 'SEND_NO_EFFECT', msg: '还在坏', at: Date.now() },
+  });
+  let l6 = await devList();
+  let by6 = (l6.devices || []).find((x) => x.id === 'phoneDDDDDD') || {};
+  check('心跳带 inc → 面板显示当前问题', (by6.curInc || {}).code, 'SEND_NO_EFFECT');
+  check('当前问题也带人话', (by6.curInc || {}).label, '点了发送没上屏');
+  // 修好之后必须能清掉。只写有值的那次 → 这台永远挂着红，面板从此不敢信，
+  // 真人就会开始"反正它一直红"地忽略它 —— 那比不显示更坏。
+  await beat(PINNED_PORT, tok4, { v: '1.0.0', inc: null });
+  l6 = await devList();
+  by6 = (l6.devices || []).find((x) => x.id === 'phoneDDDDDD') || {};
+  check('心跳带 inc:null → 当前问题清空', by6.curInc, null);
+  check('清空后历史仍在（「当时坏过」不能被抹掉）', (by6.lastInc || {}).code, 'SEND_NO_EFFECT');
+
+  console.log('\n【17】同一个错循环报，不许把面板和磁盘刷满');
+  const before = (await listInc('phoneDDDDDD')).total;
+  for (let i = 0; i < 4; i++) {
+    await incident(PINNED_PORT, tok4, { v: '1.0.0', code: 'LLM_ERROR', msg: '同样的错误' });
+  }
+  const after = await listInc('phoneDDDDDD');
+  check('同 code 同 msg 24h 只留 3 条', after.total - before, 3);
+  const l7 = await devList();
+  const by7 = (l7.devices || []).find((x) => x.id === 'phoneDDDDDD') || {};
+  // 去重不能"悄悄丢掉"：面板要能说"还有 1 条同样的没存"，
+  // 否则次数对不上，人会以为服务端丢数据。
+  check('被去重的有计数（不是悄悄丢）', by7.incDropped, 1);
 
   pinR.kill();
   up.close();
