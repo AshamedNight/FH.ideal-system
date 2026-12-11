@@ -692,7 +692,9 @@ function adminPage() {
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--ink);
        font:13px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-  .wrap{max-width:1120px;margin:0 auto;padding:28px 20px 60px}
+  /* 1240 = 表格的 min-width(1220) + 左右 padding：1280 的笔记本上不用横滑就能看到
+     最后一列「上报」。原来 1120 时那一列永远在图外，而它恰恰是"报得上来吗"的唯一证据。 */
+  .wrap{max-width:1240px;margin:0 auto;padding:28px 20px 60px}
   h1{font-size:15px;font-weight:500;letter-spacing:.08em;margin:0 0 4px}
   .sub{color:var(--faint);font-size:12px;margin-bottom:14px}
   .sum{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 12px}
