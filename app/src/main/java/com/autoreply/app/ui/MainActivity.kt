@@ -146,6 +146,35 @@ class MainActivity : Activity() {
         statusLevel = findViewById(R.id.status_level)
         output = findViewById(R.id.output)
 
+        // **长按状态块 = 复制落盘的运行日志。**
+        //
+        // 界面上只画 4 条，出事前的那几行一定已经被顶掉（2026-12-11 720 那台：
+        // 用户截到的四格全是「看不到目标界面」，前因一条不剩）。日志在
+        // `files/log/run-*.log` 里一行不少，但设备没 root 拿不出来 ——
+        // 长按复制是唯一不需要电脑的出口。
+        //
+        // 读盘会阻塞（几百 KB），放到后台线程，回来再写剪贴板。
+        statusLevel.setOnLongClickListener {
+            toast("正在读取运行日志…")
+            Thread {
+                val lines = runCatching {
+                    com.autoreply.app.core.diag.RunLog.tail(this, 400)
+                }.getOrDefault(emptyList())
+                runOnUiThread {
+                    if (lines.isEmpty()) {
+                        toast("还没有落盘的日志（演示还没写够一行？）")
+                    } else {
+                        val clip = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                        clip.setPrimaryClip(
+                            ClipData.newPlainText("autoreply-runlog", lines.joinToString("\n"))
+                        )
+                        toast("已复制最近 ${lines.size} 行运行日志")
+                    }
+                }
+            }.start()
+            true
+        }
+
         // 状态块本身也能点进系统设置。
         //
         // 「还差 N 步」清单全绿就整块消失，那之后如果读屏服务又挂了（覆盖安装、

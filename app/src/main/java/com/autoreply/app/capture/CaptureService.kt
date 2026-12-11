@@ -14,6 +14,8 @@ import com.autoreply.app.BuildConfig
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.Feature
 import com.autoreply.app.core.diag.Diag
+import com.autoreply.app.core.diag.RunLog
+import org.json.JSONArray
 import org.json.JSONObject
 import com.autoreply.app.core.guard.PacerGuard
 import com.autoreply.app.core.guard.SentTracker
@@ -72,6 +74,15 @@ class CaptureService : AccessibilityService() {
          * 30 条 × 每条约 40 字 ≈ 1.2 KB，对 prompt 来说可以忽略。
          */
         private const val LOG_RING = 30
+
+        /**
+         * 窗口轨迹留几条。
+         *
+         * 24 条够覆盖「目标 App → 桌面 → 被拉起 → 又掉回去」这种来回，
+         * 也够看清夹在中间的那一个（输入法 / 系统弹窗）是谁。
+         * 每条约 45 字，纯内存，不值钱。
+         */
+        private const val WIN_TRACE_MAX = 24
 
         /** 自动触发的检查间隔。比 dump 更密一点，但仍然远低于事件频率。 */
         private const val AUTO_CHECK_INTERVAL_MS = 900L
@@ -402,6 +413,69 @@ class CaptureService : AccessibilityService() {
     fun noteHistory(limit: Int = LOG_RING): List<String> =
         synchronized(this) { autoLog.take(limit) }
 
+    /**
+     * 记一次窗口切换（**不论是不是目标平台**）。
+     *
+     * 只在 `TYPE_WINDOW_STATE_CHANGED` 上记：`TYPE_WINDOWS_CHANGED` 太密
+     * （滚动、弹菜单、状态栏刷新都会发），几个呼吸就能把 [WIN_TRACE_MAX] 刷穿，
+     * 反而把「谁把 App 顶到桌面」那一条挤出去。
+     *
+     * 同一窗口 3 秒内不重复记 —— 输入法自绘、列表重排会连着发同一条。
+     */
+    @Synchronized
+    private fun traceWindow(pkg: String?, cls: String?) {
+        val key = pkg.orEmpty() + "·" + cls.orEmpty()
+        val now = SystemClock.elapsedRealtime()
+        if (key == winTraceKey && now - winTraceAt < 3_000L) return
+        winTraceKey = key
+        winTraceAt = now
+        val hhmm = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        // 标签必须一眼能读：用户看不懂 `com.miui.home` 是桌面。
+        val what = when {
+            pkg == null -> "窗口=?"
+            pkg == packageName -> "自己"
+            isTarget(pkg) -> "目标"
+            pkg == "com.miui.home" || pkg.endsWith(".launcher") || pkg == "com.android.launcher3" ->
+                "桌面"
+            else -> "别的"
+        }
+        val short = cls?.substringAfterLast('.')?.takeIf { it.isNotEmpty() } ?: "-"
+        winTrace.addFirst("[$hhmm] $what $pkg · $short")
+        while (winTrace.size > WIN_TRACE_MAX) winTrace.removeLast()
+    }
+
+    /** 最近的窗口轨迹（新 → 旧）。给「看不到目标界面」和停止文案用。 */
+    fun windowTrace(limit: Int = 10): List<String> = synchronized(this) { winTrace.take(limit) }
+
+    /**
+     * 心跳体检：**每 30 秒往盘上写一行状态，不进界面日志**。
+     *
+     * 为什么只落盘：界面上只有 4 格，这一行写进去立刻被业务日志挤掉；
+     * 而它要回答的那个问题——「113 秒没有任何动作」的这 113 秒里，
+     * 心跳到底跑没跑、`planned` 是不是恒为 true、主循环还在不在——
+     * 对排查是唯一的关键，对用户全是噪声。
+     *
+     * 2026-12-11 720 那台就是卡在这里：45 秒那道「谁都没排下一步」的网
+     * 本该先触发，实际却打到 113 秒才触发 —— 说明那 113 秒里**心跳自己被延后了**
+     * （息屏 / doze / 主线程被占），或者 `planned` 一直被某个没执行的定时器占着。
+     * 两者处置完全相反，而当时的日志一个字都没留。
+     */
+    private fun traceBeat(idleMs: Long, planned: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - beatTraceAt < 30_000L) return
+        beatTraceAt = now
+        val hhmm = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val pm = getSystemService(PowerManager::class.java)
+        RunLog.append(
+            this,
+            "[$hhmm] 心跳 idle=${idleMs / 1000}s planned=$planned batch=$batchActive " +
+                "cool=${demoCoolStart > 0} draft=${demoDraftText.length} " +
+                "skip=${demoSkippedDraft.length} pend=$demoPendingSend " +
+                "paste=${demoPasteUntil > 0} fg=${rootInActiveWindow?.packageName ?: "null"} " +
+                "screen=${if (pm?.isInteractive == true) "on" else "off"}",
+        )
+    }
+
     @Synchronized
     /** 写进首页日志（界面显示最近 4 条，缓冲里留 [LOG_RING] 条）。 */
     fun logAuto(note: String) {
@@ -411,6 +485,12 @@ class CaptureService : AccessibilityService() {
         lastAutoNote = autoLog.first()
         lastLogAt = SystemClock.elapsedRealtime()
         notesSeq++
+        // **同一行同时落盘**（2026-12-11）。
+        //
+        // 内存里只有 [LOG_RING] 条、界面只画 4 条，而"出事之前"那几行恰恰是答案：
+        // 720 那台发完一条就不动了，用户截到的四格全被"看不到目标界面"刷满，
+        // 前因一条不剩 —— 取证只能靠盘上那份。异步、可丢、不阻塞（见 [RunLog]）。
+        RunLog.append(this, autoLog.first())
         // 本地/模拟器联调：界面上的 4 条在无人值守跑的时候读不到，
         // 但 adb logcat 里能一条条看，才知道它停在哪一步。
         // 只在 debug 打进系统日志 —— 正式包里这些行含对方原话，不该外泄。
@@ -1026,6 +1106,27 @@ class CaptureService : AccessibilityService() {
 
     private var demoSendTask: Runnable? = null
     private var demoRestTask: Runnable? = null
+
+    /**
+     * 最近几次**窗口切换**，不论是不是目标平台。
+     *
+     * 为什么必须有：**把它顶到桌面的那个窗口，永远不是目标平台**
+     * （launcher / 输入法 / 系统弹窗）。而 [onAccessibilityEvent] 历来在
+     * `isTarget(pkg)` 那行就 return 了 —— 于是"为什么掉到桌面"这件事
+     * 在设备上一点痕迹都没有，只剩"看不到目标界面"这句结果。
+     *
+     * 2026-12-11 真机（720 那台）就是这个局面：用户截图只证明"现在在桌面"，
+     * 谁顶的、顶之前最后在干什么，全被四格日志挤掉了。
+     */
+    private val winTrace = ArrayDeque<String>(WIN_TRACE_MAX)
+
+    /** 上一条轨迹的 key（包名·类名），用来压掉同窗口的重复事件。 */
+    private var winTraceKey = ""
+
+    private var winTraceAt = 0L
+
+    /** 上一次写「心跳体检」的时刻（每 30 秒一次，只落盘）。 */
+    private var beatTraceAt = 0L
 
     /**
      * 列表页兜底：连点进去过几次、上一次点的是谁。
@@ -1813,6 +1914,8 @@ class CaptureService : AccessibilityService() {
                 // 计划内的间隔（两条之间歇一会儿 / 刚排上点发送）不是"卡住" ——
                 // 但**不许拿它挡"框里有字没人发"**：那时"等"本身就是错的。
                 val planned = demoRestTask != null || demoSendTask != null
+                // **心跳自己也要留痕**（只落盘）：见 [traceBeat]。
+                traceBeat(now - lastLogAt, planned)
                 // **框里有字、却没人去点发送 —— 这是唯一不能忍的状态。**
                 //
                 // 2026-12-07 真机：平台连着清空两次之后，输入框里躺着一整句、
@@ -2656,10 +2759,41 @@ class CaptureService : AccessibilityService() {
         if (root == null) {
             frontFailCount++
             if (frontFailCount > 25) {
+                // **16 秒都拉不回来，得说清是哪一种「看不到」** —— 三种处理完全不同：
+                //  · 停在桌面 → 系统把 App 顶下去了 / 拦了后台启动（MIUI 常见，且没弹窗）
+                //  · 停在别的 App → 有东西抢焦点
+                //  · 前台是 null → 服务没绑上
+                // 原来一律"请确认目标应用在前台"，用户看了也不知道从哪下手。
+                val cur = rootInActiveWindow?.packageName?.toString()
+                val onDesk = cur == null || cur == "com.miui.home" ||
+                    cur == "com.android.launcher3" || cur.endsWith(".launcher")
+                val why = if (onDesk) {
+                    "整机在桌面（$cur），**不是停在会话列表页** —— 所以列表兜底在这条路上用不上。" +
+                        "两种可能：系统把目标 App 顶下去了，或者拦了后台启动" +
+                        "（MIUI 的「后台弹出界面」没开时 startActivity 会静默失败，连询问框都不弹）。"
+                } else {
+                    "前台是「$cur」。"
+                }
                 stopWork(
-                    if (demoActive) "演示停下：16 秒内看不到目标界面。请确认目标应用在前台，或检查设置里的包名"
-                    else "连点停止：16 秒内看不到目标界面。请确认目标应用在前台，或检查设置里的包名"
+                    (if (demoActive) "演示停下：" else "连点停止：") +
+                        "16 秒内看不到目标界面。${why}\n窗口轨迹（新→旧）：\n" +
+                        windowTrace(10).joinToString("\n") { " · $it" }
                 )
+                // **顺手上报一份现场。** 界面上它只是一句话（而且四格马上会被挤掉），
+                // 但面板上那条能带着窗口轨迹 + 60 行日志尾 —— "整机被顶到桌面"
+                // 这种形态，只有现场包能说清是谁顶的。去重 24h ≤3 条，刷不爆。
+                config?.let { c ->
+                    runCatching {
+                        Diag.fail(
+                            this, c, "TARGET_LOST",
+                            "16 秒内看不到目标界面（前台=$cur）",
+                            JSONObject().put("win", cur ?: "null").put(
+                                "trace",
+                                JSONArray().apply { windowTrace(10).forEach { put(it) } },
+                            ),
+                        )
+                    }
+                }
                 return
             }
             if (frontFailCount == 1) {
@@ -2678,6 +2812,18 @@ class CaptureService : AccessibilityService() {
                         err == null -> "正在切到目标应用…（若弹出询问请选「始终允许」）"
                         else -> "请手动切到目标应用：$err"
                     }
+                )
+                // **顺带把最近几次窗口切换写进日志。**
+                //
+                // 界面上只有 4 格，这几行马上会被下面的「还看不到目标界面」挤掉 ——
+                // 但 [RunLog] 会一行不落地写进 `files/log/run-*.log`。
+                // 「谁把它顶到桌面」只能从这里看出来：桌面、输入法、系统弹窗
+                // 都不是目标平台，事件进来时历来在 isTarget 那行就被丢了。
+                val trace = windowTrace(6)
+                logAuto(
+                    "最近的窗口切换（新→旧）：" +
+                        if (trace.isEmpty()) "（一条都没有 —— 服务可能刚被系统重新绑定）"
+                        else "\n" + trace.joinToString("\n") { " · $it" }
                 )
             } else if (frontFailCount == 8) {
                 // 第 8 次（约 6 秒）还没看到，多半是那个确认框在等用户点
@@ -4093,7 +4239,20 @@ class CaptureService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString() ?: return
+        if (event == null) return
+        val pkg = event.packageName?.toString()
+
+        // **窗口轨迹要在"只认目标平台"之前记。**
+        //
+        // 把它顶到桌面的那个窗口，恰恰永远不是目标平台（桌面 / 输入法 /
+        // 系统的「想要打开…」确认框）。原来越过下面那行 isTarget 就 return，
+        // 于是"为什么掉到桌面"在设备上一点痕迹都没有，只剩"看不到目标界面"
+        // 这个结果 —— 2026-12-11 720 那台就是靠用户截图才看出前台是 launcher。
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            traceWindow(pkg, event.className?.toString())
+        }
+
+        if (pkg == null) return
 
         // 自己的界面永不缓存。少了这一行，用户切回来点「抓取」，
         // 缓存里就是自己这一页的节点树 —— 看起来像抓取坏了，其实是抓错对象。

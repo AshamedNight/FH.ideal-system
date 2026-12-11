@@ -207,6 +207,7 @@ const INC_LABEL = {
   NO_ACCESSIBILITY: '读屏服务掉了',
   LLM_ERROR: '模型报错',
   DEMO_STOP: '演示停了',
+  TARGET_LOST: '切不回目标应用',
 };
 
 function incLabel(code) {
