@@ -3200,7 +3200,7 @@ class CaptureService : AccessibilityService() {
 
         // 当前会话如果还有对方没被回过的消息，先处理它，别急着切走 ——
         // 否则一按连点就把眼前这条跳过去了
-        val messages = NodeQuery.readMessages(root, profile)
+        var messages = NodeQuery.readMessages(root, profile)
         val peer = NodeQuery.peerName(root, profile)
 
         // ---- 演示：刚切进来的会话，消息区可能还没渲染出来 ----
@@ -3213,9 +3213,9 @@ class CaptureService : AccessibilityService() {
         // 刚换会话时消息区还在渲染，隔一秒再读就有了。所以空读**先重读**，
         // 不许立刻判死；重读到上限才往下走（并留一行说明为什么跳过）。
         if (demoActive) {
-            if (messages.isNotEmpty()) {
+            if (messages.any { it.fromOther }) {
                 demoEmptyRetry = 0
-            } else if (demoEmptyRetry < DEMO_EMPTY_RETRY_MAX) {
+            } else if (messages.isEmpty() && demoEmptyRetry < DEMO_EMPTY_RETRY_MAX) {
                 demoEmptyRetry++
                 logAuto(
                     "演示：这个会话一条消息都没读出来，等它渲染再看一眼" +
@@ -3223,6 +3223,34 @@ class CaptureService : AccessibilityService() {
                 )
                 mainHandler.postDelayed({ if (demoActive && batchActive) batchStep() }, 1_200L)
                 return
+            } else if (messages.isNotEmpty()) {
+                // **读到消息、却没有对方的话** —— 和「一条都没读到」是同一种失败。
+                //
+                // 爱聊的 `#system_info` 灰框和平台引导卡都插在列表**尾部**，
+                // 而 readMessages 会先滚到底 —— 看到的就是那堆卡，对方那句在上一屏。
+                // 不救的话，往下会写「读到 N 条，最后一句是我方说的」然后切走，
+                // 用户看到的就是「有灰框就不回」。
+                //
+                // 与 ReplyRunner 走同一个 NodeQuery.searchPeerWord（一份实现两处调用）：
+                // 两边各写一遍的话，一处改成 5 页、另一处还是 2 页，
+                // 症状会变成「点生成能回、演示照样跳」，而两边日志都正常。
+                val unreadHere = NodeQuery.unreadLeft(root, profile)
+                val noticesHere = NodeQuery.noticeCount(root, profile)
+                if ((unreadHere ?: 0) > 0 || noticesHere > 0) {
+                    val found = NodeQuery.searchPeerWord(root, profile, messages) { targetRoot() }
+                    if (found.hasPeerWord) {
+                        messages = found.messages
+                        logAuto(
+                            "视口里有 $noticesHere 条系统灰框 / 顶栏 $unreadHere 条未读，" +
+                                "已自动上滑 ${found.pages} 页找到对方的话"
+                        )
+                    } else {
+                        logAuto(
+                            "读消息现场：${NodeQuery.readScene(root, profile, messages)}" +
+                                "｜上滑 ${found.pages} 页${if (found.hitTop) "（滑不动/到顶）" else ""}"
+                        )
+                    }
+                }
             }
         }
 

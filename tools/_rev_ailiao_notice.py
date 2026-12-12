@@ -35,15 +35,15 @@ CASES = [
 
     # 救援只给手动 → 自动回复照样读空（这次要修的就是它）
     ('R3 救援又挂回 manual', RR,
-     '        if (messages.isEmpty() || onlyAssistantGreeting) {\n'
+     '        if (messages.isEmpty() || onlyAssistantGreeting || covered) {\n'
      '            val onlyExcluded = NodeQuery.hasOnlyExcludedMessages(root, profile)',
-     '        if ((messages.isEmpty() || onlyAssistantGreeting) && manual) {\n'
+     '        if ((messages.isEmpty() || onlyAssistantGreeting || covered) && manual) {\n'
      '            val onlyExcluded = NodeQuery.hasOnlyExcludedMessages(root, profile)'),
 
-    # 判据退化成"非空" → 滑一页捞到另一张卡也采用
-    ('R4 救回来只要求非空', RR,
-     '                if (again.any { !it.fromAssistant }) {',
-     '                if (again.isNotEmpty()) {'),
+    # 判据退化成"非空" → 滑一页捞到另一张卡（或旧的我方气泡）也采用
+    ('R4 救回来只要求非空', NQ,
+     '            if (again.count { it.fromOther && !it.fromAssistant } > 0) {',
+     '            if (again.isNotEmpty()) {'),
 
     # 灰框判在启发式之后 → 先命中别的卡就 return，等于没用
     ('R5 灰框判在启发式之后', NQ,

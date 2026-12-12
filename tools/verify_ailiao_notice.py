@@ -137,20 +137,27 @@ if not rescue:
 else:
     # 不能拿"第一个 { 之前"当条件头：`messages.all { it.fromAssistant }` 本身就有大括号，
     # 切割会停在它前面，`&& manual` 正好被切掉 —— 判据就永远是绿的（踩过）。
-    head = rescue[:400]
+    # 也不能用固定字符数（`rescue[:400]`）：注释一变，条件就被推出窗口，
+    # 2026-12-12 就这么让「救援挂回 manual」重新变绿过一次。直接查整块。
+    head = rescue
     if "&& manual" in head or "&&manual" in head:
         bad("救援还挂在 manual 上：自动回复读空就直接报「没读到消息」，"
             "而灰框恰恰是在收到通知那一刻插进来的")
-    if "scrollUpOnce" not in rescue:
-        bad("救援里没有上滑")
-    if "again.any { !it.fromAssistant }" not in rescue:
-        bad("救回来的判据不是「有真人说的话」—— 滑一页只捞到卡也会被采用")
+    if "NodeQuery.searchPeerWord(" not in rescue:
+        bad("救援没走 NodeQuery.searchPeerWord —— 自己再写一份循环的话，"
+            "演示主循环那边页数/判据会和这里不一致")
+    if "val covered = !hasPeerWord" not in rescue:
+        bad("救援触发条件只有「读空/全招呼」—— 读到消息、却没有对方的话"
+            "（灰框最典型的形态）一次都不会翻")
+    if "again.any { !it.fromAssistant }" in rescue:
+        bad("救回来的判据退化成「不是代发招呼」—— 它对**我方气泡**也成立，"
+            "一页旧的我方消息就能让它收工，接着照样「没有对方的话」")
+    if "again.count { it.fromOther && !it.fromAssistant }" not in nq:
+        bad("翻页找人的实现里没有「有真人说的话」（fromOther && !fromAssistant）")
     if "noticeCount(root, profile)" not in rescue:
         bad("救援日志没带灰框条数：出问题时看不出是哪种卡顶的")
-    if "manual" not in head and all(x in rescue for x in
-                                    ("scrollUpOnce", "again.any { !it.fromAssistant }",
-                                     "noticeCount(root, profile)")):
-        ok("自动/手动都救 · 只认真人说的话 · 日志说清几条灰框")
+    if all(x in rescue for x in ("searchPeerWord", "covered", "noticeCount(root, profile)")):
+        ok("自动/手动都救 · 走同一份翻页实现 · 只认真人说的话 · 日志说清几条灰框")
 print()
 if fail:
     print("爱聊灰框判据未通过 %d 项" % fail)

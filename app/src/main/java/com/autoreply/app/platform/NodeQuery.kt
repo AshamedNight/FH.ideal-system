@@ -8,6 +8,16 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.autoreply.app.core.llm.EmojiTokens
 
 /**
+ * 「读到对方的话没有」最多往上翻几页。
+ *
+ * 一页 250ms，5 页 = 1.25 秒 —— 比「读不到上下文、这个会话跳过」的代价小得多。
+ * 为什么不是 2 页：爱聊的新人会话里，视口从上往下依次是
+ * 基本资料卡（415px）+ 折叠卡（355px）+ 两条系统灰框（各 111px），
+ * 一屏 1728px 只装得下两三样，翻两页才刚够越过那堆卡。
+ */
+private const val PEER_SEARCH_PAGES = 5
+
+/**
  * 节点查找与读取。全部是纯查询，**不持有跨调用的节点引用** ——
  * AccessibilityNodeInfo 在窗口切换后会失效，缓存它是崩溃的高发点。
  */
@@ -240,6 +250,14 @@ object NodeQuery {
             // readableMessage 后的回归：以前那张卡被排掉、afterScroll 为空，
             // 自然回退到 beforeScroll；现在它可读，就变成"非空即采用"）。
             afterScroll.all { it.fromAssistant } && beforeScroll.any { !it.fromAssistant } -> beforeScroll
+            // 滚到底以后**一句对方的话都没有**，而滚之前有 → 这一滚滚进了底部那堆系统卡里。
+            //
+            // 灰框（爱聊 `#system_info`）和平台引导卡都**不匹配气泡 id**，却各占一条消息的高度；
+            // 滚到底会把它们全塞进视口、把对方那句挤出去。此时 `afterScroll` 非空（我方气泡还在），
+            // 上面两条判据都不成立，读数就回退不了 —— 上层拿到的是「读到了消息，但没有对方的话」，
+            // 在自动链路里就是「读不到上下文，无法生成回复」（2026-12-12 复发）。
+            // 这一条只做加法：只有「滚之前有对方的话」才回退，本来就没有的不受影响。
+            afterScroll.none { it.fromOther } && beforeScroll.any { it.fromOther } -> beforeScroll
             else -> afterScroll
         }
     }
@@ -256,6 +274,73 @@ object NodeQuery {
         val ok = list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
         if (ok) lastScrollAt = SystemClock.elapsedRealtime()
         return ok
+    }
+
+    /**
+     * 一次「往上翻着找对方的话」的结果。
+     *
+     * [pages] 是实际翻了几页（0 = 当前这一屏就有），[hitTop] 是翻不动了
+     * （到顶，或者这个平台的列表根本不吃滚动动作）。这两个数是日志里唯一能区分
+     * 「上面真没有」和「我滑不动」的东西。
+     */
+    data class PeerSearch(
+        val messages: List<ChatMessage>,
+        val pages: Int,
+        val hitTop: Boolean,
+        val hasPeerWord: Boolean,
+    )
+
+    /**
+     * 「这一屏没有对方的话」之后，往上翻着找。**全项目只有这一份实现。**
+     *
+     * 为什么必须是同一份：这条链有两个调用方 —— [ReplyRunner] 生成前、
+     * CaptureService 演示主循环决定"要不要跳过这个会话"。各写一遍的话，
+     * 一处改成 5 页、另一处还是 2 页，症状就是「点生成能回、演示照样跳」，
+     * 而且两边日志都正常。
+     *
+     * 为什么是往上翻：爱聊/同城这套 SDK 把系统灰框和引导卡插在**列表尾部**，
+     * 滚到底看的就是那堆卡；对方最新那句在它上面一屏。翻页判据只看
+     * 「有没有真人说的话」（`fromOther && !fromAssistant`）——
+     * 我方气泡和代发招呼都不算，否则一页旧的我方消息就能让它收工。
+     *
+     * @param initial 调用方已经读到的那一屏（不要重读，省一次遍历）
+     * @param freshRoot 每翻一页重取根节点。滚动后列表项会被回收，
+     *   拿旧引用读到的还是滚之前那屏 —— 这个坑的现形是「翻了很多页，读数一模一样」。
+     */
+    fun searchPeerWord(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        initial: List<ChatMessage>,
+        maxPages: Int = PEER_SEARCH_PAGES,
+        freshRoot: () -> AccessibilityNodeInfo?,
+    ): PeerSearch {
+        var cur = root
+        var best = initial
+        var bestHasPeer = initial.any { it.fromOther && !it.fromAssistant }
+        if (bestHasPeer) return PeerSearch(best, 0, false, true)
+        var pages = 0
+        var hitTop = false
+        for (step in 1..maxPages) {
+            if (!scrollUpOnce(cur, profile)) {
+                hitTop = true
+                break
+            }
+            pages = step
+            SystemClock.sleep(250)
+            cur = freshRoot() ?: cur
+            val again = readMessages(cur, profile, scrollToBottom = false)
+            if (again.count { it.fromOther && !it.fromAssistant } > 0) {
+                best = again
+                bestHasPeer = true
+                break
+            }
+            // 只有代发招呼（或只有我方）：留着当兜底，但**接着往上翻** ——
+            // 一页招呼卡不代表上面没有整段对话。
+            if (again.isNotEmpty() && (best.isEmpty() || !best.any { it.fromOther })) {
+                best = again
+            }
+        }
+        return PeerSearch(best, pages, hitTop, bestHasPeer)
     }
 
     /**
@@ -1023,6 +1108,53 @@ object NodeQuery {
      */
     fun noticeCount(root: AccessibilityNodeInfo, profile: PlatformProfile): Int =
         noticeNodes(root, profile).size
+
+    /**
+     * 视口里那几条系统灰框一共占了多少像素。
+     *
+     * 「几条」和「占多高」是两件事：一条「完成真人认证，获得优先推荐，助你快速脱单~」
+     * 折两行就有 111px，三条就能吃掉小屏一整屏的一半。日志里只有条数时，看到
+     * 「视口里有 2 条系统灰框」会以为问题不大，实际它已经把对方的话顶走了。
+     * 和列表高度一起写出来，「这一屏还剩多少地方给消息」才是一眼可算的。
+     */
+    fun noticeHeight(root: AccessibilityNodeInfo, profile: PlatformProfile): Int {
+        var h = 0
+        for (n in noticeNodes(root, profile)) {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (r.height() > 0) h += r.height()
+        }
+        return h
+    }
+
+    /**
+     * 一次读消息的现场，压成一行。
+     *
+     * 这一行是为「读到了消息，却没有对方的话」准备的 —— 它是这一年里最难自证的一种失败：
+     * 面板上只剩一句「读不到上下文」，而到底是选择器没命中、被灰框顶走、还是对方真没回，
+     * 三种处置完全不同。把「列表找没找到 / 消息几条（对方几条、招呼几条）/ 灰框几条占多高 /
+     * 顶栏写着几条未读」一起写出来，一张截图就能定案，不必再让用户复现一遍。
+     */
+    fun readScene(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        messages: List<ChatMessage>,
+    ): String {
+        val list = firstMatch(root, profile.messageList)
+        val notices = noticeNodes(root, profile)
+        val listRect = Rect()
+        list?.getBoundsInScreen(listRect)
+        val peer = messages.count { it.fromOther && !it.fromAssistant }
+        val greet = messages.count { it.fromAssistant }
+        val mine = messages.count { !it.fromOther }
+        val unread = unreadLeft(root, profile)
+        return buildString {
+            append(if (list == null) "列表没找到" else "列表 ${listRect.width()}x${listRect.height()}")
+            append("｜消息 ${messages.size} 条（对方 $peer / 代发招呼 $greet / 我方 $mine）")
+            append("｜灰框 ${notices.size} 条占 ${noticeHeight(root, profile)}px")
+            append("｜顶栏未读 ${unread ?: "没这个数"}")
+        }
+    }
 
     /** 平台挂在气泡旁边的小标签（3~8 个字，比正文短得多）。 */
     private val SHORT_NOTICE_HINTS = listOf(

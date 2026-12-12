@@ -164,28 +164,53 @@ class ReplyRunner(
         // 自动流程每次撞上都是"本来就在上面一屏，程序却说不认识"。
         // 上滑本身没有副作用（只读，不点不填），代价是 2 次 250ms 的等待。
         val onlyAssistantGreeting = messages.isNotEmpty() && messages.all { it.fromAssistant }
-        if (messages.isEmpty() || onlyAssistantGreeting) {
+        // **要问的问题不是「读到消息没有」，而是「读到可以说的话没有」。**
+        //
+        // 2026-12-12 复发的那一版是这么走的：视口里我方 2 条气泡 + 灰框 2 条，
+        // `messages` 非空、也不全是招呼 → 老条件一次都不翻页 → 往下走到
+        // 「对方还没回」→ 自动流程把这个会话当已处理、切下一个。
+        // 用户看到的就是「有灰框就读不到上下文，回都不回」。
+        //
+        // 「没有对方的话」有两种，处置相反，必须分开：
+        //   · 对方确实没回 —— 翻了也白翻（一次 250ms，最多 5 页，不是免费）；
+        //   · 对方的话被顶出视口 —— 必须翻。证据有两条，任一条成立就算：
+        //       a) 顶栏写着还有 N 条未读（爱聊的 `#newMeaasgeCount`）——
+        //          平台自己承认"这屏还有东西你没看到"，最硬；
+        //       b) 视口里有系统灰框 —— 它占一条消息的高度，正是把话顶出去的那个东西。
+        val notices = NodeQuery.noticeCount(root, profile)
+        val unreadInChat = NodeQuery.unreadLeft(root, profile)
+        val hasPeerWord = messages.any { it.fromOther && !it.fromAssistant }
+        val covered = !hasPeerWord && ((unreadInChat ?: 0) > 0 || notices > 0)
+        if (messages.isEmpty() || onlyAssistantGreeting || covered) {
             val onlyExcluded = NodeQuery.hasOnlyExcludedMessages(root, profile)
-            // 灰框要先数一次：它是"为什么会读空"里最常见、也最不像配置问题的那个原因。
-            val notices = NodeQuery.noticeCount(root, profile)
-            for (step in 1..2) {
-                if (!NodeQuery.scrollUpOnce(root, profile)) break
-                SystemClock.sleep(250)
-                root = service.targetRoot() ?: root
-                val again = NodeQuery.readMessages(root, profile, scrollToBottom = false)
-                // 救回来的判据是「有真人说的话」，不是「非空」：
-                // 上滑一页照样只有招呼卡，就不该拿它顶掉上一份读数。
-                if (again.any { !it.fromAssistant }) {
-                    messages = again
-                    val why = when {
-                        onlyExcluded -> "底部全是系统提示"
-                        onlyAssistantGreeting -> "只看到平台代发招呼"
-                        notices > 0 -> "视口里有 $notices 条系统灰框"
-                        else -> "视口里只有平台卡"
-                    }
-                    service.logAuto("$why，已自动上滑 $step 次读到 ${messages.size} 条消息")
-                    break
+            val before = messages.size
+            val found = NodeQuery.searchPeerWord(root, profile, messages) { service.targetRoot() }
+            // 翻页把屏幕往上挪了，后面填字、发送基线、防串会话校验都要用新的根节点。
+            root = service.targetRoot() ?: root
+            messages = found.messages
+            if (found.hasPeerWord) {
+                val why = when {
+                    onlyExcluded -> "底部全是系统提示"
+                    onlyAssistantGreeting -> "只看到平台代发招呼"
+                    notices > 0 -> "视口里有 $notices 条系统灰框（占 ${NodeQuery.noticeHeight(root, profile)}px）"
+                    (unreadInChat ?: 0) > 0 -> "顶栏还写着 $unreadInChat 条未读"
+                    else -> "视口里只有平台卡"
                 }
+                service.logAuto(
+                    "$why，已自动上滑 ${found.pages} 页读到 ${messages.size} 条消息" +
+                        "（对方 ${messages.count { it.fromOther }} 条）"
+                )
+            } else {
+                if (messages.isNotEmpty() && before != messages.size) {
+                    service.logAuto("上滑 ${found.pages} 页后读数变了（$before → ${messages.size} 条），但仍没有对方的话")
+                }
+                // 一页都没翻成 / 翻完仍没有对方的话 → 把现场写下来。
+                // 这一年最难查的就是这一种：面板只剩「读不到上下文」，
+                // 而「选择器过时」「被灰框顶走」「对方真没回」的处置完全不同。
+                service.logAuto(
+                    "读消息现场：${NodeQuery.readScene(root, profile, messages)}" +
+                        "｜上滑 ${found.pages} 页${if (found.hitTop) "（滑不动/到顶）" else ""}"
+                )
             }
             if (messages.isEmpty()) {
                 SystemClock.sleep(400)
@@ -362,7 +387,22 @@ class ReplyRunner(
             }
         }
         if (lastOther == null && !reengage) {
-            finish(emptyList(), "", "对方还没回，想主动换话题请点「破冰」", false, false, onDone)
+            // 走到这里说明「读到了消息，但没有对方的话」。两种含义，处置相反：
+            //   · 真没回 —— 想主动说话只能让用户自己点「破冰」；
+            //   · 被平台占位顶走了 —— 顶栏还写着 N 条未读 / 视口里有灰框，
+            //     说明这屏确实有没看到的东西，往上滑一屏就有。
+            // 原来一律说「对方还没回」：用户看着屏幕上对方的未读，
+            // 只能认为程序瞎了（2026-12-12 爱聊灰框那台）。
+            val stillUnread = NodeQuery.unreadLeft(root, profile) ?: 0
+            val cover = NodeQuery.noticeCoverHint(root, profile)
+            val note = when {
+                stillUnread > 0 ->
+                    "顶栏还写着 $stillUnread 条未读，但这一屏读不到对方的话" +
+                        "（灰框/平台卡把消息顶上去了）—— 往上滑一屏再点一次"
+                cover != null -> "这一屏被平台提示卡挡着（$cover），往上滑一屏再点一次"
+                else -> "对方还没回，想主动换话题请点「破冰」"
+            }
+            finish(emptyList(), "", note, false, false, onDone)
             return
         }
 
@@ -501,6 +541,7 @@ class ReplyRunner(
                 // 先 observe 再 digest：本轮刚抽到的事实要能马上进提示词和统计，
                 // 反过来读的是上一轮的状态，新信息会晚一轮才生效。
                 SessionStore.observe(service, pkg, peer, turns, selfIdentity = identity)
+                val relationStage = SessionStore.relationStage(service, pkg, peer, turns.size, now)
                 val facts = SessionStore.digest(service, pkg, peer)
                 service.logAuto(
                     if (facts.isEmpty()) "记忆：这个名字还没有事实"
@@ -545,6 +586,7 @@ class ReplyRunner(
                     detail = detail?.text.orEmpty(),
                     recap = recap,
                     greetingPart = greetingPart,
+                    relationStage = relationStage,
                 )
                 // 真的生成了才把它标成"问过"：生成失败（被闸门拦、网络错）时
                 // 不能白白消耗掉一次回访机会。

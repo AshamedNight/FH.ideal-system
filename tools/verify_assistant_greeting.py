@@ -341,8 +341,10 @@ def main():
             bad("onlyAssistantGreeting 的赋值不是「非空且全是代发招呼」—— 条件被改窄/改没了")
         if not re.search(r"messages\.isEmpty\(\)\s*\|\|\s*onlyAssistantGreeting", runner):
             bad("onlyAssistantGreeting 没进上滑的触发条件（定义了但没用 = 没做）")
-        if not re.search(r"again\.any\s*\{\s*!it\.fromAssistant\s*\}", runner):
-            bad("上滑的「救回来了」判据不是「有真人说的话」：空读数会顶掉原读数")
+        if not re.search(r"again\.count\s*\{\s*it\.fromOther\s*&&\s*!it\.fromAssistant\s*\}\s*>\s*0",
+                         node):
+            bad("翻页找人的「救回来了」判据不是「有真人说的话」（fromOther && !fromAssistant）："
+                "空读数或只有我方气泡时会顶掉原读数")
         if "只看到平台代发招呼" not in runner:
             bad("上滑日志没有「只看到平台代发招呼」这一句 —— 真机上分不清滑没滑对")
     # 2026-12-12：只写一句「别评论这句话本身」压不住 —— 真机上模型回的是
