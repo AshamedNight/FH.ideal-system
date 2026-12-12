@@ -409,13 +409,14 @@ function beatStep(cur, prev) {
  * 且裁切只保留最后 2000 行，正常一天到不了。宁可偶尔偏大，也不要偏小：
  * 偏大只是难看，偏小会让人以为「今天没出活」。
  */
-function todayCounters(deviceId, since) {
+function todayCounters(deviceId, since, until) {
   let lines;
   try {
     lines = fs.readFileSync(beatFile(deviceId), 'utf8').split('\n');
   } catch (_) {
     return { sent: 0, fail: 0, beats: 0, lastAt: 0 };
   }
+  const end = Number.isFinite(until) ? until : Infinity;
   let sent = 0, fail = 0, beats = 0, lastAt = 0;
   let prevSent, prevFail;
   for (const ln of lines) {
@@ -423,6 +424,7 @@ function todayCounters(deviceId, since) {
     let b;
     try { b = JSON.parse(ln); } catch (_) { continue; }
     const at = Number(b.at) || 0;
+    if (at >= end) continue; // 不 break：宁可多读几行，也不要因为一条乱序心跳把整段漏掉
     if (at < since) {
       // 只当基准，不计增量
       if (typeof b.sent === 'number') prevSent = b.sent;
@@ -503,6 +505,69 @@ function healthGroups(now) {
   }
   totals.rate = totals.tries > 0 ? totals.fail / totals.tries : null;
   return { since, groups, totals };
+}
+
+/**
+ * 每日汇总（**只算昨天那一整天**，本地面零点对齐）。
+ *
+ * 为什么单独一个接口，而不是让页面拿 /admin/api/devices 自己算：
+ * 「昨天发了多少」必须读每台的心跳文件并按时窗截断 —— 那是服务端才有的东西。
+ * 让页面自己拼，就得把 100 台的 beat 全塞进浏览器。
+ *
+ * 取舍：不发邮件，只在面板顶部显示一条。邮件通道留了位置（store.mail），
+ * 真要接的时候只需要一个 SMTP，不用改这一页。
+ */
+function digestOf(now) {
+  const t = new Date(now || Date.now());
+  t.setHours(0, 0, 0, 0);
+  const dayEnd = t.getTime();
+  const dayStart = dayEnd - 24 * 3600 * 1000;
+  const day = dayKey(new Date(dayStart));
+
+  let sent = 0, fail = 0;
+  let active = 0;
+  for (const id of Object.keys(store.devices)) {
+    const c = todayCounters(id, dayStart, dayEnd);
+    sent += c.sent;
+    fail += c.fail;
+    if (c.beats > 0) active++;
+  }
+
+  const byDev = {};
+  const byCode = {};
+  let inc = 0;
+  for (const row of readIncidentIndex()) {
+    const at = Number(row.at) || 0;
+    if (at < dayStart || at >= dayEnd || !row.dev) continue;
+    inc++;
+    byDev[row.dev] = (byDev[row.dev] || 0) + 1;
+    const code = row.code || 'UNKNOWN';
+    const c = byCode[code] || (byCode[code] = { code, label: incLabel(code), count: 0 });
+    c.count++;
+  }
+  const codes = Object.keys(byCode).map((k) => byCode[k])
+    .sort((a, b) => b.count - a.count);
+
+  const mail = store.mail || {};
+  return {
+    now: Date.now(),
+    day,
+    window: { start: dayStart, end: dayEnd },
+    devices: Object.keys(store.devices).length,
+    active,
+    sent,
+    fail,
+    inc,
+   // 「几台有错」是去重后的设备数：一台连报 3 次不是 3 台。
+    badDevices: Object.keys(byDev).length,
+    codes,
+    // 邮件只**存**不发：做到哪一步要让人一眼看见，不能让人以为填了就会收到信。
+    mail: {
+      email: typeof mail.email === 'string' ? mail.email : '',
+      savedAt: Number(mail.at) || 0,
+      connected: false,
+    },
+  };
 }
 
 /**
@@ -791,6 +856,25 @@ function adminPage() {
   .rng a{margin-left:8px;color:var(--faint);cursor:pointer;text-decoration:none;
          border-bottom:1px solid transparent;padding-bottom:1px}
   .rng a.on{color:var(--ink);border-bottom-color:var(--ink)}
+  /* 每日汇总横幅：一件事——昨天怎么样。坏的那天要能一眼看见，好的那天别占太多地方。 */
+  .dig{margin:10px 0 4px;padding:10px 14px;border-radius:10px;border:1px solid var(--line);
+       background:#fbfaf7;font-size:13px;line-height:1.6}
+  .dig.bad{border-color:var(--bad);background:#fdf3f1}
+  .dig .t{font-family:ui-monospace,Consolas,monospace;color:var(--faint);margin-right:8px}
+  .dig .k{font-weight:bold}
+  .dig .sep{color:var(--faint);margin:0 8px}
+  .dig .hint{color:var(--faint);font-size:12px}
+  .dbox{margin-top:6px;padding:4px 14px 12px;border:1px solid var(--line);border-radius:10px;
+        background:#fbfaf7;font-size:12.5px}
+  .drow{display:flex;gap:10px;padding:7px 0;border-bottom:1px solid var(--line);align-items:baseline}
+  .drow:last-of-type{border-bottom:none}
+  .dk{flex:0 0 52px;color:var(--faint)}
+  .dv{flex:1;min-width:0;overflow-wrap:anywhere}
+  .dv input{margin-right:8px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;
+            background:var(--card,#fff);font:12px ui-monospace,Consolas,monospace;width:min(260px,60%)}
+  .dv button{padding:5px 12px;border:1px solid var(--line);border-radius:8px;
+             background:var(--card,#fff);font-size:12px;cursor:pointer}
+  .dv button:hover{border-color:#c9c4ba}
   .err{margin-top:16px;color:var(--bad);font-size:12px}
   .empty{color:var(--faint);padding:22px 12px}
 </style>
@@ -798,6 +882,7 @@ function adminPage() {
 <h1>AUTOREPLY · 设备运行状况</h1>
 <div class="sub">正常只发心跳（每分钟一条），出错才上报现场 · 每 10 秒刷新</div>
 <div class="sum" id="sum"></div>
+<div class="dig" id="dig"></div>
 <div class="tscroll"><table><thead><tr>
 <th>短号</th><th>备注</th><th>状态</th><th>当前问题</th><th>版本</th><th>机型 / 屏</th>
 <th>最后心跳</th><th>多久没动</th><th>本次已发</th><th>上报</th>
@@ -813,6 +898,22 @@ function adminPage() {
 <th>问题</th><th>code</th><th>影响</th><th>次数</th><th>最近一次</th><th>哪几台</th>
 </tr></thead><tbody id="crows"></tbody></table></div>
 <div class="err" id="cerr"></div>
+<h2 class="h2">每日汇总<span class="cap" id="dcap"></span></h2>
+<div class="dbox">
+<div class="drow"><span class="dk">节奏</span><span class="dv">
+每天 <b>09:00</b> 汇出前一天 —— 现在只是「随时打开都能看到」，<u>不会主动推送</u>。
+要变成早上叫醒你的那种，接的就是下面这个邮件通道。</span></div>
+<div class="drow"><span class="dk">通道</span><span class="dv">
+<b>页面横幅</b>（已开 · 每次打开这一页都能看到昨天）</span></div>
+<div class="drow"><span class="dk">邮件</span><span class="dv">
+<b>预留 · 未接通</b> —— 填了只会存在中转上，<u>不会发信</u>。
+接的时候只要一个 SMTP，这一页不用改。</span></div>
+<div class="drow"><span class="dk">收件人</span><span class="dv">
+<input id="demail" type="email" inputmode="email" autocomplete="email"
+ placeholder="you@163.com（网易 163/126 都可以）" spellcheck="false">
+<button id="dsave" type="button">保存</button></span></div>
+<div class="err" id="derr"></div>
+</div>
 <div class="detail" id="detail" hidden></div>
 <div class="err" id="err"></div>
 </div>
@@ -1173,6 +1274,85 @@ function drawCodes(c){
     box.appendChild(tr);
   });
 }
+/* ---------------------------------------------------- 每日汇总
+ * 一句话回答「昨天怎么样」。挂在页面顶部是因为它就是打开这一页的第一件事：
+ * 先看昨天坏没坏，再往下看是哪台。
+ *
+ * **不发信**：邮件通道只留了位置（store.mail）。页面照 「connected」 字段写
+ * 「预留 · 未接通」，绝不写成「已开通」—— 用户填完等一早上才发现没发，
+ * 比没有这个入口更糟。
+ */
+function drawDigest(d){
+  var box=document.getElementById('dig');
+  if(!box)return;
+  var n=d.badDevices||0;
+  box.className='dig'+(n>0?' bad':'');
+  box.textContent='';
+  // 逐段建节点，不拼 HTML 字符串再灌进去：这条横幅里唯一来自服务端的东西是
+  // code 的人话和邮箱地址 —— 都可能是别人填进来的（中转上有别的设备），一律当文本插。
+  function piece(t,cls){
+    var s=document.createElement('span');
+    if(cls)s.className=cls;
+    s.textContent=t;
+    box.appendChild(s);
+  }
+  function sep(){piece('·','sep');}
+  piece('昨天 '+(d.day||'').slice(5),'t');
+  piece('全队发出 '+(d.sent||0)+' 条','k');
+  if(d.fail>0){sep();piece('失败 '+d.fail+' 次');}
+  if(d.inc>0){
+    var top=(d.codes||[])[0];
+    sep();piece(n+' 台有错','k');
+    sep();piece('共 '+d.inc+' 条'+(top?'（最多：'+top.label+' '+top.count+' 条）':''));
+  }else{
+    sep();piece('没有一台报错');
+  }
+  if(!d.active){sep();piece('昨天没有任何设备发过心跳 —— 可能是都没在用','hint');}
+
+  var cap=document.getElementById('dcap');
+  if(cap)cap.textContent=d.mail&&d.mail.email?'· 邮件预留（已填 '+d.mail.email+'）':'· 邮件通道预留';
+  var em=document.getElementById('demail');
+  // 只在没人正在改的时候回填：轮询会把用户打了一半的地址顶掉。
+  if(em&&document.activeElement!==em&&em.value!==(d.mail&&d.mail.email||'')){
+    em.value=(d.mail&&d.mail.email)||'';
+  }
+}
+function tickDigest(){
+  fetch('/admin/api/digest',{headers:token?{'X-Admin-Token':token}:{}})
+    .then(function(r){
+      if(r.status===403)throw new Error('未授权');
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.json();
+    })
+    .then(drawDigest)
+    .catch(function(e){
+      var b=document.getElementById('derr');
+      if(b)b.textContent='每日汇总读不到：'+(e.message||e);
+    });
+}
+// 保存邮箱：只落盘不发信，所以按钮文案就是「保存」而不是「开始接收」。
+(function(){
+  var btn=document.getElementById('dsave');
+  if(!btn)return;
+  btn.onclick=function(){
+    var em=document.getElementById('demail');
+    var err=document.getElementById('derr');
+    if(err)err.textContent='';
+    fetch('/admin/api/mailcfg',{method:'POST',
+      headers:{'Content-Type':'application/json',...(token?{'X-Admin-Token':token}:{})},
+      body:JSON.stringify({email:(em&&em.value||'').trim()})})
+      .then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});})
+      .then(function(res){
+        if(!res.ok){
+          if(err)err.textContent=res.j&&res.j.error?res.j.error:'保存失败';
+          return;
+        }
+        if(err)err.textContent='已保存（通道未接通，不会发信）';
+        tickDigest();
+      })
+      .catch(function(e){if(err)err.textContent='保存失败：'+(e.message||e);});
+  };
+})();
 // 与健康度同频：都要读现场包索引，10 秒拉一次没有意义（"今天坏了几台"不会秒变）。
 // 时窗放在这里而不是每次点击里：点「最近 7 天」只是换一个数，拉数的地方只有一个。
 var codeDays=1;
@@ -1204,9 +1384,12 @@ tick();
 // 「今天发了多少条」这个数 10 秒内不会变。
 tickHealth();
 tickCodes();
+tickDigest();
 setInterval(tick,10000);
 setInterval(tickHealth,30000);
 setInterval(tickCodes,30000);
+// 汇总 5 分钟一次就够：「昨天」这个数一天只变一次，跟着别的表刷是白读文件。
+setInterval(tickDigest,300000);
 // 时窗切换：改一个数再拉一次，不重排整页。
 document.querySelectorAll('.rng a').forEach(function(a){
   a.onclick=function(){
@@ -1608,6 +1791,36 @@ const server = http.createServer((req, res) => {
     } catch (e) {
       return json(res, 404, { error: '找不到这个现场包（可能已被裁掉）：' + e.message });
     }
+  }
+
+  // 每日汇总：面板顶部横幅读它。**只算，不发** —— 邮件通道留着位置，没接。
+  if (p === '/admin/api/digest' && req.method === 'GET') {
+    if (!adminAllowed(req)) return denyAdmin(res);
+    return json(res, 200, digestOf(Date.now()));
+  }
+
+  // 汇总邮件地址：只落盘，不发信。
+  //
+  // 为什么现在就做这一步：留了邮箱却**没有发信**这件事，必须在页面上说清楚，
+  // 否则用户填完等一早上，以为通道坏了。所以 `connected:false` 是返回值里
+  // 唯一有意义的字段 —— 页面照着它写「预留 · 未接通」。
+  if (p === '/admin/api/mailcfg' && req.method === 'POST') {
+    if (!adminAllowed(req)) return denyAdmin(res);
+    return readBody(req, (buf) => {
+      let body;
+      try {
+        body = JSON.parse(buf.toString('utf8'));
+      } catch (_) {
+        return json(res, 400, { error: '请求不是合法 JSON' });
+      }
+      const email = String(body.email || '').trim();
+      if (email.length > 120 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email))) {
+        return json(res, 400, { error: '邮箱格式不对（示例：you@163.com）' });
+      }
+      store.mail = { email, at: Date.now() };
+      saveStore();
+      return json(res, 200, { ok: true, email, connected: false });
+    });
   }
 
   if (p === '/admin/devices' && req.method === 'GET') {

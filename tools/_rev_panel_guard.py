@@ -68,6 +68,28 @@ CASES = [
     ('R11 时限入口在、请求写死 days=1', R,
      "  fetch('/admin/api/codes?days='+codeDays,",
      "  fetch('/admin/api/codes?days=1',"),
+
+    # ---- [12] 每日汇总：错的都是"看起来正常"，早上打开看不出来 ----
+
+    # 只判起点不判终点：今天的现场包会被算进昨天，早上看到的数字永远偏大。
+    ('R12 汇总窗口只夹起点（今天的算进昨天）', R,
+     '    if (at < dayStart || at >= dayEnd || !row.dev) continue;',
+     '    if (at < dayStart || !row.dev) continue;'),
+
+    # 邮件没接却写"已开通"：用户填完等一上午，比没有这个入口更糟。
+    ('R13 邮件通道谎报已接通', R,
+     '      connected: false,',
+     '      connected: true,'),
+
+    # 横幅绑条数：一台连报 3 次显示成"3 台有错"，人会去找一台不存在的机器。
+    ('R14 横幅「台」绑条数', R,
+     "  var n=d.badDevices||0;",
+     "  var n=d.inc||0;"),
+
+    # 邮箱不校验：随便一串字符存进去，将来真接 SMTP 时每封信都退。
+    ('R15 邮箱不校验格式', R,
+     "      if (email.length > 120 || (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email))) {",
+     "      if (email.length > 500) {"),
 ]
 
 

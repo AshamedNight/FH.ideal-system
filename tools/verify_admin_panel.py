@@ -236,6 +236,38 @@ need("data-d=\\\"7\\\"" in page or 'data-d="7"' in page, '页面上要有「最�
 need('tickCodes();' in slice_between(page, "querySelectorAll('.rng a')", '</script>'),
      '切换时窗后要重新拉一次（只改高亮不拉数 = 看着切换了实际没变）')
 
+print('\n[12] 每日汇总：只算昨天的，且邮件通道「预留」不许写成「已开通」')
+# 这一节守两个都会让用户白等的错：
+#   ① 汇总窗口算错（把今天算成昨天 / 跨天没对齐本地零点）→ 早上一看数字对不上；
+#   ② 留了邮箱却什么都不发，页面上还写「已开通」→ 用户填完等一宿，以为坏了。
+dg = slice_between(src, 'function digestOf(', 'function stateOf(')
+need(bool(dg), '有 digestOf()（汇总不许在页面里现拼：要读每台心跳文件）')
+need('setHours(0, 0, 0, 0)' in dg, '窗口按本地零点对齐（用 UTC 会差 8 小时，早上看是空的）')
+need('dayEnd - 24 * 3600 * 1000' in dg, '是**昨天**一整天：起点 = 今天零点减 24 小时')
+need('at < dayStart || at >= dayEnd' in dg, '现场包按 [起点, 终点) 两端夹（只判起点会把今天的算进昨天）')
+need('byDev[row.dev]' in dg, '「几台有错」要按设备去重（一台连报 3 次不是 3 台）')
+need('badDevices: Object.keys(byDev).length' in dg, 'badDevices = 去重后的设备数')
+need('!row.dev' in dg, '没有设备号的行要跳过')
+need('connected: false' in dg, '邮件通道必须如实返回 connected:false（还没接 SMTP）')
+rt = slice_between(src, "if (p === '/admin/api/digest'", "if (p === '/admin/devices'")
+need("'/admin/api/digest'" in src, '有 /admin/api/digest 路由')
+need('adminAllowed(req)' in rt, '汇总也要鉴权（含全队发送量）')
+need("'/admin/api/mailcfg'" in rt, '有 /admin/api/mailcfg（否则邮箱填了没处存）')
+need('adminAllowed(req)' in slice_between(rt, "'/admin/api/mailcfg'", 'readBody(req'),
+     '保存邮箱也要鉴权（否则谁都能改你的收件人）')
+need('[^\\s@]+@[^\\s@]+' in rt, '邮箱要校验格式')
+need('saveStore()' in rt, '邮箱要落盘（只在内存里，重启就没了）')
+dd = body_of_fn(src, 'function drawDigest(')
+need(bool(dd), '页面有 drawDigest')
+need('d.badDevices' in dd, '横幅用的是 badDevices（台数），不是 inc（条数）')
+need('connected' not in dd or '未接通' in page, '页面必须写明「预留 · 未接通」')
+need('不会发信' in page, '页面必须写明「不会发信」—— 填了不发比没有这个入口更糟')
+need('id="dig"' in page, '面板有汇总横幅')
+need('id="demail"' in page, '面板有收件邮箱输入框')
+need('setInterval(tickDigest,300000)' in page, '汇总 5 分钟一次就够（「昨天」不会秒变）')
+need("document.activeElement!==em" in dd or "document.activeElement!=em" in dd,
+     '回填邮箱要避开正在输入的那一格（30 秒轮询会把打了一半的地址顶掉）')
+
 print()
 if fails:
     print('面板判据未通过 %d 项' % len(fails))

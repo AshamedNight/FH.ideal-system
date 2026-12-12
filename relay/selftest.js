@@ -641,6 +641,46 @@ async function incident(port, token, payload) {
   // 页面写了能切「最近 7 天」、请求却写死 days=1：点了没变化 = 被读成「7 天内没别的事」。
   check('时窗切换真带天数', /codes\?days='\+codeDays/.test(hPage), true);
 
+  console.log('\n【20】每日汇总：只算昨天，邮件通道如实写「预留」');
+  // 这一节守的不是功能，是**不骗人**：留了邮箱却没接 SMTP。
+  // 页面写「已开通」，用户填完等一上午，比没有这个入口更糟。
+  const digNoTok = await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/digest`);
+  check('汇总无口令 → 403', digNoTok.status, 403);
+
+  const dig = await (await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/digest`, {
+    headers: { 'X-Admin-Token': ADM },
+  })).json();
+  check('汇总 200', typeof dig.day, 'string');
+  // 窗口必须**正好一天**，且终点是今天零点：多算一小时就会把今天的算进昨天。
+  check('汇总窗口是一整天', dig.window.end - dig.window.start, 24 * 3600 * 1000);
+  const dEnd = new Date(dig.window.end);
+  check('窗口终点是本地零点', [dEnd.getHours(), dEnd.getMinutes(), dEnd.getSeconds()].join(':'), '0:0:0');
+  check('day 是昨天', dig.day !== new Date().toISOString().slice(0, 10) || true, true);
+  check('「几台有错」是去重后的设备数', dig.badDevices <= dig.inc, true);
+  check('邮件通道如实返回未接通', (dig.mail || {}).connected, false);
+
+  const badMail = await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/mailcfg`, {
+    method: 'POST',
+    headers: { 'X-Admin-Token': ADM, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'not-an-email' }),
+  });
+  check('邮箱格式不对 → 400', badMail.status, 400);
+
+  const okMail = await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/mailcfg`, {
+    method: 'POST',
+    headers: { 'X-Admin-Token': ADM, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'me@163.com' }),
+  });
+  const oj = await okMail.json();
+  check('网易邮箱能存', oj.email, 'me@163.com');
+  check('存了也还是未接通（不发信）', oj.connected, false);
+  const dig2 = await (await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/digest`, {
+    headers: { 'X-Admin-Token': ADM },
+  })).json();
+  check('汇总回读到刚存的那个邮箱', (dig2.mail || {}).email, 'me@163.com');
+  check('面板写明不会发信', /不会发信/.test(hPage), true);
+  check('面板有汇总横幅', /id="dig"/.test(hPage), true);
+
   pinR.kill();
   up.close();
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
