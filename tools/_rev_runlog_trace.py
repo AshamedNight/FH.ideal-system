@@ -56,7 +56,7 @@ CASES = [
      '                {\n'),
 
     ('R7 心跳体检不接线（声明了不用）', C,
-     '                traceBeat(now - lastLogAt, planned)\n', ''),
+     '                traceBeat(now - lastLogAt, idle, planned)\n', ''),
 
     ('R8 心跳体检写进界面日志（刷掉 4 格）', C,
      '        RunLog.append(\n            this,\n            "[$hhmm] 心跳 idle=',

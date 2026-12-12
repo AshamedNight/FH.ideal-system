@@ -415,14 +415,41 @@ class CaptureService : AccessibilityService() {
     /**
      * 上一次心跳的时刻（elapsedRealtime）。
      *
-     * 和 [lastLogAt] 是**两个不同的数**，这一点就是它的全部价值：
-     *   · `now - lastLogAt` = 多久没推进（业务静默）；
+     * 和上次心跳的时刻是两个不同的数：
+     *   · `now - demoQuietSince` = 多久没推进（业务静默，见 [demoQuietSince]）；
      *   · `now - lastBeatAt` = 心跳自己有没有按时跳（进程有没有被限速）。
      * 前者大、后者正常 → 逻辑卡住，改代码；两者一起大 → 进程被系统冻住，
      * 改代码一点用都没有（2026-12-12 真机那 44 秒就是这么分开的）。
      */
     @Volatile
     private var lastBeatAt = 0L
+
+    /**
+     * 这一场「从哪一刻起什么都没在等」（elapsedRealtime），0 = 此刻不算静默。
+     *
+     * **为什么不能用 `now - lastLogAt` 判静默：`logAuto` 自己会把它打到 now**
+     *（见 [logAuto]）。于是告警写一次、静默计时就归零一次 —— 告警阈值 30 秒、
+     * 兜底阈值 45 秒，计时**永远到不了 45 秒**，那道「谁都没排下一步就自己接上」
+     * 的兜底从加进来的那天起一次都没跑过。
+     *
+     * 2026-12-12 真机（新设备）就是这个形状：面板每 30 秒一条
+     * 「已经 30 秒没有任何动作」，读数在 30 / 35 / 30 / 37 秒之间来回晃，
+     * 一条「重新接上」都没有 —— 告警在假装报告静默，其实自己在结束静默。
+     *
+     * 现在单独记一个起点，只有「真的有事在等」（排程 / 冷却 / 等粘贴）才归零。
+     */
+    @Volatile
+    private var demoQuietSince = 0L
+
+    /**
+     * 这一场自动接上过几次。
+     *
+     * 第一次是正常兜底（某个出口漏了排下一步），只写一行说明；
+     * 从第二次起把「当前状态」一起写出来 —— 反复静默说明接上也白接，
+     * 那时需要的是状态而不是又一句"已接上"。
+     */
+    @Volatile
+    private var demoStallRecoveries = 0
 
     /** 界面上的那 4 条。 */
     fun recentNotes(): List<String> = synchronized(this) { autoLog.take(4) }
@@ -532,7 +559,7 @@ class CaptureService : AccessibilityService() {
      * （息屏 / doze / 主线程被占），或者 `planned` 一直被某个没执行的定时器占着。
      * 两者处置完全相反，而当时的日志一个字都没留。
      */
-    private fun traceBeat(idleMs: Long, planned: Boolean) {
+    private fun traceBeat(idleMs: Long, quietMs: Long, planned: Boolean) {
         val now = SystemClock.elapsedRealtime()
         if (now - beatTraceAt < 30_000L) return
         beatTraceAt = now
@@ -540,7 +567,7 @@ class CaptureService : AccessibilityService() {
         val pm = getSystemService(PowerManager::class.java)
         RunLog.append(
             this,
-            "[$hhmm] 心跳 idle=${idleMs / 1000}s planned=$planned batch=$batchActive " +
+            "[$hhmm] 心跳 idle=${idleMs / 1000}s quiet=${quietMs / 1000}s planned=$planned batch=$batchActive " +
                 "cool=${demoCoolStart > 0} draft=${demoDraftText.length} " +
                 "skip=${demoSkippedDraft.length} pend=$demoPendingSend " +
                 "paste=${demoPasteUntil > 0} fg=${rootInActiveWindow?.packageName ?: "null"} " +
@@ -1108,11 +1135,27 @@ class CaptureService : AccessibilityService() {
                 autoRunning = false
                 logAuto("上一步卡住了，已强制复位")
             } else {
+                // **不许静默 return。**
+                //
+                // 这条出口原来一行日志都不写：上一轮生成还没回来，这一轮就被
+                // 悄悄退掉。在面板上它和「某个出口忘了排下一步」长得一模一样 ——
+                // 都是 30 秒一行字都没有（2026-12-12 那台设备的四条告警就是这么来的）。
+                // 走现成的 [noteStepWait]（自带「超过 5 秒才说」和限频），
+                // 不另写一份 —— 两份判据迟早会在某条路径上给出相反结论。
+                noteStepWait("等上一步的生成回来", SystemClock.elapsedRealtime() - autoStartedAt)
                 return
             }
         }
 
-        val cfg = config ?: return
+        val cfg = config ?: run {
+            // **静默 return 是最难查的一种。** 演示正在跑、配置却读不到时，
+            // 面板上和「没人排下一步」一模一样（都是 30 秒一个字都没有）。
+            // 这里没有别的动作可做，至少把方向写出来。
+            if (demoActive) {
+                logAuto("演示停在「生成」这一步：配置读不到（App 可能刚被系统重建，重开一次「开始演示」）")
+            }
+            return
+        }
         autoRunning = true
         autoStartedAt = SystemClock.elapsedRealtime()
         ReplyRunner(this, cfg).runOnce(notifyText, manual, notifyPeer, greetingPart = greetingPart) { result ->
@@ -1883,6 +1926,11 @@ class CaptureService : AccessibilityService() {
         // 心跳间隔按**场**算：不清的话，上一场结束到这一场开始之间的十几分钟
         // 会被算成"心跳晚了 600 秒"，一开演示就先弹一行假的限速告警。
         lastBeatAt = 0L
+        // 静默计时同样按**场**算，而且理由更硬：留着上一场那个起点，
+        // 新一场第一次心跳就会算出"已经静默十几分钟"，立刻触发一次假告警、
+        // 紧接着一次假"自动接上"—— 那两行会把真正的第一次推进挤出四格。
+        demoQuietSince = 0L
+        demoStallRecoveries = 0
         // 冷却的定时器也要撤：留着它会在一场演示结束后还去跑 batchStep，
         // 而那时 demoActive 已经是 false，等于把连点偷偷打开。
         demoCoolTask?.let { mainHandler.removeCallbacks(it) }
@@ -2114,8 +2162,26 @@ class CaptureService : AccessibilityService() {
                 // 计划内的间隔（两条之间歇一会儿 / 刚排上点发送）不是"卡住" ——
                 // 但**不许拿它挡"框里有字没人发"**：那时"等"本身就是错的。
                 val planned = demoRestTask != null || demoSendTask != null
+                // 「多久没动静」= 有多久**什么都没在等**，不是有多久没写日志。
+                //
+                // 原来一直拿 `now - lastLogAt` 当这个数 —— 可下面那句告警自己也走
+                // logAuto，而 logAuto 会把 lastLogAt 打到 now。于是每喊一次
+                // 「已经 30 秒没动作」，静默计时就归零一次：告警阈值 30 秒、
+                // 兜底阈值 45 秒，**计时永远到不了 45 秒**，那道「谁都没排下一步
+                // 就自己接上」的兜底从加进来的那天起一次都没跑过。
+                //
+                // 2026-12-12 真机（新设备）：面板四条告警，读数 30 / 35 / 30 / 37 秒
+                // 来回晃，一条「重新接上」都没有 —— 告警在报告静默，其实自己在结束静默。
+                // 判静默不能拿"我说话了没有"当尺子，改记一个独立的起点（[demoQuietSince]）。
+                val waiting = planned || demoPasteUntil != 0L || demoCoolStart != 0L
+                if (waiting) {
+                    demoQuietSince = 0L
+                } else if (demoQuietSince == 0L) {
+                    demoQuietSince = now
+                }
+                val idle = if (demoQuietSince == 0L) 0L else now - demoQuietSince
                 // **心跳自己也要留痕**（只落盘）：见 [traceBeat]。
-                traceBeat(now - lastLogAt, planned)
+                traceBeat(now - lastLogAt, idle, planned)
                 // **框里有字、却没人去点发送 —— 这是唯一不能忍的状态。**
                 //
                 // 2026-12-07 真机：平台连着清空两次之后，输入框里躺着一整句、
@@ -2145,16 +2211,19 @@ class CaptureService : AccessibilityService() {
                     }
                 }
                 // 冷却中本来就不该有动作：20 秒才看一次是设计，不是卡住。
-                // 等手动粘贴也一样（每 3 秒看一眼框里），不跳过的话这段静默
-                // 会每 30 秒被喊一次"可能卡住了"。
-                val idle = now - lastLogAt
+                // 等手动粘贴也一样（每 3 秒看一眼框里）—— 这两种都算「有事在等」，
+                // 上面已经把 [demoQuietSince] 归零，所以不跳过也不会误报。
                 if (!planned && demoPasteUntil == 0L && demoCoolStart == 0L && idle > DEMO_IDLE_ALARM_MS) {
+                    // 状态要**实测**，不许写死。原来这句是「这次没有在等发送确认，
+                    // 也没有排着下一条」—— 可它根本没查那两个变量；真机上如果
+                    // 正是「待确认」卡住了，这句就是在撒谎，把排查方向直接带偏。
                     logAuto(
-                        "演示：已经 ${idle / 1000} 秒没有任何动作（这次没有在等发送确认，" +
-                            "也没有排着下一条；心跳自己 ${beatGap / 1000} 秒才跳一次，" +
+                        "演示：已经 ${idle / 1000} 秒没有任何动作（排程=$planned " +
+                            "待确认=$demoPendingSend 生成中=$autoRunning " +
+                            "草稿=${demoDraftText.length}字；心跳自己 ${beatGap / 1000} 秒才跳一次，" +
                             "应 ${DEMO_HEARTBEAT_MS / 1000} 秒）。" +
                             "心跳间隔正常 = 逻辑卡住；心跳也被拖长 = 进程被系统限速。" +
-                            "可以点「停止」再「开始」；若反复这样，把这几行发我"
+                            "45 秒还这样会自动接上"
                     )
                 }
                 // 心跳被拖长 = 这个进程被限速/冻结（不是逻辑卡住）。单独写一行，
@@ -2170,14 +2239,43 @@ class CaptureService : AccessibilityService() {
                 // **最后一道网：谁都没排下一步。**
                 //
                 // 演示还在跑（demoActive），可三个定时器全空、也没有草稿在等发送 ——
-                // 说明某个出口忘了接下一步（本次真机的形态就是这样：日志停在
+                // 说明某个出口忘了接下一步（2026-12-12 之前那次：日志停在
                 // 「再写一遍（第 2/2 次）」之后再无一行，连"卡住"的告警都没触发）。
                 // 没有任何东西会再来叫它，所以这里必须自己接上。
+                //
+                // **这一步现在才真的会跑**：原来它和上面那句告警共用 `idle`，
+                // 而告警每喊一次就把计时清零，45 秒永远等不到（见 [demoQuietSince]）。
+                //
+                // 接不回来还有两种形态，都得先销账，否则"接上"等于白接：
+                //   · 卡在「上一步没回来」—— `autoRunning` 还是 true，batchStep
+                //     一进 runAuto 就被 `if (autoRunning) ... return` 静默退回；
+                //   · 卡在「点了发送等确认」—— demoAfterTap 那条链最长
+                //     1.2 + 2 + 2 = 5.2 秒，45 秒还没回音就是它自己断了。
+                //     清掉不等于"这条算发出去了"：判断权交回主循环，框里还有字的话
+                //     走的是「切会话之前框里不能留着字」那道闸。
                 if (demoPasteUntil == 0L && demoCoolStart == 0L && demoCoolTask == null &&
-                    !planned && !demoPendingSend && idle > DEMO_STALL_RECOVER_MS
+                    !planned && idle > DEMO_STALL_RECOVER_MS
                 ) {
-                    logAuto("演示：${idle / 1000} 秒没有任何动作，也没有排着下一步 —— 重新接上（回主循环）")
-                    batchStep()
+                    demoStallRecoveries++
+                    demoQuietSince = now
+                    val stuckAuto = autoRunning &&
+                        now - autoStartedAt > AUTO_STUCK_TIMEOUT_MS
+                    val wasPending = demoPendingSend
+                    if (stuckAuto) autoRunning = false
+                    if (wasPending) demoPendingSend = false
+                    val state = "待确认=$wasPending 生成中=$autoRunning（刚复位=$stuckAuto）" +
+                        " 草稿=${demoDraftText.length}字 前台=${rootInActiveWindow?.packageName ?: "null"}"
+                    logAuto(
+                        if (demoStallRecoveries == 1) {
+                            "演示：${idle / 1000} 秒没有任何动作，也没有排着下一步 —— " +
+                                "已经自动接上（回主循环）｜$state"
+                        } else {
+                            "演示：${idle / 1000} 秒没有任何动作 —— 本场第 $demoStallRecoveries 次" +
+                                "自动接上（上一次接上没管用）｜$state"
+                        }
+                    )
+                    batchActive = true
+                    mainHandler.postDelayed({ if (demoActive) batchStep() }, 400L)
                     return
                 }
                 if (!batchActive) {

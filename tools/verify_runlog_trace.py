@@ -164,7 +164,9 @@ def main():
 
     print("== 2b. 心跳体检：只落盘，能回答「这 113 秒心跳跑没跑」 ==")
     hb = fn_body(kt, "private fun armDemoHeartbeat()")
-    tb = fn_body(kt, "private fun traceBeat(idleMs: Long, planned: Boolean)")
+    # 按名字找，**不锁参数表**：2026-12-12 加 quiet（多久没推进）时签名多了一个参数，
+    # 锁死参数表的写法当场把这一节判红 —— 而那时候 traceBeat 本身好好的。
+    tb = fn_body(kt, "private fun traceBeat(")
     if tb is None:
         bad("没有 traceBeat：下次再出现「N 秒没有任何动作」，那 N 秒里心跳跑没跑仍然无从判断")
     elif "RunLog.append(" not in tb:
@@ -173,10 +175,13 @@ def main():
         bad("心跳体检写进了界面日志：4 格会被这行刷掉，用户反而看不到业务日志")
     elif "planned=" not in tb or "screen=" not in tb:
         bad("心跳体检缺关键字段（planned / screen）：息屏和「定时器没跑」两种原因分不开")
+    elif "quiet=" not in tb:
+        bad("心跳体检没写 quiet：只有「多久没写日志」，而「日志在滚、业务没动」"
+            "恰恰是 2026-12-12 那台设备的形态")
     elif hb is None or "traceBeat(" not in hb:
         bad("traceBeat 没在心跳里调用（声明了不接线）")
     else:
-        ok("traceBeat · 只落盘 · 在心跳里调用 · 带 planned/screen")
+        ok("traceBeat · 只落盘 · 在心跳里调用 · 带 planned/screen/quiet")
 
     print("== 3. 窗口轨迹：必须在 isTarget 之前记 ==")
     oe = fn_body(kt, "override fun onAccessibilityEvent(event: AccessibilityEvent?)")
