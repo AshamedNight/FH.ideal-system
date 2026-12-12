@@ -308,10 +308,11 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putInt(KEY_GREETING_CURSOR, value).apply()
 
     /**
-     * 开场白「多发」：用下面三条自定义内容代替开场白库，按顺序一条一条填。
+     * 开场白「多发」：用下面五条自定义内容代替开场白库，按顺序一条一条填。
      *
      * **不会连发**：第一条填进输入框，你发出去了才会填第二条 ——
-     * 对方还没回就连甩三条，是整套行为里最像脚本的一种。
+     * 对方还没回就一条接一条，是整套行为里最像脚本的一种。
+     * 五条是上限，填几条发几条（留空的跳过）。
      * 默认关；关着的时候完全走原来的库 + 轮换逻辑。
      */
     var greetingMulti: Boolean
@@ -319,10 +320,11 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putBoolean(KEY_GREETING_MULTI, value).apply()
 
     /**
-     * 多发开场白的三条内容，**按下标固定**（第一条/第二条/第三条）。
+     * 多发开场白的五条内容，**按下标固定**（第一条…第五条）。
      *
      * 空串表示"这一条不发"—— 保留位置而不是压缩，否则"只填第三条"
      * 会变成"发第一条"，和用户在界面上看到的位置对不上。
+     * **填几条发几条**：五条是"最多能填几条"，不是"必须发五条"。
      * 槽位规则与开场白库相同（{昵称}{原话}{时段}，填不上则跳过该条）。
      */
     var greetingMultiLines: List<String>
@@ -330,6 +332,8 @@ class AppConfig(context: Context) {
             sp.getString(KEY_GREETING_M1, "") ?: "",
             sp.getString(KEY_GREETING_M2, "") ?: "",
             sp.getString(KEY_GREETING_M3, "") ?: "",
+            sp.getString(KEY_GREETING_M4, "") ?: "",
+            sp.getString(KEY_GREETING_M5, "") ?: "",
         )
         set(value) {
             val v = value.map { it.trim() }
@@ -337,6 +341,8 @@ class AppConfig(context: Context) {
                 .putString(KEY_GREETING_M1, v.getOrElse(0) { "" })
                 .putString(KEY_GREETING_M2, v.getOrElse(1) { "" })
                 .putString(KEY_GREETING_M3, v.getOrElse(2) { "" })
+                .putString(KEY_GREETING_M4, v.getOrElse(3) { "" })
+                .putString(KEY_GREETING_M5, v.getOrElse(4) { "" })
                 .apply()
         }
 
@@ -821,6 +827,11 @@ class AppConfig(context: Context) {
         private const val KEY_GREETING_M1 = "greeting_multi_1"
         private const val KEY_GREETING_M2 = "greeting_multi_2"
         private const val KEY_GREETING_M3 = "greeting_multi_3"
+        private const val KEY_GREETING_M4 = "greeting_multi_4"
+        private const val KEY_GREETING_M5 = "greeting_multi_5"
+
+        /** 多发开场白的槽位数。**只此一份** —— UI 按它建框，getter 按它读。 */
+        const val GREETING_MULTI_SLOTS = 5
         private const val KEY_REJOIN_GREETINGS = "rejoin_greeting_lines"
         private const val KEY_REJOIN_GREETING_CURSOR = "rejoin_greeting_cursor"
         private const val KEY_BURST_CHANCE = "burst_chance"

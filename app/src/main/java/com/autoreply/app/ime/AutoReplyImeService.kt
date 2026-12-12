@@ -1267,7 +1267,7 @@ class AutoReplyImeService : InputMethodService() {
         if (pick == null) {
             setStatus(
                 if (cfg.greetingMulti) {
-                    "多发的三条都带昵称/原话槽位或为空 —— 面板里填不上"
+                    "多发的几条都带昵称/原话槽位、或者在手机面板里是空的 —— 这条填不上"
                 } else {
                     "开场白库里没有可用的纯文本条目"
                 }

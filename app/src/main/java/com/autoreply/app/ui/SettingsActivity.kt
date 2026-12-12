@@ -472,11 +472,12 @@ class SettingsActivity : Activity() {
                         "不用库：插件里「开场白库」关着，开场交给模型写。" to true
                     !config.greetingEnabled -> "不用库：「启用开场白」没勾，开场交给模型写。" to true
                     config.greetingMulti && multiFilled > 0 ->
-                        "用库：多发三条（已填 ${multiFilled} 条），按顺序一条一条填。" to false
-                    // 勾了「多发」但三条全空：ReplyEngine 会退回库，库也空才走模型。
+                        "用库：多发（已填 $multiFilled/${AppConfig.GREETING_MULTI_SLOTS} 条），" +
+                            "填几条发几条，按顺序一条一条填。" to false
+                    // 勾了「多发」但全空：ReplyEngine 会退回库，库也空才走模型。
                     // 不写这一条的话，页面会说"用库：多发三条（已填 0 条）"—— 等于没说。
                     config.greetingMulti ->
-                        "三条都空着：退回上面的库轮换；库也空就交给模型写。" to false
+                        "多发的 ${AppConfig.GREETING_MULTI_SLOTS} 条都空着：退回上面的库轮换；库也空就交给模型写。" to false
                     config.greetingLines.isEmpty() -> "库是空的：开场交给模型写。填了下一条就直接生效。" to false
                     else -> "用库：${config.greetingLines.size} 条轮换，按会话依次取。" to false
                 }
@@ -521,18 +522,19 @@ class SettingsActivity : Activity() {
         val multiOn = config.greetingMulti
         val multiLines = config.greetingMultiLines
         greetBox.addView(
-            check("开场白发多条（用下面三条代替上方的库）", multiOn) {
+            check("开场白发多条（用下面五条代替上方的库）", multiOn) {
                 config.greetingMulti = it
             }
         )
         greetBox.addView(note(
-            "按顺序发：第一条填进输入框，**你发出去了才会填第二条** —— 不会自己连发。" +
-                "对方还没回就连甩三条，是整套行为里最像脚本的一种。\n" +
-                "三条都支持 {昵称} {原话} {时段}；某条填不上（比如只写了 {昵称} 而昵称没读到）就跳过它。" +
+            "五条是**上限**，填几条发几条 —— 只填两条就发两条，空行跳过、不占位。\n" +
+                "按顺序发：第一条填进输入框，**你发出去了才会填第二条** —— 不会自己连发。" +
+                "对方还没回就一条接一条，是整套行为里最像脚本的一种。\n" +
+                "五条都支持 {昵称} {原话} {时段}；某条填不上（比如只写了 {昵称} 而昵称没读到）就跳过它。" +
                 "留空的行不发，且**保留位置** —— 只填第三条就只发那一条，不会顶到第一条去。\n\n" +
-                "什么时候**不会**用这三条（这时交给模型写）：\n" +
+                "什么时候**不会**用这几条（这时交给模型写）：\n" +
                 "　· 对方第一句不是招呼（「你多大了」「哪的人」）—— 拿模板糊过去等于答非所问\n" +
-                "　· 三条全空，或全填不上（整条只有 {昵称}、而昵称没读到）\n\n" +
+                "　· 五条全空，或全填不上（整条只有 {昵称}、而昵称没读到）\n\n" +
                 "**中途退出 App 也接得上。** 第一条发出去、没等第二条就退出了，" +
                 "下次回到这个会话会自动补第 2 条，但要同时满足三条：\n" +
                 "　· 你确实发出去了（读屏能看到那条；改成自己的一句话也算）\n" +
@@ -540,9 +542,21 @@ class SettingsActivity : Activity() {
                 "　· 离上次至少 8 分钟、且是同一天 —— 这几分钟是留给对方回话的，\n" +
                 "　　 太近就补等于连发，跨天则该由「破冰」接管，不该由开场白库补第二句。"
         ))
-        greetBox.addView(field("greetingM1", "第一条", multiLines.getOrElse(0) { "" }, InputType.TYPE_CLASS_TEXT))
-        greetBox.addView(field("greetingM2", "第二条（可留空）", multiLines.getOrElse(1) { "" }, InputType.TYPE_CLASS_TEXT))
-        greetBox.addView(field("greetingM3", "第三条（可留空）", multiLines.getOrElse(2) { "" }, InputType.TYPE_CLASS_TEXT))
+        // 五条是**上限**，不是"必须发五条"：填几条发几条，留空的直接跳过（见 AppConfig 注释）。
+        // 槽位数只从 AppConfig.GREETING_MULTI_SLOTS 来：这里写死 5、getter 写死 5、
+        // 保存时再写死 5，改一处漏两处就是"多出来的那一行永远存不上"。
+        val slotNames = listOf("第一条", "第二条（可留空）", "第三条（可留空）",
+            "第四条（可留空）", "第五条（可留空）")
+        for (i in 1..AppConfig.GREETING_MULTI_SLOTS) {
+            greetBox.addView(
+                field(
+                    "greetingM$i",
+                    slotNames.getOrElse(i - 1) { "第 $i 条（可留空）" },
+                    multiLines.getOrElse(i - 1) { "" },
+                    InputType.TYPE_CLASS_TEXT,
+                )
+            )
+        }
         // 20 条手打进手机太难受。内置库直接灌进来，改哪句再手动改。
         greetBox.addView(action("载入内置 20 条钩子模板") {
             inputs["greetingLines"]?.setText(GreetingHooks.DEFAULT.joinToString("\n"))
@@ -956,12 +970,10 @@ class SettingsActivity : Activity() {
         }
         config.greetingLines = inputs["greetingLines"]?.text?.toString().orEmpty()
             .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-        // 三条按下标存，空串保留位置（"只填第三条"= 只发第三条，不能顶到前面去）
-        config.greetingMultiLines = listOf(
-            textOf("greetingM1"),
-            textOf("greetingM2"),
-            textOf("greetingM3"),
-        )
+        // 五条按下标存，空串保留位置（"只填第三条"= 只发第三条，不能顶到前面去）
+        // 循环也只认 SLOTS：少读一个槽位 = 用户填的第五条永远发不出去（静默丢）。
+        config.greetingMultiLines =
+            (1..AppConfig.GREETING_MULTI_SLOTS).map { textOf("greetingM$it") }
         config.rejoinGreetingLines = inputs["rejoinGreetingLines"]?.text?.toString().orEmpty()
             .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
         // 分发模式下这三个 field 根本没建，textOf 会返回空串。
@@ -1420,12 +1432,15 @@ class SettingsActivity : Activity() {
         }
         // 开场白这一行必须带上插件闸门：只写"未启用"的话，插件关着时这里显示
         // "3 条"，用户会以为在用库 —— 而实际走的是模型。摘要的作用就是说真话。
-        // 「多发三条」也要看真的填了几条：三条全空时引擎会退回库，摘要不能停留在"三条"。
+        // 「多发」也要看真的填了几条：五条全空时引擎会退回库，摘要不能停留在"五条"。
         val multiFilled = config.greetingMultiLines.count { it.isNotBlank() }
         val greet = when {
             !config.feature(Feature.GREETING) -> "插件关着（走模型）"
             !config.greetingEnabled -> "未启用"
-            config.greetingMulti && multiFilled > 0 -> "三条 · ${multiFilled} 已填"
+            // 写「已填几条/共几条」而不是写死「五条」：用户填了两条时看到「五条」
+            // 会以为程序还要再发三条 —— 实际是填几条发几条。
+            config.greetingMulti && multiFilled > 0 ->
+                "多发 · ${multiFilled}/${AppConfig.GREETING_MULTI_SLOTS} 条"
             config.greetingLines.isEmpty() -> "库空（走模型）"
             else -> "${config.greetingLines.size} 条"
         }
