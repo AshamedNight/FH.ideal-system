@@ -749,6 +749,14 @@ else
 fi
 
 echo
+say "== 64. 人设模板 V2 扩展字段 / 轻量关系分寸 / 上下文扩容 =="
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_persona_v2.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
+echo
 say "== 65. 44 秒静默：是代码卡住，还是进程被系统限速 =="
 # 真机（OPPO R15 / ColorOS 7.1）面板只剩四行：已点发送（979,1802）→ 3 秒后确认 →
 # 对方插话 → 然后 44 秒一行都没有。发送本身是好的，问题在那 44 秒 ——

@@ -240,7 +240,7 @@ object SessionStore {
         pkg: String,
         peer: String,
         now: Long = System.currentTimeMillis(),
-        limit: Int = 6,
+        limit: Int = 10,
     ): List<String> {
         if (pkg.isBlank() || peer.isBlank()) return emptyList()
         val db = open(ctx) ?: return emptyList()
@@ -311,21 +311,24 @@ object SessionStore {
         runCatching {
             db.beginTransaction()
             try {
-                // first_seen 必须**先读再写**：CONFLICT_REPLACE 是"删了重插"，
-                // 不带上这一列就会把首次时间重置成 0，于是"你们聊了多久"永远是"今天"。
-                val firstSeen = runCatching {
+                // first_seen 与 msg_count 必须**先读再写**：CONFLICT_REPLACE 是"删了重插"，
+                // 不带上 first_seen 会重置首次时间；不取 maxOf(prevMsgCount, turns.size) 则重启后
+                // 屏幕只剩几条时会把累计聊天深度倒退回新号，关系阶段判断也会跟着倒退。
+                val prev = runCatching {
                     db.query(
-                        "sessions", arrayOf("first_seen"), "pkg=? AND peer=?",
+                        "sessions", arrayOf("first_seen", "msg_count"), "pkg=? AND peer=?",
                         arrayOf(pkg, peer), null, null, null,
-                    ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
-                }.getOrDefault(0L).let { if (it > 0L) it else now }
+                    ).use { c -> if (c.moveToFirst()) c.getLong(0) to c.getInt(1) else 0L to 0 }
+                }.getOrDefault(0L to 0)
+                val firstSeen = if (prev.first > 0L) prev.first else now
+                val mergedCount = maxOf(prev.second, turns.size)
                 db.insertWithOnConflict(
                     "sessions", null,
                     ContentValues().apply {
                         put("pkg", pkg)
                         put("peer", peer)
                         put("last_active", now)
-                        put("msg_count", turns.size)
+                        put("msg_count", mergedCount)
                         put("first_seen", firstSeen)
                     },
                     SQLiteDatabase.CONFLICT_REPLACE,
@@ -516,7 +519,63 @@ object SessionStore {
         else -> "$days 天前"
     }
 
+    /**
+     * 轻量关系阶段判定（初识 / 渐熟 / 熟人）。
+     *
+     * 只看两个客观数字（累计消息条数 + 认识天数），不搞主观好感度打分：
+     * - 读不到昵称（peer 空）返回空串，绝不瞎猜；
+     * - 初识（≤8 条且认识不足 2 天）→ "newbie"（压住刚认识就自来熟喊哥们）；
+     * - 熟人（≥26 条或认识满 3 天）→ "close"（放开接梗吐槽、分享日常）；
+     * - 其余 → "familiar"（比初识放松，自然聊但不越界）。
+     */
+    fun relationStage(
+        ctx: Context,
+        pkg: String,
+        peer: String,
+        currentTurns: Int = 0,
+        now: Long = System.currentTimeMillis(),
+    ): String {
+        if (pkg.isBlank() || peer.isBlank()) return ""
+        val db = open(ctx) ?: return classifyStage(currentTurns, 0)
+        val row = runCatching {
+            db.query(
+                "sessions", arrayOf("first_seen", "last_active", "msg_count"), "pkg=? AND peer=?",
+                arrayOf(pkg, peer), null, null, null,
+            ).use { c ->
+                if (c.moveToFirst()) Triple(c.getLong(0), c.getLong(1), c.getInt(2)) else null
+            }
+        }.getOrNull()
+        val msgCount = maxOf(row?.third ?: 0, currentTurns)
+        val first = when {
+            row == null -> 0L
+            row.first > 0L -> row.first
+            else -> row.second
+        }
+        val firstDays = if (first > 0L) ((now - first).coerceAtLeast(0L) / DAY_MS).toInt() else 0
+        return classifyStage(msgCount, firstDays)
+    }
+
+    /** 纯规则分档（脱离 SQLite，方便离线校验脚本直接对齐）。 */
+    fun classifyStage(msgCount: Int, firstSeenDays: Int): String = when {
+        msgCount <= 0 && firstSeenDays <= 0 -> "newbie"
+        msgCount >= STAGE_CLOSE_TURNS || firstSeenDays >= STAGE_CLOSE_DAYS -> "close"
+        msgCount <= STAGE_NEWBIE_MAX_TURNS && firstSeenDays < STAGE_FAMILIAR_DAYS -> "newbie"
+        else -> "familiar"
+    }
+
+    private const val STAGE_NEWBIE_MAX_TURNS = 8
+    private const val STAGE_FAMILIAR_DAYS = 2
+    private const val STAGE_CLOSE_TURNS = 26
+    private const val STAGE_CLOSE_DAYS = 3
     private const val DAY_MS = 86_400_000L
+
+    /**
+     * 同一条细节两次提起之间的最短间隔。
+     *
+     * 一天。见 [takeDetail] 的注释 —— 这个数决定了"记得"和"唠叨"的分界：
+     * 隔天问「阿姨血压怎么样了」是关心，隔十分钟问是机器人。
+     */
+    private const val DETAIL_COOLDOWN_MS = DAY_MS
 
     /**
      * 某个人的**全部**事实（不过滤置信度）。
@@ -925,6 +984,22 @@ object SessionStore {
      *
      * 挑的是**当天之前说的**（`created_at <= now - 6 小时`）：她五分钟前刚说的事，
      * 现在再问"怎么样了"就是复读，不是记得。
+     *
+     * ## 冷却 24 小时，而不是"用过就永久作废"
+     *
+     * 原先的判据是 `used_at=0` —— 一条细节被取出来一次，[markDetailUsed] 一标，
+     * **永远不再给**。规则本身没错（同一条别反复问），但它把"被取出来"当成了
+     * "已经问成功了"，而这两件事经常不相等：
+     *
+     * - 取出来之后这条回复被用户改掉了、或者根本没发；
+     * - 或者只是模棱两可地提了一句，对方没接，等于没问成。
+     *
+     * 于是"我妈的血压"这种真正值得长期惦记的事，一次性消耗完就再也想不起来了 ——
+     * 而这正是用户说的「聊长了会忘记之前说过的事实」里最刺眼的部分：
+     * 不是窗口太短，是**记住了又被扔掉**。
+     *
+     * 改成 `used_at <= now - 24h` 之后，同一条细节一天最多被提一次。
+     * 真人也是这样：隔天问一句"阿姨血压怎么样了"是关心，一天问三遍是骚扰。
      */
     fun takeDetail(
         ctx: Context,
@@ -934,11 +1009,12 @@ object SessionStore {
     ): Detail? {
         if (pkg.isBlank() || peer.isBlank()) return null
         val db = open(ctx) ?: return null
+        val cooldown = now - DETAIL_COOLDOWN_MS
         return runCatching {
             db.query(
                 "details", arrayOf("id", "text"),
-                "pkg=? AND peer=? AND used_at=0 AND created_at<=?",
-                arrayOf(pkg, peer, (now - 6L * 3_600_000L).toString()),
+                "pkg=? AND peer=? AND (used_at=0 OR used_at<=?) AND created_at<=?",
+                arrayOf(pkg, peer, cooldown.toString(), (now - 6L * 3_600_000L).toString()),
                 null, null, "RANDOM()", "1",
             ).use { c -> if (c.moveToFirst()) Detail(c.getLong(0), c.getString(1)) else null }
         }.getOrNull()

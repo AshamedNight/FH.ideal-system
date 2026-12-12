@@ -175,6 +175,8 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
          * 平台闸门、边界、禁忌词照旧生效。
          */
         greetingPart: Int = -1,
+        /** 当前关系阶段（"newbie" / "familiar" / "close" / ""），放 user 段不破前缀缓存。 */
+        relationStage: String = "",
     ): Outcome {
         traceBuffer.clear()
 
@@ -302,6 +304,7 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
             detail = detail,
             recap = recap,
             greetingPart = greetingPart,
+            relationStage = relationStage,
         )
         val draftRes = when (result) {
             is ReplyEngine.Result.Blocked -> {

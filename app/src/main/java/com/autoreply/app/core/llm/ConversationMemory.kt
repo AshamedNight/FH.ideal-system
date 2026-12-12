@@ -26,11 +26,20 @@ import java.util.LinkedHashMap
  */
 object ConversationMemory {
 
-    /** 每个会话最多记多少条。40 条够覆盖一次完整对话，也压得住内存。 */
-    private const val MAX_TURNS = 40
+    /**
+     * 每个会话最多记多少条。
+     *
+     * 40 → 60（2026-12-07）→ 120（2026-12-12）：社交短句常连发 2~3 条气泡，
+     * 60 条在高频连发下实际不到 20 轮来回就满溢，最早那批滚出屏幕后再也读不回来。
+     *
+     * 120 条可覆盖 40~60 轮真实对话，大于 ReplyEngine 的原样窗口(50) + 更早摘要(50) = 100 条，
+     * 留出 20 条余量缓冲不对称连发。
+     * 内存代价：120 条 × 48 会话 × 平均 20 字 ≈ 230KB，完全无负担。
+     */
+    private const val MAX_TURNS = 120
 
-    /** 只留最近 32 个会话，聊过的人多了不至于一直涨。 */
-    private const val MAX_SESSIONS = 32
+    /** 只留最近 48 个会话，同时聊多人也不容易挤掉当天早上的对话。 */
+    private const val MAX_SESSIONS = 48
 
     /** 读降级平台（他趣/觅友）记忆有效期：有昵称 30 分钟，无昵称 15 分钟防串人。 */
     private const val FALLBACK_NAMED_TTL_MS = 30 * 60_000L
@@ -45,10 +54,10 @@ object ConversationMemory {
     /**
      * 尾部对齐最多比几条。
      *
-     * 为什么是 6 而不是"全部"：长对话里同一句话（"在吗""怎么说"）会被说好几次，
+     * 为什么是 8 而不是"全部"：长对话里同一句话（"在吗""怎么说"）会被说好几次，
      * 比得越长越容易对齐到更早的那一次，于是中间的几条被当成"已经有了"漏掉。
      */
-    private const val OVERLAP_MAX = 6
+    private const val OVERLAP_MAX = 8
 
     /** 按访问顺序淘汰的 LRU。key = 包名 + 会话昵称。 */
     private val sessions = LinkedHashMap<String, MutableList<Turn>>(16, 0.75f, true)

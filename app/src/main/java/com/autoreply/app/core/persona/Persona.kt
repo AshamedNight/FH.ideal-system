@@ -70,6 +70,115 @@ data class DialogueTurn(val fromOther: Boolean, val text: String)
 data class Dialogue(val scene: String = "", val turns: List<DialogueTurn>)
 
 /**
+ * 这个人的「声音」：听完先冒哪一句、句尾爱带什么语气词、打字什么习惯。
+ *
+ * ## 为什么单列，而不是继续用 tone
+ *
+ * [Tone.emotion] 是**强度**（0~100 的旋钮），所有角色共用同一套"该惊讶就啊？"的
+ * 通用反应表 —— 于是两个人设说出来是同一个味道，用户的原话是"模仿程度一般"。
+ * 强度之外还缺一样东西：**这个人用哪个词表达那种强度**。
+ * 小张是「我靠」「咋啦」，小陈是「唉」「好家伙」—— 这是同一档情绪的两个不同的人。
+ *
+ * 三段的用途各不相同，且都要求"具体到词"，不写形容词：
+ * - [reactions]：口头反应，4~6 个。进提示词时写成"从这几个里挑，别每条都用同一个"。
+ * - [particles]：句尾语气词。**一条最多一个**，堆起来就假。
+ * - [typing]：打字习惯（连发短句 / 不带句号 / 爱用省略号）。一句话，具体。
+ *
+ * 全部留空 = 回落到通用反应表（见 [Emotion.systemBlock]），
+ * 所以老人设不加这一段也不会坏 —— 只是它得不到"有人味"那部分增益。
+ */
+data class Voice(
+    val reactions: List<String> = emptyList(),
+    val particles: List<String> = emptyList(),
+    val typing: String = "",
+)
+
+/**
+ * 这个人的**情绪反应方式**：高兴、烦、委屈、累的时候各是什么样。
+ *
+ * ## 为什么 [Voice] 之外还要这一段
+ *
+ * [Voice] 给的是「用哪个词」（我靠 / 咋啦 / 唉），这一段给的是「她碰上这件事是什么反应」。
+ * 两者缺一不可，而且是两件事：
+ *
+ * - 只给词表：模型知道她爱说「我靠」，但不知道她被气到是憋着还是会直接说，
+ *   于是套一句「我靠」上去，情绪的形状还是通用的。
+ * - 只给反应方式：模型知道她「先自己消化」，但说出来的词还是那句「啊？真的假的」。
+ *
+ * 用户的原话是「缺少情绪」。往下一层看，缺的不是强度也不是词，
+ * 是**这个人被冒犯时的处理方式**——真人跟真人的区别，一半在脾气，不在口头禅。
+ *
+ * 四个字段对齐 [Emotion.Mood] 的四种有情绪的情形，刻意不写「无情绪」：
+ * 中性没有反应方式可言。全部留空 = 不渲染这一段，老人设行为不变。
+ *
+ * 写的时候只写行为，**不写台词**。写「她会说『谁说不是呢』」会让模型原样搬；
+ * 写「先停一下，再直接说哪不对」它才学得会。
+ */
+data class EmotionPattern(
+    /** 听到好事、心情好的时候 */
+    val happy: String = "",
+    /** 生气、烦、被冒犯的时候 */
+    val annoyed: String = "",
+    /** 委屈、难受、被戳到的时候 */
+    val sad: String = "",
+    /** 累、忙、没睡的时候 */
+    val tired: String = "",
+) {
+    /** 有没有内容。全空就不渲染，避免提示词里多一个空的标题。 */
+    fun hasAny(): Boolean =
+        happy.isNotBlank() || annoyed.isNotBlank() || sad.isNotBlank() || tired.isNotBlank()
+
+    /** 渲染成「高兴：…」这样的行。顺序固定，前缀缓存才不会因为重排失效。 */
+    fun render(): List<String> = buildList {
+        if (happy.isNotBlank()) add("高兴、听到好事时：${happy.trim()}")
+        if (annoyed.isNotBlank()) add("生气、被冒犯时：${annoyed.trim()}")
+        if (sad.isNotBlank()) add("委屈、难受时：${sad.trim()}")
+        if (tired.isNotBlank()) add("累、忙、没睡时：${tired.trim()}")
+    }
+}
+
+/**
+ * 话题冷热开关：聊什么会明显来劲，聊什么会兴致缺缺。
+ *
+ * 解决的问题：模型容易对对方抛来的所有话题都保持同一档热情（像客服）。
+ * 真人聊天是有起伏的 —— 聊到自己感兴趣的点话变多、主动接梗；
+ * 聊到无感或反感的话题话变短、敷衍或顺势绕开。
+ * 全部留空 = 不渲染，老人设行为不变。
+ */
+data class TopicHeat(
+    /** 聊到这些话题会明显来劲（话变多、愿意分享细节或接梗） */
+    val hot: List<String> = emptyList(),
+    /** 聊到这些话题会兴致缺缺（话变短、不展开或轻描淡写带过） */
+    val cold: List<String> = emptyList(),
+) {
+    fun hasAny(): Boolean = hot.isNotEmpty() || cold.isNotEmpty()
+}
+
+/**
+ * 关系阶段分寸（初识 / 渐熟 / 熟人）。
+ *
+ * 只存三句行为分寸，不搞复杂好感度算式。运行期由 [com.autoreply.app.core.memory.SessionStore]
+ * 根据累计消息数和相识天数自动判档，只把命中的那一档放进 user 提示词 ——
+ * 这样既能解决「刚认识就喊哥们、聊了三天还像陌生人」，又不破坏 system 的前缀缓存。
+ * 留空时自动回落到通用默认分寸。
+ */
+data class RelationshipStages(
+    /** 刚认识前几轮的分寸（客气慢热、不自来熟） */
+    val newbie: String = "",
+    /** 聊了一阵子、开始熟络后的分寸 */
+    val familiar: String = "",
+    /** 聊了很多轮或跨天多次聊后的老熟人分寸 */
+    val close: String = "",
+) {
+    fun forStage(stage: String): String = when (stage) {
+        "newbie" -> newbie.trim()
+        "familiar" -> familiar.trim()
+        "close" -> close.trim()
+        else -> ""
+    }
+}
+
+/**
  * 人设。**结构化，不是一段 prompt。**
  *
  * 这么拆的理由：一段 prompt 没法校验、没法局部改、出错时不知道是哪句导致的。
@@ -141,6 +250,41 @@ data class Persona(
      * 进 system 提示词时按固定顺序渲染、绝不打乱，确保上游 Prefix Cache 稳定命中。
      */
     val dialogues: List<Dialogue> = emptyList(),
+
+    /**
+     * 这个人的声音细节（口头反应 / 语气词 / 打字习惯）。**留空等于没有**，
+     * 情绪层会回落到通用反应表 —— 老人设不写这一段也不会坏。
+     */
+    val voice: Voice = Voice(),
+
+    /**
+     * 情绪反应方式（高兴/生气/委屈/累各自什么表现）。留空等于没有 —— 不渲染这段，
+     * 回落到 [Emotion.systemBlock] 的通用写法，老人设一个字节都不变。
+     */
+    val emotionPattern: EmotionPattern = EmotionPattern(),
+
+    /**
+     * 核心张力 / 人物反差（1~2 句话）。
+     *
+     * 简历式 identity 容易让模型说得平；点出人物身上最真实的一组反差
+     * （例如「对外客气慢热 ↔ 熟了之后嘴贫直爽」），语气就立起来了。
+     * 留空不渲染，老人设行为不变。
+     */
+    val coreTension: String = "",
+
+    /**
+     * 分场景应对策略与话术包装（4~6 条，写做法不写死台词）。
+     *
+     * 说明碰到常见社交节点（被催加微信/见面、被夸、被敷衍、不想答隐私、想关心对方）时，
+     * 这个人习惯怎么接、怎么挡、怎么包装真实意图。留空不渲染。
+     */
+    val strategies: List<String> = emptyList(),
+
+    /** 话题冷热开关（聊什么来劲 / 聊什么冷下来）。留空不渲染。 */
+    val topicHeat: TopicHeat = TopicHeat(),
+
+    /** 关系阶段分寸（初识 / 渐熟 / 熟人）。按当前会话阶段只取命中那一档进 user 提示词。 */
+    val relationshipStages: RelationshipStages = RelationshipStages(),
 ) {
 
     /**
@@ -238,6 +382,12 @@ data class Persona(
                 stories = o.optJSONArray("stories").toStringList(),
                 humor = o.optJSONArray("humor").toStringList(),
                 dialogues = o.optJSONArray("dialogues").toDialogues(),
+                voice = o.optJSONObject("voice").toVoice(),
+                emotionPattern = o.optJSONObject("emotion_pattern").toEmotionPattern(),
+                coreTension = o.optString("core_tension", "").trim(),
+                strategies = o.optJSONArray("strategies").toStringList(),
+                topicHeat = o.optJSONObject("topic_heat").toTopicHeat(),
+                relationshipStages = o.optJSONObject("relationship_stages").toRelationshipStages(),
             )
         } catch (e: Exception) {
             null
@@ -292,6 +442,42 @@ data class Persona(
                 }
                 if (turns.isEmpty()) null else Dialogue(scene, turns)
             }
+        }
+
+        private fun org.json.JSONObject?.toVoice(): Voice {
+            this ?: return Voice()
+            return Voice(
+                reactions = optJSONArray("reactions").toStringList(),
+                particles = optJSONArray("particles").toStringList(),
+                typing = optString("typing", "").trim(),
+            )
+        }
+
+        private fun org.json.JSONObject?.toEmotionPattern(): EmotionPattern {
+            this ?: return EmotionPattern()
+            return EmotionPattern(
+                happy = optString("happy", "").trim(),
+                annoyed = optString("annoyed", "").trim(),
+                sad = optString("sad", "").trim(),
+                tired = optString("tired", "").trim(),
+            )
+        }
+
+        private fun org.json.JSONObject?.toTopicHeat(): TopicHeat {
+            this ?: return TopicHeat()
+            return TopicHeat(
+                hot = optJSONArray("hot").toStringList(),
+                cold = optJSONArray("cold").toStringList(),
+            )
+        }
+
+        private fun org.json.JSONObject?.toRelationshipStages(): RelationshipStages {
+            this ?: return RelationshipStages()
+            return RelationshipStages(
+                newbie = optString("newbie", "").trim(),
+                familiar = optString("familiar", "").trim(),
+                close = optString("close", "").trim(),
+            )
         }
 
         private const val DEFAULT_IDENTITY = """你是一个真实的人在手机上聊天。

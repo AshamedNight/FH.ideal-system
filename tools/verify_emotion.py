@@ -17,6 +17,7 @@
 """
 import re
 import sys
+import json
 from pathlib import Path
 
 KT = Path("app/src/main/java/com/autoreply/app/core/persona/Emotion.kt")
@@ -130,10 +131,119 @@ def main():
         ("喊累/难受时不提问", "Emotion.needsComfort(mood)" in eng),
         ("recap 进了 buildUser", "if (recap.isNotBlank())" in eng),
         ("分档边界 35/69", ("lv <= 35" in src) and ("lv <= 69" in src)),
+        # 情绪层原来只吃 tone.emotion（强度），反应词表全体共用 → 两个人设一个味道。
+        # 现在三个参数必须齐全：强度、声音、脾气，少一个就是"写了字段没人读"。
+        ("情绪层三个参数都传了（强度/声音/脾气）",
+         re.search(r"Emotion\.systemBlock\(\s*persona\.tone\.emotion,\s*persona\.voice,\s*persona\.emotionPattern\s*\)", eng) is not None),
+        # 传进去还不够，得真的渲染出来 —— 否则字段在，提示词里一个字都没有（静默失效）。
+        ("脾气真的渲染进了 system 文本", "pattern.render()" in src and "pattern.hasAny()" in src),
     ]
     for desc, cond in checks:
         ok = cond and ok
         print(("  ✓ " if cond else "  ✗ ") + "接缝：" + desc)
+
+    # ---- 两个人设的声音必须真的不一样 ----
+    # 用户的原话是「目前模仿的程度还是一般」—— 而曾经所有角色共用一套反应词，
+    # 强度对了、人没变。这一条直接钉住"不许再回到同一个味道"。
+    personas_dir = Path("app/src/main/assets/personas")
+    voices = {}
+    corpora = {}
+    patterns = {}
+    banned_says = []
+    for p in sorted(personas_dir.glob("*.json")):
+        try:
+            obj = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            ok = fail(f"{p.name} 不是合法 JSON")
+            continue
+        v = obj.get("voice") or {}
+        voices[p.stem] = [x for x in (v.get("reactions") or []) if isinstance(x, str) and x.strip()]
+        # 脾气：四档里至少要有三档写了东西。缺一档意味着"她碰上那种事没反应"，
+        # 模型就会拿通用反应填上去 —— 那正是这一段要治的病。
+        ep = obj.get("emotion_pattern") or {}
+        patterns[p.stem] = {k: (ep.get(k) or "").strip()
+                            for k in ("happy", "annoyed", "sad", "tired")}
+        # 这个人自己的语料：few_shot 的答案 + dialogues 里 role=self 的句子
+        # + tone.catchphrases（口头禅是人设作者写进规格里的，算有出处）
+        corpus = " ".join((e.get("a") or "") for e in (obj.get("few_shot") or []))
+        for dl in obj.get("dialogues") or []:
+            for t in dl.get("turns") or []:
+                if (t.get("role") or "") == "self":
+                    corpus += " " + (t.get("text") or "")
+        corpus += " " + " ".join(
+            x for x in ((obj.get("tone") or {}).get("catchphrases") or []) if isinstance(x, str)
+        )
+        corpora[p.stem] = corpus
+        # never_say 里的引号有两种：禁止词（「亲」「宝」）是合法的，
+        # 整句示范（「不知道唉，我不是济南人唉」）会被模型当模板照抄 —— 后者必须抓。
+        # 区分口径：引号内出现标点且够长，就是一句话，不是词。
+        for idx, rule in enumerate(obj.get("never_say") or [], 1):
+            if not isinstance(rule, str):
+                continue
+            bad = [q for q in re.findall(r"「([^」]+)」", rule)
+                   if len(q) >= 8 and re.search(r"[，。！？；]", q)]
+            for q in bad:
+                banned_says.append(f"{p.stem} never_say 第{idx}条：{q}")
+        voices[p.stem + "\u0000parts"] = [x for x in (v.get("particles") or []) if isinstance(x, str) and x.strip()]
+
+    for name, rs in list(voices.items()):
+        if name.endswith("\u0000parts"):
+            continue
+        cond = len(rs) >= 4
+        ok = cond and ok
+        print(("  ✓ " if cond else "  ✗ ") + f"voice：{name} 有 {len(rs)} 个自己的反应词" +
+              ("" if cond else "（少于 4 个，模型会挑不出花样，退回通用腔）"))
+        # 词必须有出处：写一个这个人从没说过的话，模型会当成"通用反应词"用，
+        # 结果又回到所有人都一样的腔调 —— 那正是这一段要治的病。
+        corpus = corpora.get(name, "")
+        stray = [w for w in rs if w not in corpus]
+        cond2 = not stray
+        ok = cond2 and ok
+        print(("  ✓ " if cond2 else "  ✗ ") + f"voice：{name} 的反应词都能在他自己的语料里找到" +
+              ("" if cond2 else f"（这几个没出现过：{'、'.join(stray)}）"))
+
+    if len([k for k in voices if not k.endswith("\u0000parts")]) >= 2:
+        dup = False
+        names = [k for k in voices if not k.endswith("\u0000parts")]
+        for i in range(len(names)):
+            for j in range(i + 1, len(names)):
+                a, b = set(voices[names[i]]), set(voices[names[j]])
+                if a and a == b:
+                    dup = True
+                    ok = fail(f"{names[i]} 和 {names[j]} 的反应词完全一样")
+        if not dup:
+            print("  ✓ voice：各人设的反应词互不相同")
+
+    # ---- 脾气必须写全，且两个人不能一个脾气 ----
+    for name, ep in patterns.items():
+        filled = [k for k, v in ep.items() if v]
+        cond = len(filled) >= 3
+        ok = cond and ok
+        print(("  ✓ " if cond else "  ✗ ") + f"emotion_pattern：{name} 写了 {len(filled)}/4 档" +
+              ("" if cond else f"（缺：{'、'.join(k for k in ep if k not in filled)}）"))
+        # 写台词（带「」引号）会被模型原样搬进输出，这一步只想要行为描述。
+        quoted = [k for k, v in ep.items() if "「" in v]
+        cond2 = not quoted
+        ok = cond2 and ok
+        print(("  ✓ " if cond2 else "  ✗ ") + f"emotion_pattern：{name} 写的是行为不是台词" +
+              ("" if cond2 else f"（{'、'.join(quoted)} 里带了引号台词，会被照抄）"))
+
+    if len(patterns) >= 2:
+        names = list(patterns)
+        same = False
+        for i in range(len(names)):
+            for j in range(i + 1, len(names)):
+                if patterns[names[i]] == patterns[names[j]]:
+                    same = True
+                    ok = fail(f"{names[i]} 和 {names[j]} 的脾气一模一样")
+        if not same:
+            print("  ✓ emotion_pattern：各人设的脾气互不相同")
+
+    # ---- never_say 只写规矩，不写"可以这么说"的示范句 ----
+    cond = not banned_says
+    ok = cond and ok
+    print(("  ✓ " if cond else "  ✗ ") + "never_say：引号里只有禁用词，没有整句示范" +
+          ("" if cond else "（这几处会被模型当模板抄进输出）：\n      " + "\n      ".join(banned_says)))
 
     # ---- 破功检测放宽：一个感叹号/四个哈不许再被判破功 ----
     style = Path("app/src/main/java/com/autoreply/app/core/llm/ReplyEngine.kt").read_text(encoding="utf-8")

@@ -11,8 +11,8 @@ ConversationMemory.merge 的算法复刻 + 场景验证。
 改那边时记得同步改这里，否则这个脚本会变成假的"已通过"。
 """
 
-MAX_TURNS = 40
-OVERLAP_MAX = 6
+MAX_TURNS = 120
+OVERLAP_MAX = 8
 
 
 class Turn:

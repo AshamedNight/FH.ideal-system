@@ -3,20 +3,20 @@
   "max_chars": 35,
   "personas": {
     "小张（淄博）": {
-      "samples": 49,
-      "len_mean": 15.8,
+      "samples": 64,
+      "len_mean": 14.02,
       "len_median": 13,
       "len_p90": 26,
       "len_max": 37,
-      "q_pct": 20.41,
-      "mood_per100": 4.65,
-      "emoji_pct": 4.08,
-      "exclaim_pct": 2.04,
+      "q_pct": 23.44,
+      "mood_per100": 4.57,
+      "emoji_pct": 3.12,
+      "exclaim_pct": 3.12,
       "wave_pct": 0.0,
       "ellipsis_pct": 0.0,
       "period_pct": 0.0,
-      "burst_single_pct": 50.0,
-      "burst_max_run": 2,
+      "burst_single_pct": 68.18,
+      "burst_max_run": 3,
       "moods": {
         "TIRED": 2,
         "ANNOYED": 1,
@@ -27,20 +27,20 @@
       },
       "ooc_dirty": 0
     },
-    "小陈大夫": {
-      "samples": 57,
-      "len_mean": 12.68,
+    "小陈同学": {
+      "samples": 66,
+      "len_mean": 13.38,
       "len_median": 12,
-      "len_p90": 23,
+      "len_p90": 26,
       "len_max": 36,
-      "q_pct": 31.58,
-      "mood_per100": 3.6,
-      "emoji_pct": 3.51,
-      "exclaim_pct": 1.75,
+      "q_pct": 30.3,
+      "mood_per100": 3.51,
+      "emoji_pct": 3.03,
+      "exclaim_pct": 1.52,
       "wave_pct": 0.0,
       "ellipsis_pct": 0.0,
       "period_pct": 0.0,
-      "burst_single_pct": 21.43,
+      "burst_single_pct": 23.53,
       "burst_max_run": 2,
       "moods": {
         "TIRED": 4,
@@ -48,7 +48,7 @@
         "SAD": 1,
         "HAPPY": 1,
         "COLD": 1,
-        "NEUTRAL": 24
+        "NEUTRAL": 28
       },
       "ooc_dirty": 0
     }

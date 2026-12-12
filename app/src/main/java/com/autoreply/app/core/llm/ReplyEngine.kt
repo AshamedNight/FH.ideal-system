@@ -153,6 +153,11 @@ class ReplyEngine(
          * 那是 platform 层的事。这里只负责"按给定的序号填一条"。
          */
         greetingPart: Int = -1,
+        /**
+         * 当前关系阶段（"newbie" / "familiar" / "close" / ""）。
+         * 来自 [com.autoreply.app.core.memory.SessionStore.relationStage]，只放 user 段不破缓存。
+         */
+        relationStage: String = "",
     ): Result {
         if (turns.isEmpty()) {
             return Result.Blocked("没有对话消息")
@@ -224,11 +229,14 @@ class ReplyEngine(
         }
 
         if (greetAllowed && !iSaidAlready && peerOpenedWithGreeting) {
-            // ---- 多发开场白：用户自己写的第一/二/三条，按顺序一条一条填 ----
+            // ---- 多发开场白：用户自己写的第一…五条，按顺序一条一条填 ----
             //
-            // 优先级高于开场白库：勾了「多发」就是明确要用这三条。
+            // 优先级高于开场白库：勾了「多发」就是明确要用这几条。
             // 依然遵守"一条一条来"—— 这里只决定要发哪几句，
             // 什么时候填第二条由 DraftQueue + 发送检测决定，绝不连发。
+            // **填几条发几条**：`multiFilled` 先把空行和填不上的滤掉，
+            // greetingTotal 用过滤后的条数 —— 所以只填两条就真的只有两条，
+            // 不会因为"五格里空了三格"而把空串也排进队列。
             if (config.greetingMulti) {
                 val filled = multiFilled(peer, echo)
                 if (filled.isNotEmpty()) {
@@ -245,7 +253,7 @@ class ReplyEngine(
                         greetingIndex = 0,
                     )
                 }
-                // 三条全空或全填不上 → 往下走库 / 模型，别让用户对着空白卡住
+                // 全空或全填不上 → 往下走库 / 模型，别让用户对着空白卡住
             }
 
             // 用户自己配的库优先。
@@ -421,10 +429,10 @@ class ReplyEngine(
         // 原生多轮的历史：合并连续同向气泡 → 纯对话 → user/assistant 交替。
         // 只放原文，不放任何规则（规则在 tail 的那条 user 里）——
         // 让模型以自己的身份延续，而不是读一份"转述的聊天记录"。
-        val history = buildHistory(turns)
+        val history = buildHistory(turns.takeLast(CONTEXT_TURNS + OLDER_TURNS))
         val baseUser = buildUser(
             turns, burst, facts, askMode, followup, goodReplies, reengage, recall, shortTurn, detail,
-            recap,
+            recap, relationStage,
         )
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
@@ -527,7 +535,21 @@ class ReplyEngine(
                     reengage,
                     peerUsedEmoji = peerHasEmoji,
                 )
-                if ((needAsk || slop != null) && !reinforced) {
+                // 把平台的运营话当聊天内容接 —— 2026-12-12 真机那句
+                // 「在呢，缘分小助手是给你派对象的那种吗」就是它。
+                //
+                // 上下文那头已经不再递平台的名字（见 [ASSISTANT_TURN_TEXT]），可
+                // 模型仍会自己联想出「金币」「热聊话题」「回赠礼物」这些词（人设里、
+                // 历史里都可能有），而这类话一出口就是**平台客服**的语气，不是在跟人聊天。
+                // 所以生成后再验一遍：命中就重写，重写完还命中就不发（宁可这一轮空着，
+                // 也不要在对方那儿留下"这人怎么知道我送了多少金币"）。
+                //
+                // 例外：**对方自己说过这个词**（真人在聊"红包"、"积分"）时允许接，
+                // 否则连正常的话题都会被判死。代发招呼不算"对方说"——
+                // 它的文本是平台写的标签，正是要拦的那类。
+                val peerSaid = if (last != null && !last.fromAssistant) last.text else ""
+                val jargon = platformJargonOf(text, peerSaid)
+                if ((needAsk || slop != null || jargon != null) && !reinforced) {
                     reinforced = true
                     reinforceTail = buildString {
                         append("\n\n# 重写")
@@ -538,11 +560,31 @@ class ReplyEngine(
                             )
                         }
                         if (slop != null) {
-                            append("\n- 你上一条用了「$slop」，这次不要用这种句式。")
+                            // 跑题和"用了某个句式"的修法不是一回事：前者要它重新正面回答，
+                            // 后者要它换个说法。混成一句会写出「这次不要用这种句式」去修一个
+                            // 根本没有句式的毛病。
+                            if (slop.startsWith(OFF_TOPIC)) {
+                                append("\n- 你上一条没有回答对方问的那件事。这次第一句就正面回答它，答完再说明的。")
+                            } else {
+                                append("\n- 你上一条用了「$slop」，这次不要用这种句式。")
+                            }
+                        }
+                        if (jargon != null) {
+                            append(
+                                "\n- 你上一条提到了「$jargon」，那是这个 App 自己的东西" +
+                                    "（金币、礼物、热聊话题、小助手这类），不是在跟人聊天。" +
+                                    "把它整段删掉重写：只接对方说的那句人话，一个字都别碰平台的事。"
+                            )
                         }
                         append("\n意思可以不变，但要像真人发微信，别像在写总结。")
                     }
                     lastHit = REINFORCE
+                    continue
+                }
+                if (jargon != null) {
+                    // 两次都带着平台用语 → 这一轮不生成。上层会像"没写进去"那样往下走，
+                    // 不会把这句话发出去。
+                    lastHit = "提到平台机制「$jargon」"
                     continue
                 }
                 if (needAsk) {
@@ -643,6 +685,11 @@ class ReplyEngine(
         reengage: Boolean = false,
         peerUsedEmoji: Boolean = isEmojiOnly(lastOtherText) || EmojiTokens.containsEmoji(lastOtherText),
     ): String? {
+        // ⓪ 答非所问。只判「对方问的是一件答案可枚举的事」那四类（天气 / 吃 / 几点 / 睡觉），
+        //    判据与取舍全在 [Grounding] —— 宁可漏判：误伤会把一条好回复改坏，还要多花一次调用。
+        //    排在最前，是因为它比标点问题严重：标点错只是不够像人，跑题是答了句废话。
+        if (!reengage) Grounding.offTopic(text, lastOtherText)?.let { return it }
+
         // ① AI 套话 / 总结腔 / 客服腔
         if (NEGATION_FRAME.containsMatchIn(text)) return "不是…而是…这种总结腔"
         // 对偶 / 折中句式 —— 补 NEGATION_FRAME 的漏网。
@@ -716,6 +763,32 @@ class ReplyEngine(
             if (w == "机器人") BOT_SELF_EXPOSE.containsMatchIn(text) else text.contains(w)
         }
     }
+
+    /**
+     * 回复里出现了**这个 App 自己的东西**。
+     *
+     * 这些词在交友平台上是运营话术（充值、送礼、任务、亲密度），从"我"嘴里说出来，
+     * 对方听到的就不是一个刚认识的人，而是平台客服 / 一个用了脚本的号。
+     * 2026-12-12 真机：「在呢，缘分小助手是给你派对象的那种吗」。
+     *
+     * ## 为什么只收这些，不收「礼物」「红包」
+     *
+     * 那两个是**真人也会聊**的正常词（"过年给你发红包"）。收了就会把好句子
+     * 打回去重写，重写完还是可能带，白烧一次 token 还让语气变形。
+     * 这里只列"只有平台会这么说"的：小助手系、金币、积分、热聊话题、收益加成、
+     * 亲密度、爱情树、开宝箱、搭讪礼物、回赠礼物。
+     *
+     * @param peerSaid 对方（真人）这轮说的话。里面出现过的词**放行** ——
+     *   对方自己在聊"亲密度"的时候，接一句才是正常的。
+     */
+    private fun platformJargonOf(text: String, peerSaid: String): String? =
+        PLATFORM_JARGON.firstOrNull { w -> text.contains(w) && !peerSaid.contains(w) }
+
+    private val PLATFORM_JARGON = listOf(
+        "缘分小助手", "小助手", "缘分天使", "丘比特", "热聊话题", "热聊",
+        "收益加成", "金币", "积分", "宝箱", "爱情树", "亲密度",
+        "搭讪礼物", "回赠礼物",
+    )
 
     private val NEGATION_FRAME = Regex("""不是[^。！？\n]{1,14}[，,]\s*而是""")
 
@@ -884,6 +957,11 @@ class ReplyEngine(
 
     private fun buildSystem(persona: Persona, maxChars: Int): String = buildString {
         appendLine(persona.identity.trim())
+        if (persona.coreTension.isNotBlank()) {
+            appendLine()
+            appendLine("# 这个人身上的反差感")
+            appendLine(persona.coreTension.trim())
+        }
 
         // 注：「现在几点」和「说话风格（TalkStyle）」都放在 buildUser 里，不放这里。
         //
@@ -893,13 +971,13 @@ class ReplyEngine(
         appendLine()
         appendLine(persona.styleRules(maxChars))
 
-        // 情绪层。只用 tone.emotion 决定，不含任何随时间/对话变化的内容 ——
+        // 情绪层。只用 tone.emotion + voice 决定，不含任何随时间/对话变化的内容 ——
         // 同一个人设下这段永远一样，前缀缓存照样命中。
         //
         // 放在 styleRules **之后**：styleRules 管"多长、多正式"，这段管"有没有反应"，
         // 后者是更细的动作，紧跟着读才不会被前面的字数要求盖过去。
         appendLine()
-        appendLine(Emotion.systemBlock(persona.tone.emotion))
+        appendLine(Emotion.systemBlock(persona.tone.emotion, persona.voice, persona.emotionPattern))
 
         // 不重复提问。这条规则是固定的，不随对话变 —— 前缀缓存照样能命中。
         //
@@ -955,6 +1033,13 @@ class ReplyEngine(
             persona.rules.forEach { appendLine("- $it") }
         }
 
+        // 分场景策略与话术包装：讲"碰上常见情形怎么接/怎么挡"，不写死台词。
+        if (persona.strategies.isNotEmpty()) {
+            appendLine()
+            appendLine("# 碰到常见情形你的习惯做法")
+            persona.strategies.forEach { appendLine("- $it") }
+        }
+
         // 「他绝不会这样」——
         //
         // "像不像"常常不是缺他的特征，而是多了不属于他的腔调：客服腔、假热情、附和。
@@ -975,6 +1060,18 @@ class ReplyEngine(
             persona.opinions.forEach { appendLine("- $it") }
         }
 
+        // 话题冷热开关：让模型在不同话题上有明显的热情起伏，不再像客服一样对什么都均匀接话。
+        if (persona.topicHeat.hasAny()) {
+            appendLine()
+            appendLine("# 话题冷热（别对所有话题都用同一种热情）")
+            if (persona.topicHeat.hot.isNotEmpty()) {
+                appendLine("- 聊到这些会明显来劲、话变多：" + persona.topicHeat.hot.joinToString("；"))
+            }
+            if (persona.topicHeat.cold.isNotEmpty()) {
+                appendLine("- 聊到这些兴致缺缺、话变短或顺势绕开：" + persona.topicHeat.cold.joinToString("；"))
+            }
+        }
+
         // 生活碎片。**一次只挑一条**（在 user 段随机命中，见 buildUser），
         // 这里只给库存，不要求它每条都说 —— 每条都说就是"背简历"。
         if (persona.stories.isNotEmpty()) {
@@ -992,6 +1089,14 @@ class ReplyEngine(
         if (persona.fewShot.isNotEmpty()) {
             appendLine()
             appendLine("# 你平时说话的样例（模仿语感，不要照抄内容）")
+            // 这句是给"问天气答吃饭"补的另一道防线。
+            //
+            // 机理：样例是按主题排队给的，弱模型遇到没见过的输入会做最近邻照抄 ——
+            // 问「今天冷吗」命中「吃饭了吗」那一组，就答「还没，等会点外卖」。
+            // 语气完全对，语义完全不对，而它在字面上"很像这个人"。
+            // 明确说"样例不是答案库"，比共 30 多组样例之后再补一条规则更省事。
+            appendLine("- 样例只示范怎么说，不示范说什么。对方问的事样例里没有，就按实际情况答，")
+            appendLine("  不许把样例里的答案搬过去（问天气答成吃饭，就是这么错的）")
             // 全部给，**顺序固定**。
             //
             // 原先是 take(8)：用户填了 15 条，只有前 8 条生效 ——
@@ -1027,11 +1132,14 @@ class ReplyEngine(
         }
 
         appendLine()
-        // 这一条是实测出来的：对方说「你好」，模型十次有八次回「你好啊」——
-        // 语义上没错，但放出去就是模板感，而且十个会话的回复一模一样。
-        // 明确禁止复述开场白，并给出「往下走的动作」，比调 temperature 有效。
-        appendLine("不要复述对方刚说的话。对方说「你好」，就别只回「你好」「你好啊」，")
-        appendLine("带一点自己的信息，或者问一个具体的小问题，让话能往下聊。")
+        // 只留「不复述」这一半。
+        //
+        // 原文是「不要复述对方刚说的话。对方说「你好」，就别只回「你好」「你好啊」，
+        // 带一点自己的信息，或者问一个具体的小问题」。后半句写在全局，代价很具体：
+        // 对方**问了一件事**时，模型也在忙着"补充自己的信息"，那件事本身没人回答 ——
+        // 真机上的「对方问天气，回的是吃饭了」就是这么来的。
+        // 「打招呼要往下接」这个意图挪进 buildUser，只在对方确实是纯招呼时给。
+        appendLine("不要原样复述对方刚说过的话（照搬等于没接话）。")
 
         // 末尾提问的硬约束。**放在 system 最后一行**，在样例之后 ——
         // 样例全是"简短回复"的风格，模型模仿语感时最容易把提问丢掉
@@ -1044,7 +1152,17 @@ class ReplyEngine(
         appendLine("如果这条指令（用户消息）要求你结尾带一个问题，就**必须真的写出来**，")
         appendLine("不能只在心里想问、也不要用陈述句暗示。放在最后，一句，只问一个点。")
 
-        append("只输出你要说的那一句话。不要解释，不要加引号，不要说\"回复：\"。")
+        // 结尾这句原来写的是「只输出你要说的那一句话」。
+        //
+        // 它和上面的情绪层是**直接冲突**的：情绪层要求"先冒一句反应，再把内容接上"，
+        // 而"只输出一句话"把后半句堵死了 —— 模型只能二选一，选了内容就成了陈述句
+        // （用户说的"太正经、没情绪"），选了反应就成了「啊？」（用户说的"敷衍"）。
+        // 现在明确允许"一句里连着说"：前半句反应、后半句内容，仍是一条消息。
+        // 仍然禁止分行 —— 分行是 burst 模式专用的形状，不该在普通模式下出现。
+        append(
+            "只输出你要说的那一段话：前半句是反应、后半句是内容，连着写，但只能是一条消息。" +
+                "不要分行，不要解释，不要加引号，不要说\"回复：\"。"
+        )
     }
 
     /**
@@ -1138,6 +1256,23 @@ class ReplyEngine(
     }
 
     /**
+     * 平台代发招呼（`来自缘分小助手` 这类）在**模型可见文本**里的替身。
+     *
+     * 它本来就不是对方写的人话，只是平台在替对方递一句招呼。原来我们把它原样放进
+     * 上下文（`对方：来自缘分小助手`），指望一句「别评论这句话本身」压住 ——
+     * 压不住：2026-12-12 真机的回复是**「在呢，缘分小助手是给你派对象的那种吗」**。
+     * 模型没有别的可接，只能拿这几个字当话题。
+     *
+     * 换成一句中性的人话之后，"平台的名字"从头到尾不进上下文，它没法再评论、
+     * 也没法再拿它反问。判断"这是不是招呼"仍然靠 [Turn.fromAssistant]，与文本无关。
+     */
+    private val ASSISTANT_TURN_TEXT = "（对方打了个招呼）"
+
+    /** 一条 turn 在模型眼里的样子：代发招呼只说"打了个招呼"，不递平台的名字。 */
+    private fun ctxText(t: Turn): String =
+        if (t.fromAssistant) ASSISTANT_TURN_TEXT else t.text
+
+    /**
      * 这句话是不是「对方单发了一个表情」（无正文文字）。
      * 覆盖三类形态：① 读屏合成的 `[表情]`；② 平台方括号表情 `[微笑]`；③ 纯 Unicode 表情 `😂`。
      */
@@ -1190,7 +1325,7 @@ class ReplyEngine(
         val out = ArrayList<LlmClient.Message>()
         for (t in mergeConsecutive(turns)) {
             val role = if (t.fromOther) "user" else "assistant"
-            val text = t.text.trim()
+            val text = ctxText(t).trim()
             if (text.isEmpty()) continue
             if (out.isEmpty() && role == "assistant") continue
             val last = out.lastOrNull()
@@ -1225,6 +1360,8 @@ class ReplyEngine(
          * 但**只在真的聊过时才说**。见 SessionStore.recapLine。
          */
         recap: String = "",
+        /** 当前关系阶段（"newbie" / "familiar" / "close" / ""），放 user 末尾不破 system 缓存。 */
+        relationStage: String = "",
     ): String = buildString {
         // 现在几点。放这里而不是 system：system 变动会让整段缓存失效（见上面的注释）。
         // 模型自己没有时钟，不说的话它早上九点也在讲"刚下班"。
@@ -1247,7 +1384,7 @@ class ReplyEngine(
         ) {
             appendLine("# 注意")
             appendLine(
-                "你们已经在聊了，对方（或平台小助手）刚又发了一句招呼（「${lastOther.text.take(12)}」）。" +
+                "你们已经在聊了，对方刚又打了个招呼（就一句招呼，没有别的正文）。" +
                     "不要重新打招呼、不要自我介绍，像接着说那样回 —— " +
                     "「刚看到」「在呢」这类，或者直接接着刚才的话题。"
             )
@@ -1259,15 +1396,29 @@ class ReplyEngine(
         ) {
             // 首次收到**平台代发**的招呼。
             //
-            // 这条消息的原文只有「来自缘分小助手」这类标签（NodeQuery 只保留标签、
-            // 卡片上的平台文案一律不带），所以模型看到的一定不是一句人话。
-            // 不解释一句的话，它会去评论这几个字 —— 真机上就是「你也是小助手吗」。
+            // 这条在 NodeQuery 里只留来源标签（「来自缘分小助手」这类，卡片上的平台文案
+            // 一律不带），所以模型看到的一定不是一句人话。它会去评论这几个字 ——
+            // 2026-12-11 真机是「你也是小助手吗」，2026-12-12 进化成
+            // **「在呢，缘分小助手是给你派对象的那种吗」**（用户发了截图）。
+            //
+            // **光加一句「别评论这句话本身」压不住**：提示词写着"别评论"，而
+            // 「# 最近的对话」里又原样摆着 `对方：来自缘分小助手` —— 模型要先读懂
+            // 对方说了什么，读到的就是这几个字。所以改在源头：这类消息在**模型可见的
+            // 每一个位置**（历史 / 最近的对话 / 更早摘要）都渲染成 [ASSISTANT_TURN_TEXT]，
+            // 平台的名字一次都不进上下文。
             appendLine("# 注意")
             appendLine(
-                "这是平台替对方推过来的一句招呼（「${lastOther.text.take(12)}」），不是他本人打的具体内容，" +
-                    "也没有任何话题。别评论这句话本身、别问「你是机器人吗」，" +
-                    "按第一次收到招呼那样自然开口。"
+                "对方那边刚递过来一句招呼（内容只有一句招呼，没有别的话）。" +
+                    "按第一次收到招呼那样自然开口：说点自己的、或者问一个具体的小问题。"
             )
+            appendLine()
+        }
+
+        // 对方只是打了个招呼 —— 「别只回一句你好」这个要求只在这种场合成立。
+        // 它原先是写在 system 末尾的全局规则，代价见 buildSystem 末尾的注释。
+        if (!reengage && lastOther != null && !iSaid && isJustGreeting(lastOther.text)) {
+            appendLine("# 对方只是打了个招呼")
+            appendLine("别只回「你好」「你好啊」。带一点自己的信息，或者问一个具体的小问题，让话往下走。")
             appendLine()
         }
 
@@ -1306,6 +1457,15 @@ class ReplyEngine(
             appendLine()
         }
 
+        // 轻量关系阶段（初识 / 渐熟 / 熟人）。放 user 不放 system —— 随会话变，
+        // 放 system 会打穿前缀缓存；放在这里既稳住缓存，又能压住「刚认识就喊哥们」。
+        val stageText = relationStageHint(relationStage)
+        if (stageText.isNotEmpty()) {
+            appendLine("# 当前关系分寸")
+            appendLine(stageText)
+            appendLine()
+        }
+
         // 更早的内容压成一行提醒。
         //
         // 为什么不是"再多塞几条全文"：token 是每条消息都要付的，历史越长每条越贵。
@@ -1317,7 +1477,7 @@ class ReplyEngine(
             appendLine(
                 older.joinToString("；") { t ->
                     (if (t.fromOther) "对方说" else "我说") +
-                        "「" + t.text.replace("\n", " ").take(16) + "」"
+                        "「" + ctxText(t).replace("\n", " ").take(OLDER_CHARS) + "」"
                 }
             )
             appendLine()
@@ -1325,7 +1485,7 @@ class ReplyEngine(
 
         appendLine("# 最近的对话")
         shown.forEach { t ->
-            appendLine((if (t.fromOther) "对方：" else "我：") + t.text.replace("\n", " "))
+            appendLine((if (t.fromOther) "对方：" else "我：") + ctxText(t).replace("\n", " "))
         }
         appendLine()
 
@@ -1480,6 +1640,20 @@ class ReplyEngine(
             appendLine()
         }
 
+        // 对方这条是在问一件具体的事 —— **必须放在文末**。
+        //
+        // 位置就是权重：模型对最后几行最敏感，而"回答问题"比"显得会聊天"优先级更高。
+        // 这个要求原来根本不存在（system 里只有反方向的"带一点自己的信息"），
+        // 于是问天气能答成吃饭 —— 输出语法上完全正常，语义上答了句废话。
+        if (!reengage && lastOther != null && Grounding.isQuestion(lastOther.text)) {
+            appendLine("# 他在问你一件事")
+            appendLine("他问的是：「" + ctxText(lastOther).take(40) + "」")
+            appendLine("- 第一句就正面回答这件事，答案要能对上他问的那个点；答完再决定要不要说自己的")
+            appendLine("- 不许拿别的事顶替。这件事没被回答，这条就不合格")
+            appendLine("- 真的不知道就说「不知道」「没注意看」这类，别换成自己的事")
+            appendLine()
+        }
+
         // 结尾这句决定模型"回谁"。
         //
         // 最后一条如果是**我方**的（刚发完招呼、或用户手动点生成），
@@ -1508,6 +1682,19 @@ class ReplyEngine(
         // 最后一行再提一遍：模型对**文末**的指令最敏感，
         // 前面那段（在"最近的对话"之前）经常被样例的短句语感盖过去。
         if (askMode != AskMode.NONE) append("\n（这条的末尾要真的写出一个问题。）")
+    }
+
+    /** 关系阶段文案：优先用人设自己的三档描述，留空则回落到通用克制分寸。 */
+    private fun relationStageHint(stage: String): String {
+        if (stage.isBlank()) return ""
+        val custom = persona.relationshipStages.forStage(stage)
+        if (custom.isNotEmpty()) return custom
+        return when (stage) {
+            "newbie" -> "刚认识没聊几句。保持自然客气和分寸，别一上来就用太熟的称呼或过度自来熟。"
+            "familiar" -> "已经聊了一阵子。可以比刚认识放松一点，自然接梗、偶尔带点轻调侃或生活小事，但别越界。"
+            "close" -> "已经比较熟了。放松自然聊就行，按熟悉后的口吻接话、调侃或分享日常。"
+            else -> ""
+        }
     }
 
     // ------------------------------------------------------------------ 用量
@@ -1577,6 +1764,9 @@ class ReplyEngine(
         /** [lastHit] 的哨兵值：这次不是"命中禁词"，而是"内容要重写"（没提问 / 有套话）。 */
         const val REINFORCE = "\u0000reinforce"
 
+        /** [Grounding.offTopic] 返回的原因都以它开头（见那里的返回语句）。 */
+        const val OFF_TOPIC = "没回答"
+
         /** 这些"回复"没有可追的信息点，只能换题。 */
         private val FILLER_REPLIES = setOf(
             "嗯", "嗯嗯", "哦", "哦哦", "好", "好的", "行", "行吧",
@@ -1604,21 +1794,31 @@ class ReplyEngine(
         /**
          * 给模型看最近几条。
          *
-         * 8 → 12（更早）→ 16（2026-11-27）：用户反馈"聊长了回复会有些对不上"。
-         * 记忆能存 40 条，但只把最近 12 条原样给模型，中间的 20 多条只剩 16 字的压缩提示 ——
-         * 于是就出现"刚说过的事又问一遍""接的是前面某句而不是最后一句"。
-         * 12 → 16 每轮多约 80 token，按现在的模型价格是千分之几分钱，换接得上很划算。
+         * 8 → 12（更早）→ 16（2026-11-27）→ 32（2026-12-07）→ 50（2026-12-12）：
+         * 20 轮 = 40 条消息（一问一答算 2 条），而真实聊天常出现一方连发 2~3 条短句，
+         * 32 条在连发短句下实际只有 10 来轮；扩到 50 条后，20~25 轮内的原话都能完整留在眼前。
+         *
+         * 这段进的是 **user**（见 [buildUser]），system 一个字节都没变，
+         * 上游的前缀缓存照样命中。
          */
-        const val CONTEXT_TURNS = 16
+        const val CONTEXT_TURNS = 50
 
         /**
-         * 「更早聊过」最多带几条（每条截到 16 字）。
+         * 「更早聊过」最多带几条。
          *
-         * 6 → 10：这部分的唯一作用是"别把聊过的当新话题再问"，
-         * 条数太少时，谈过的话题一多就全被挤掉，模型开始重复提问。
-         * 10 条 × 约 20 字 ≈ 200 字，约 130 token。
+         * 6 → 10 → 16 → 24（2026-12-07）→ 50（2026-12-12）：
+         * 上游 [com.autoreply.app.core.llm.ConversationMemory.MAX_TURNS] 是 120，
+         * 原样窗口(50) + 更早摘要(50) = 100 条（覆盖 40~50 轮对话），长对话也不容易忘事或重复提问。
          */
-        const val OLDER_TURNS = 10
+        const val OLDER_TURNS = 50
+
+        /**
+         * 「更早聊过」每条留几个字。
+         *
+         * 16 → 26（2026-12-07）→ 36（2026-12-12）。
+         * 36 字足以装下完整的一句事实与语境，避免断在半句上丢失主语或结论。
+         */
+        const val OLDER_CHARS = 36
     }
 }
 

@@ -95,30 +95,73 @@ object Emotion {
         mood == Mood.SAD || mood == Mood.ANNOYED || mood == Mood.TIRED
 
     /**
-     * system 段。**必须与对话无关** —— 只由 [Persona.Tone.emotion] 决定，
+     * system 段。**必须与对话无关** —— 只由 [Persona.Tone.emotion] 和 [Persona.voice] 决定，
      * 所以同一个人设下这段永远一样，上游的前缀缓存照样命中。
      *
      * 分三档而不是给一个 0~100 的数字：数字模型读不懂（"情绪 65"是什么语气？），
      * 三句话它读得懂，而且切档只在用户主动改人设时发生，不会每轮都变。
+     *
+     * ## voice 参数解决的是「两个人设一个味道」
+     *
+     * 原来这段的反应词表是**全体共用**的：不管人设是谁，惊讶都是「啊？真的假的」。
+     * 于是强度对了、人没变 —— 用户说的"模仿程度一般"有一半来自这里。
+     *
+     * [voice] 有内容时，反应词换成这个人自己的，语气词和打字习惯也补上；
+     * 留空则完全回落到原来那套通用表，**老人设的行为一个字节都不变**。
+     *
+     * ## pattern 参数解决的是「她的脾气是什么形状」
+     *
+     * voice 只回答"用哪个词"，回答不了"她被气到是憋着还是当场说"。
+     * 少了这一层，模型给每个人的情绪反应都是同一套：先惊讶、再安慰、最后提问。
+     * 真人不是这样 —— 有人生气先沉默，有人生气先笑一下。
      */
-    fun systemBlock(level: Int): String {
+    fun systemBlock(
+        level: Int,
+        voice: Voice = Voice(),
+        pattern: EmotionPattern = EmotionPattern(),
+    ): String {
         val lv = level.coerceIn(0, 100)
         return buildString {
             appendLine("# 你不是在答题，是听完有反应")
             appendLine("真人多数时候先冒一句话，再把内容接上。反应在前，信息在后：")
-            appendLine("- 惊讶：啊？ / 真的假的 / 还有这种事 / 不是吧")
-            appendLine("- 好笑：你这也太逗了 / 我笑死 / 你怎么想的")
-            appendLine("- 心疼：别啊 / 至于吗 / 今天别硬撑了")
-            appendLine("- 无语：行吧 / 我服了 / 你也是能忍")
-            appendLine("- 认同：对对 / 就是这样 / 我也一样")
+            if (voice.reactions.isNotEmpty()) {
+                // 只给这个人的词，不再给通用表 —— 两套并列时模型会挑"更顺口"的那套，
+                // 结果又回到所有人都一样的腔调。
+                appendLine("- 你的口头反应：" + voice.reactions.joinToString(" / "))
+                appendLine("  从里面挑，别每条都用同一个；也别一字不差地搬，语气对上就行")
+            } else {
+                appendLine("- 惊讶：啊？ / 真的假的 / 还有这种事 / 不是吧")
+                appendLine("- 好笑：你这也太逗了 / 我笑死 / 你怎么想的")
+                appendLine("- 心疼：别啊 / 至于吗 / 今天别硬撑了")
+                appendLine("- 无语：行吧 / 我服了 / 你也是能忍")
+                appendLine("- 认同：对对 / 就是这样 / 我也一样")
+            }
             appendLine("不用每条都套一个。她说了有情绪的话，这条必须有反应；她只是在说一件事，就正常接。")
             appendLine()
             appendLine("# 情绪靠什么落成字")
             appendLine("- 用反应，不用形容词。「我也想去」比「我很羡慕」像人。")
             appendLine("- 标点就是情绪：「？」是没听明白，「…」是话说一半，感叹号一条顶多一个。")
             appendLine("- 句子可以不完整：「我今天……算了」。")
-            appendLine("- 可以有没用的词：「诶」「那个」「说白了」。")
+            if (voice.particles.isNotEmpty()) {
+                appendLine("- 句尾可以带语气词：" + voice.particles.joinToString("、") + "。一条最多一个，堆两个就假了。")
+            } else {
+                appendLine("- 可以有没用的词：「诶」「那个」「说白了」。")
+            }
+            if (voice.typing.isNotBlank()) {
+                appendLine("- 打字习惯：" + voice.typing.trim())
+            }
             appendLine("- 别把情绪翻译成建议。「那你要早点休息」是客服在回话，不是人在回话。")
+
+            // 脾气这一层。放在"落成字"之后、"强度档位"之前 ——
+            // 上面讲的是所有角色共用的通用手法，这一段讲的是**她自己的形状**，
+            // 紧挨着读，模型才不会拿通用手法盖掉个性。
+            if (pattern.hasAny()) {
+                appendLine()
+                appendLine("# 你碰上这几种事分别是什么样")
+                pattern.render().forEach { appendLine("- $it") }
+                appendLine("这是你的反应方式，不用每条都演一遍；但真碰上了，别给出不是你的那种反应。")
+            }
+
             appendLine()
             append(
                 when {

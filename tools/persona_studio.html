@@ -1452,7 +1452,10 @@ function runChatLlm(){
   const prompt = [
     "请根据下面这些真实聊天记录，反推一份人设 JSON（只提炼「我」这个人的特征，绝不编造聊天记录里没提过的事实，没有就留空数组 []，不要写「开朗/温柔/接地气」这类空泛形容词）。",
     "严格只输出合法 JSON，结构如下：",
-    '{"anchors":[{"k":"称呼","v":""},{"k":"年龄","v":""},{"k":"常驻","v":""},{"k":"职业","v":""}],"stories":[],"opinions":[],"humor":[],"never_say":[],"rules":[],"knowledge":[{"topic":"","answer":""}],"few_shot":[{"q":"","a":""}],"tone":{"formal":20,"emoji":15,"emotion":65,"catchphrases":[]}}',
+    '{"anchors":[{"k":"称呼","v":""},{"k":"年龄","v":""},{"k":"常驻","v":""},{"k":"职业","v":""}],"stories":[],"opinions":[],"humor":[],"never_say":[],"rules":[],"knowledge":[{"topic":"","answer":""}],"few_shot":[{"q":"","a":""}],"tone":{"formal":20,"emoji":15,"emotion":65,"catchphrases":[]},"voice":{"reactions":[],"particles":[],"typing":""}}',
+    "voice 这一段是「这个人怎么表达情绪」，必须从聊天记录里挑真出现过的词，不要通用词：",
+    "reactions = 听完先冒的那句话（如「我靠」「唉」「真的假的」），4~6 个；particles = 句尾语气词（如「呀」「喔」「呗」），2~4 个；typing = 一句话写打字习惯（是否连发短句、打不打句号、爱不爱用省略号）。",
+    "聊天记录里找不到就留空数组 [] —— 留空会回落到通用反应表，比编一个不属于他的词好。",
     packed.stats,
     "--- 聊天记录 ---",
     packed.transcript
