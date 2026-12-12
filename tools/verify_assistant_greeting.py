@@ -345,9 +345,15 @@ def main():
             bad("上滑的「救回来了」判据不是「有真人说的话」：空读数会顶掉原读数")
         if "只看到平台代发招呼" not in runner:
             bad("上滑日志没有「只看到平台代发招呼」这一句 —— 真机上分不清滑没滑对")
-    if "平台替对方推过来的一句招呼" not in engine:
-        bad("ReplyEngine 没有「平台代发招呼」提示分支：模型会去评论这几个字"
-            "（真机上出现过「你也是小助手吗」）")
+    # 2026-12-12：只写一句「别评论这句话本身」压不住 —— 真机上模型回的是
+    # 「在呢，缘分小助手是给你派对象的那种吗」（用户截图）。它必须先把对方说了什么
+    # 读进上下文，而上下文里原样摆着 `对方：来自缘分小助手`。
+    # 所以判据改成查**源头中性化**：这类 turn 在模型可见的每个位置都渲染成
+    # ASSISTANT_TURN_TEXT，平台的名字一次都不进上下文。
+    if "ASSISTANT_TURN_TEXT" not in engine or "ctxText" not in engine:
+        bad("ReplyEngine 没把代发招呼中性化（ASSISTANT_TURN_TEXT / ctxText）："
+            "平台的名字会原样进上下文，模型就开始跟「小助手」聊天"
+            "（真机原话：「在呢，缘分小助手是给你派对象的那种吗」）")
     if "isJustGreeting" not in engine:
         bad("ReplyEngine 里找不到 isJustGreeting —— 招呼判定没了，代发招呼会被当正文回")
 

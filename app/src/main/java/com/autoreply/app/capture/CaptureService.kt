@@ -3490,16 +3490,17 @@ class CaptureService : AccessibilityService() {
         // 否则会把 A 会话的第二句发给 B
         com.autoreply.app.core.guard.DraftQueue.clear()
 
-        // 演示：换了一个新会话，"这个会话已经回过一条"的标记清零；
-        // 同时清掉"本轮看过哪些平台"—— 这台平台上又有活干了，
-        // 之后再轮转时要重新按顺序看一圈。
-        if (demoActive) {
-            demoServedPeer = ""
-            demoServedAt = 0L
-            demoTriedPkgs.clear()
-            // 换会话了 —— 上一条会话的"读空重读"额度作废，新会话配新额度。
-            demoEmptyRetry = 0
-        }
+        // **「这个会话已经回过一条」这笔账，要等"真的换过去了"再清。**
+        //
+        // 这里原来是无条件清零，而"到底换没换"是 800 毫秒之后才验的 —— 于是
+        // 「点了箭头、平台没反应」那条重试路径（下面 [sameSession] 分支）转回来时，
+        // demoServedPeer 已经是空的了：同一个会话被当成"还没回过"，
+        // 再生成一句、再发一条。真机表现（2026-12-12）就是
+        // **同一个人一口气收到好几条意思一样的回复**，而日志里每一步都正常 ——
+        // 这正是用户说的「一次性重复很多条发送在同一个会话」。
+        //
+        // 现在只在确认切换成功之后清零（见下方 `!sameSession` 那段）。
+        // 检验失败时标记留着，重试那一下会被 `demoSkip` 挡住，只重试点箭头。
 
         // 等会话渲染完再读。太短会读到上一个会话的残留节点，
         // 800~1200ms 是实测能稳定读到新会话内容的区间。
@@ -3542,6 +3543,17 @@ class CaptureService : AccessibilityService() {
                     mainHandler.postDelayed({ batchStep() }, 700L)
                 }
                 return@postDelayed
+            }
+            // 确认**真的**换了一个会话了 —— 到这里才清「这个会话已经回过一条」的账。
+            //
+            // 演示：同时清掉"本轮看过哪些平台"—— 这台平台上又有活干了，
+            // 之后再轮转时要重新按顺序看一圈。
+            if (demoActive) {
+                demoServedPeer = ""
+                demoServedAt = 0L
+                demoTriedPkgs.clear()
+                // 换会话了 —— 上一条会话的"读空重读"额度作废，新会话配新额度。
+                demoEmptyRetry = 0
             }
             // 写一句"切过去了"，连点的每一步在首页都能看到 ——
             // 出错时才知道停在哪一步，而不是只有一句"已写入"反复出现。
