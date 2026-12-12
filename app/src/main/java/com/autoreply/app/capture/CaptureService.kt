@@ -2340,13 +2340,24 @@ class CaptureService : AccessibilityService() {
             }
         }
 
-        // 量过布局的平台（`sendEdgeTap`，同城）**跳过文案兜底**。
+        // 量过布局的平台（`sendEdgeTap`，同城/欢友）**默认跳过文案兜底**。
         //
         // 它的发送键本来就不在树里：框里一有字，输入行是「输入框 | 表情 | 发送」，
         // 发送键退化成一个 0×0 的 View，表情键倒好好地挂着。这种界面上
         // 「按文案找发送」只能命中别的东西 —— 2026-12-06 真机，
         // 日志写着"命中了「发送」按钮"，点下去**会话直接被点走了**。
-        val btn = if (profile.sendEdgeTap) null else NodeQuery.findSendButton(root, profile)
+        //
+        // 但**有的版本它就是个写着「发送」的 TextView** —— 2026-12-12 那台
+        // 1080x2280（OPPO R15）上，粉色键上明明白白两个字，几何公式点在它边上，
+        // 日志一路绿、框里那句一动不动。所以先问一句
+        // 「树里有没有写着『发送』、又在输入框右边同一行的节点」：
+        // `sendTextButton` 自带"必须有可读输入框"的闸，不会像 `findSendButton`
+        // 那样在摘掉输入框的平台上退回右下角、把「下一个未读」当成发送键。
+        val btn = if (profile.sendEdgeTap) {
+            NodeQuery.sendTextButton(root, profile)
+        } else {
+            NodeQuery.findSendButton(root, profile)
+        }
         var how = ""
         if (btn != null) {
             if (!com.autoreply.app.platform.TextWriter.tapNode(this, btn)) {
@@ -2425,6 +2436,7 @@ class CaptureService : AccessibilityService() {
             val ime = com.autoreply.app.ime.AutoReplyImeService.instance
             if (ime == null || !ime.canSendViaEditorAction() || !ime.performSendAction()) {
                 demoPendingSend = false
+                logAuto("点发送现场：${NodeQuery.sendScene(root, profile)}")
                 stopDemo(
                     "演示停下：这个平台的发送键点不动（坐标手势、节点点击都试了，" +
                         "输入框也没声明「发送」动作）—— 把上面几行发我，我按坐标补配置"
@@ -2539,9 +2551,14 @@ class CaptureService : AccessibilityService() {
                                     .put("draftLen", demoDraftText.length)
                                     .put("pkg", lastTargetPkg.orEmpty())
                                     .put("platform", profile?.label.orEmpty())
-                                    .put("demo", demoActive),
+                                    .put("demo", demoActive)
+                                    // 几何（尺寸/矩形/候选类名）——不带一个字的正文。
+                                    // 有它才能把"量错了落点"和"点对了没生效"分开。
+                                    .put("scene", NodeQuery.sendScene(root, profile)),
                             )
                         }
+                        // 停之前先把现场写进面板日志：这一行是这类故障唯一可复现的证据
+                        logAuto("点发送现场：${NodeQuery.sendScene(root, profile)}")
                         stopDemo(
                             "演示停下：点了三次发送，消息区始终没出现「${demoDraftText.take(12)}…」—— " +
                                 "上面几行写着每次点的是哪儿，把它发我"
@@ -2563,6 +2580,9 @@ class CaptureService : AccessibilityService() {
                     demoDoSend(attempt + 1)
                 } else {
                     demoPendingSend = false
+                    // 四种方式都没让它清空：先把现场留住（尺寸/矩形/候选），
+                    // 否则事后只剩"四种方式都没用"这句，谁也说不清是量错了还是点对了没生效。
+                    logAuto("点发送现场：${NodeQuery.sendScene(root, profile)}")
                     stopDemo(
                         "演示停下：四种方式都没让这一条发出去（两个落点、节点点击、输入法发送）—— " +
                             "把上面「点发送」那几行发我"

@@ -2235,6 +2235,65 @@ object NodeQuery {
     }
 
     /**
+     * 「屏幕上明明白白写着『发送』的那个键」—— 只给 `sendEdgeTap` 的平台用。
+     *
+     * 同城/欢友这一套 SDK 的发送键，有的版本是自绘 `FrameLayout`（无 id 无文案，
+     * 只能按几何算），有的版本就是一个写着「发送」的 `TextView`。**同一台机器上，
+     * 按文案点比按几何算准得多** —— 几何靠"发送键和左边那个键同宽"这种量出来的关系，
+     * 换个机型、换个 ROM 的尺寸密度，公式就在按钮边沿上飘。
+     *
+     * 2026-12-12 新设备（OPPO R15 / 1080x2280 / ColorOS 7.1）就是这么栽的：
+     * 截图里那个粉色键写着「发送」两个字，日志写着「已点发送」，框里那句原封不动。
+     *
+     * **为什么不直接复用 [findSendButton]**：它在读不到输入框时（正是这批平台的常态）
+     * 会退回「最靠右下那个按钮」—— 而欢友右下角那个是「下一个未读 >>」箭头，
+     * 点下去等于**切会话**，比点了没反应糟得多。所以这里把"必须有输入框"当硬条件：
+     * 同一行 + 在输入框右边，两条都成立才收。
+     *
+     * 收不到就返回 null，调用方照旧走几何那一套 —— 这一条只做加法，不做替代。
+     */
+    fun sendTextButton(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+    ): AccessibilityNodeInfo? {
+        val box = inputBox(root, profile) ?: return null
+        val b = r(box)
+        if (b.width() <= 0 || b.height() <= 0) return null
+        val hits = collect(root) { n ->
+            usableAsButton(n) && looksLikeSendButton(n) &&
+                // 同一行：挡掉消息区里那句「发送一下试试」和下面的快捷回复条
+                sameRow(r(n), b) &&
+                // 在输入框右边：挡掉左边那个「语音」和表情面板里的同文案按钮
+                r(n).left >= b.right
+        }
+        // 输入框右边第一个写着「发送」的（表情键在它左边，没有文案，不会混进来）
+        return hits.minByOrNull { r(it).left }
+    }
+
+    /**
+     * 点发送失败时的那一行「现场」：屏幕尺寸、输入框矩形、右端候选。
+     *
+     * 只写进日志，不参与任何判据。为什么值得单独一个函数：这一年里最难查的一类故障
+     * 是「点了发送、平台没收到」，而事后能拿到的往往只有一句「已点发送」。
+     * 有这一行，用户把日志发过来就能直接看出是**量错了**（坐标不在按钮里）还是
+     * **点对了没生效**（坐标就在按钮上，那问题在平台/注入方式）。
+     */
+    fun sendScene(root: AccessibilityNodeInfo, profile: PlatformProfile): String {
+        val screen = r(root)
+        val box = inputBox(root, profile)?.let { r(it) }
+        val tail = rightSideButtons(root, profile)
+            .sortedBy { it.rect.left }
+            .joinToString(" ") { "${it.cls}[${it.rect.left},${it.rect.right}]" }
+        val label = sendTextButton(root, profile)?.let { r(it) }?.let {
+            "[${it.left},${it.top},${it.right},${it.bottom}]"
+        } ?: "没有"
+        return "屏幕 ${screen.width()}x${screen.height()}" +
+            "｜输入框 ${box?.let { "[${it.left},${it.top},${it.right},${it.bottom}]" } ?: "读不到"}" +
+            "｜右侧键 ${tail.ifEmpty { "无" }}" +
+            "｜文案发送键 $label"
+    }
+
+    /**
      * 找不到发送按钮时，把候选打出来给人看。
      *
      * 只列**有文案或有 id、且有尺寸**的节点，带坐标 —— 用户在日志里一眼就能认出

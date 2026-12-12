@@ -919,10 +919,21 @@ FrameLayout [0,0,1080,2248]
     elif "NodeQuery.describeAt(root, target.x, target.y)" not in send:
         bad("demoDoSend 只写了坐标，没写「那个位置压着什么」："
             "点歪了还是分不清落在表情键还是空处")
-    elif ("if (profile.sendEdgeTap) null else "
-          "NodeQuery.findSendButton(root, profile)") not in send:
-        bad("demoDoSend 在 sendEdgeTap 的平台上仍然先走文案兜底："
-            "同城的发送键不在树里，兜底只会命中别的东西（真机上那一下把会话点走了）")
+    elif re.search(
+        r"if \(profile\.sendEdgeTap\) \{\s*NodeQuery\.sendTextButton\(root, profile\)", send
+    ) is None:
+        # 2026-12-12 变了：这一档不再是裸 null，而是「树里有没有写着『发送』的节点」。
+        # 两种退化都不能放过去：
+        #   · 退回 findSendButton —— 它在摘掉输入框时返回「最靠右下」，欢友那里是
+        #     「下一个未读 >>」，点下去等于切会话（2026-12-06 真机原样复发）；
+        #   · 干脆不试文案 —— 1080x2280 那台上粉色键就写着「发送」，几何点偏了边，
+        #     日志一路绿、框里那句一动不动。
+        # 判据：sendEdgeTap 这一档必须调 sendTextButton，而它自带「必须有输入框」的闸。
+        bad("demoDoSend 在 sendEdgeTap 的平台上没走 sendTextButton："
+            "要么仍走 findSendButton（摘掉输入框时会退回右下角，把「下一个未读」当发送点），"
+            "要么根本没试文案（2026-12-12 那台就是这么点了不发的）")
+    elif "sendTextButton(root, profile)" in send and "inputBox(root, profile) ?: return null" not in func_body(nodeq, "sendTextButton"):
+        bad("sendTextButton 缺「必须有输入框」的闸：会退回右下角")
     elif "ACTION_CLICK" not in send:
         bad("demoDoSend 只有坐标手势一种注入方式：只认点击回调的自绘控件点不动")
     elif "performSendAction()" not in send:
