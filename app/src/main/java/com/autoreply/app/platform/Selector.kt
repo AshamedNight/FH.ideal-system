@@ -121,6 +121,18 @@ data class PlatformProfile(
     val exclude: List<String> = emptyList(),
 
     /**
+     * 平台插在消息流里的**系统灰框**（爱聊的 `#system_info`）。
+     *
+     * 它本身不是消息（没有气泡 id，不匹配 message 选择器），但它**占一条消息的高度**：
+     * 连着来两三条就把真实消息顶出视口，读消息直接读空 —— 而日志只会写
+     * 「选择器一个都没命中」，看起来像配置坏了，其实配置一点问题没有。
+     *
+     * 有了这个选择器，读空时就能说出「这一屏有 2 条平台提示，把消息顶上去了」，
+     * 上滑救援也才知道该不该滑。留空 = 这个平台没有这种节点（不影响老平台）。
+     */
+    val notice: List<Selector> = emptyList(),
+
+    /**
      * 「下一个未读」按钮。
      *
      * 这是平台自己给用户做的入口（`#tv_next`），真人天天点，所以点它的行为模式本身
@@ -326,6 +338,7 @@ object Profiles {
                     inputPlaceholder = o.strings("inputPlaceholder"),
                     pageHint = o.selectors("pageHint"),
                     exclude = o.strings("exclude"),
+                    notice = o.selectors("notice"),
                     nextUnread = o.selectors("nextUnread"),
                     listItem = o.selectors("listItem"),
                     listUnread = o.selectors("listUnread"),

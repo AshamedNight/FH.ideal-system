@@ -157,9 +157,17 @@ class ReplyRunner(
         // 那条现在能读出来（不再算读空），可它**不是这段对话的内容**：
         // 同城夜聊的底部常被家族卡 + 代发招呼占满，真实消息在上面一屏。
         // 只认招呼卡就收工，等于拿一句「你好」去回一段已经聊了半小时的对话。
+        //
+        // 2026-12-12 去掉了 `&& manual`：**自动回复这条路也必须救**。
+        // 原来只有"用户点了生成"才上滑，自动触发时读空就直接报「没读到消息」——
+        // 而爱聊新人会话里平台灰框（#system_info）恰恰是在**收到通知那一刻**插进来的，
+        // 自动流程每次撞上都是"本来就在上面一屏，程序却说不认识"。
+        // 上滑本身没有副作用（只读，不点不填），代价是 2 次 250ms 的等待。
         val onlyAssistantGreeting = messages.isNotEmpty() && messages.all { it.fromAssistant }
-        if ((messages.isEmpty() || onlyAssistantGreeting) && manual) {
+        if (messages.isEmpty() || onlyAssistantGreeting) {
             val onlyExcluded = NodeQuery.hasOnlyExcludedMessages(root, profile)
+            // 灰框要先数一次：它是"为什么会读空"里最常见、也最不像配置问题的那个原因。
+            val notices = NodeQuery.noticeCount(root, profile)
             for (step in 1..2) {
                 if (!NodeQuery.scrollUpOnce(root, profile)) break
                 SystemClock.sleep(250)
@@ -172,6 +180,7 @@ class ReplyRunner(
                     val why = when {
                         onlyExcluded -> "底部全是系统提示"
                         onlyAssistantGreeting -> "只看到平台代发招呼"
+                        notices > 0 -> "视口里有 $notices 条系统灰框"
                         else -> "视口里只有平台卡"
                     }
                     service.logAuto("$why，已自动上滑 $step 次读到 ${messages.size} 条消息")

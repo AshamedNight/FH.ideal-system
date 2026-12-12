@@ -962,6 +962,16 @@ object NodeQuery {
         val rootRect = Rect()
         root.getBoundsInScreen(rootRect)
         if (rootRect.width() <= 0) return null
+        // 配了确定的选择器就先信它 —— 这是唯一"数得准"的路径。
+        // 爱聊的 `#system_info` 就是这种：它不是气泡、文案也常常不含任何
+        // 推销词（「🔷爱聊猫发现你俩今天很有缘~」「完成真人认证，获得优先推荐…」），
+        // 靠下面的文案启发式能不能认全，全看当天平台写了什么。
+        val exact = noticeNodes(root, profile)
+        if (exact.isNotEmpty()) {
+            val t = normalizeMessageText(textOf(exact.first()))
+            return if (t.isEmpty()) "系统灰框 ${exact.size} 条"
+            else "「${t.take(16)}…」等 ${exact.size} 条系统灰框"
+        }
         val minWidth = (rootRect.width() * 0.6f).toInt()
         var bestText = ""
         var bestArea = 0
@@ -980,6 +990,39 @@ object NodeQuery {
         }
         return if (bestText.isEmpty()) null else "「${bestText.take(16)}…」"
     }
+
+    /**
+     * 配置里的「系统灰框」节点（爱聊 `#system_info`）。
+     *
+     * 只在**消息作用域内**找：顶栏/输入区也可能有同名 id，那些不是消息流的一部分，
+     * 数进来只会让「这一屏被几张提示卡占着」这个判断虚高。
+     * 空文案的节点不算：有的 ROM 会留一个占位节点，它不占高度。
+     */
+    private fun noticeNodes(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+    ): List<AccessibilityNodeInfo> {
+        if (profile.notice.isEmpty()) return emptyList()
+        val scope = messageScope(root, profile)
+        val out = ArrayList<AccessibilityNodeInfo>()
+        for (sel in profile.notice) {
+            for (n in collect(scope) { sel.matches(it) }) {
+                if (normalizeMessageText(textOf(n)).isEmpty()) continue
+                if (out.any { it == n }) continue
+                out.add(n)
+            }
+        }
+        return out
+    }
+
+    /**
+     * 当前视口里有几条系统灰框。**用于诊断和救援判断，不参与"是不是消息"**。
+     *
+     * 爱聊真机：灰框不匹配任何气泡 id，所以 `hasOnlyExcludedMessages` 命中数是 0、
+     * 读空诊断只会说"选择器一个都没命中" —— 而真实原因是那几条灰框把消息顶出了视口。
+     */
+    fun noticeCount(root: AccessibilityNodeInfo, profile: PlatformProfile): Int =
+        noticeNodes(root, profile).size
 
     /** 平台挂在气泡旁边的小标签（3~8 个字，比正文短得多）。 */
     private val SHORT_NOTICE_HINTS = listOf(
@@ -1333,7 +1376,14 @@ object NodeQuery {
                     append("；可疑 id：").append(it)
                 }
             }
-            excluded == matched -> "命中 $matched 条，但全被当系统提示排掉了（例如「$sample」）"
+            excluded == matched -> buildString {
+                append("命中 $matched 条，但全被当系统提示排掉了（例如「$sample」）")
+                // 灰框和真气泡可以同时在场：灰框本身占位，把真气泡挤到视口外。
+                // 不把这一句带上，人会以为"选择器还在，只是文案碰巧命中"。
+                noticeCount(root, profile).takeIf { it > 0 }?.let {
+                    append("；另有 $it 条系统灰框占着消息区")
+                }
+            }
             badBounds > 0 && excluded + badBounds == matched ->
                 "命中 $matched 条，但坐标全无效（可能不在可视区）"
             else -> "命中 $matched 条（排掉 $excluded 条），但一条都没读出来"
