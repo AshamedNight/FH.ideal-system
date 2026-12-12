@@ -809,6 +809,14 @@ else
 fi
 
 echo
+say "== 69. 治敷衍与高聊欲防线：收紧极短轮 / 软钩子 / 纯敷衍拦截 / 字数放宽 =="
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_anti_perfunctory.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
+echo
 echo
 if [ $fail -ne 0 ]; then
     say "自检未通过 —— 修掉再 push，否则 CI 会白跑一轮。"

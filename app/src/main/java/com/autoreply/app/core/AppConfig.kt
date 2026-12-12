@@ -430,9 +430,11 @@ class AppConfig(context: Context) {
      *
      * 光有概率不够：连着三次都命中的话，对方会连着三轮被问 "你呢"。
      * 这个间隔是硬闸门，概率命中了也还得等够时间。
+     * 默认 3 分钟（原 8 分钟）：活跃一来一回聊天时 8 分钟会连续锁死 6~10 轮，
+     * 让模型只能吐平淡陈述句；3 分钟既避免连珠炮查户口，又不至于把连聊节奏卡死。
      */
     var askGapMinutes: Int
-        get() = sp.getInt(KEY_ASK_GAP, 8).coerceIn(0, 240)
+        get() = sp.getInt(KEY_ASK_GAP, 3).coerceIn(0, 240)
         set(value) = sp.edit().putInt(KEY_ASK_GAP, value.coerceIn(0, 240)).apply()
 
     /** 上一次真正带上提问的时间（毫秒），用来算 [askGapMinutes]。 */

@@ -417,9 +417,32 @@ class ReplyEngine(
 
         // ---- 极短回复：打破"每条都二十来字"的机器节拍 ----
         //
-        // 真人聊天是有长短起伏的：一连串正经回答之后突然一个「行啊」，
-        // 反而更像活的。只在"不问、不破冰"时触发，避免和钩子叠加。
-        val shortTurn = !reengage && askMode == AskMode.NONE && Random.nextInt(100) < 20
+        // 真人聊天是有长短起伏的，但绝不能在对方认真分享、提问或刚认识时强行敷衍：
+        // 只在已经聊熟一点、对方发的是短平消息（≤6 字非问句、非情绪句）时以 10% 概率触发。
+        val lastOtherText = last?.text.orEmpty()
+        val shortTurn = canUseShortTurn(reengage, askMode, lastOtherText, relationStage, mood) &&
+            Random.nextInt(100) < SHORT_TURN_CHANCE
+
+        // ---- 软钩子（非问号递球）：填补「必须提问」与「彻底放任」之间的空白 ----
+        //
+        // 原来只要没命中提问（askMode == NONE），user 端就完全没有"把球抛回去"的引导，
+        // 连续几轮冷却期内模型会退回最省力的纯陈述句（「挺好的」「是这样的」），把话聊死。
+        // 现在在不提问、且对方确实在积极聊的轮次，掷一次骰子挑一种低门槛非问句手法
+        // （轻猜 / 吐一小点个人具体细节 / 抓词轻调侃），放 user 端既保前缀缓存又不断话题。
+        val softHookMode = if (
+            canUseSoftHook(
+                reengage = reengage,
+                askMode = askMode,
+                shortTurn = shortTurn,
+                talkStyle = config.talkStyle,
+                lastOther = last,
+                mood = mood,
+            )
+        ) {
+            Random.nextInt(SOFT_HOOK_HINTS.size)
+        } else {
+            -1
+        }
 
         // system 里只放**稳定**的字数上限（config 的基准值）。
         // 自适应出来的那个数是随对方消息长度变的，放进 system 等于每次都换一份前缀 ——
@@ -432,7 +455,7 @@ class ReplyEngine(
         val history = buildHistory(turns.takeLast(CONTEXT_TURNS + OLDER_TURNS))
         val baseUser = buildUser(
             turns, burst, facts, askMode, followup, goodReplies, reengage, recall, shortTurn, detail,
-            recap, relationStage,
+            recap, relationStage, softHookMode,
         )
         val client = LlmClient(effectiveBaseUrl, config.llmApiKey, config.llmModel, config.llmProxy)
 
@@ -565,6 +588,11 @@ class ReplyEngine(
                             // 根本没有句式的毛病。
                             if (slop.startsWith(OFF_TOPIC)) {
                                 append("\n- 你上一条没有回答对方问的那件事。这次第一句就正面回答它，答完再说明的。")
+                            } else if (slop.startsWith(PERFUNCTORY)) {
+                                append(
+                                    "\n- 你上一条太敷衍，把话聊死了。对方刚认真发了不少内容，" +
+                                        "这次先接住对方话里的具体细节，再顺带吐一句自己的小看法、轻猜对方或留个话口，让对方想接着聊。"
+                                )
                             } else {
                                 append("\n- 你上一条用了「$slop」，这次不要用这种句式。")
                             }
@@ -746,7 +774,85 @@ class ReplyEngine(
         if (!burst && !reengage && lastOtherText.isNotEmpty() && lastOtherText.length <= 4 && text.length > 48) {
             return "对方只回了几个字，你写得太长"
         }
+
+        // ⑤ 实质消息下的纯敷衍：对方认真说了不少内容，我方却丢回一句「挺好的 / 嗯嗯 / 是这样的」把话封死。
+        // VoiceCheck 体检传 lastOtherText="" 时自动跳过，不影响示范句与基线对账；
+        // 对方在道别/先去忙（开会/洗澡/晚安）或对方本来就发冷淡词/难受时同样豁免。
+        if (isPerfunctoryReply(text, lastOtherText, reengage)) {
+            return "${PERFUNCTORY}把话聊死了"
+        }
         return null
+    }
+
+    /**
+     * 这一轮是否允许触发「极短随口应一声（3~8 字）」。
+     *
+     * 只有已经聊熟一点、对方发的本身就是短平消息（非问句、非情绪句、非长分享）才放行；
+     * 对方认真发一段话、在提问、或刚认识（newbie）时绝不强制敷衍。
+     */
+    internal fun canUseShortTurn(
+        reengage: Boolean,
+        askMode: AskMode,
+        lastOtherText: String,
+        relationStage: String,
+        mood: Emotion.Mood,
+    ): Boolean {
+        if (reengage || askMode != AskMode.NONE) return false
+        if (relationStage == "newbie") return false
+        if (Emotion.needsComfort(mood) || mood == Emotion.Mood.HAPPY) return false
+        if (Grounding.isQuestion(lastOtherText)) return false
+        val bare = lastOtherText.replace(PUNCT_STRIP, "")
+        return bare.isNotEmpty() && bare.length <= 6
+    }
+
+    /**
+     * 这一轮（不带问号时）是否应注入「软钩子」把话递回去。
+     *
+     * 避免连续几轮处于提问冷却期时，模型全部退回「挺好的 / 是这样的」这类无抓手陈述句；
+     * 高冷风格、对方冷淡、对方在难受/喊累、破冰、极短轮、纯招呼或道别场景一律不打扰。
+     */
+    internal fun canUseSoftHook(
+        reengage: Boolean,
+        askMode: AskMode,
+        shortTurn: Boolean,
+        talkStyle: String,
+        lastOther: Turn?,
+        mood: Emotion.Mood,
+    ): Boolean {
+        if (reengage || askMode != AskMode.NONE || shortTurn) return false
+        if (talkStyle == "cool") return false
+        if (lastOther == null || lastOther.fromAssistant) return false
+        if (Emotion.needsComfort(mood) || mood == Emotion.Mood.COLD) return false
+        val text = lastOther.text
+        if (isJustGreeting(text) || isEmojiOnly(text) || isClosingRemark(text)) return false
+        val bare = text.replace(PUNCT_STRIP, "")
+        return bare.length >= 4 || Grounding.isQuestion(text)
+    }
+
+    /** 对方在说先去忙/开会/睡觉/道别 —— 这类收口消息回「嗯嗯好的喔」是礼貌，不算敷衍。 */
+    private fun isClosingRemark(text: String): Boolean =
+        CLOSING_REMARKS.any { text.contains(it) }
+
+    /**
+     * 对方发了有信息量的实质内容，但我方只回了纯附和/无抓手短词（把话聊死）。
+     */
+    internal fun isPerfunctoryReply(
+        reply: String,
+        lastOtherText: String,
+        reengage: Boolean = false,
+    ): Boolean {
+        if (reengage || lastOtherText.isBlank()) return false
+        if (isJustGreeting(lastOtherText) || isEmojiOnly(lastOtherText) || isClosingRemark(lastOtherText)) {
+            return false
+        }
+        val peerBare = lastOtherText.replace(PUNCT_STRIP, "")
+        if (peerBare.length < 8) return false
+        val peerMood = Emotion.moodOf(lastOtherText)
+        if (peerMood == Emotion.Mood.COLD || Emotion.needsComfort(peerMood)) return false
+        val myBare = reply.replace(PUNCT_STRIP, "")
+        if (myBare.isEmpty()) return false
+        if (myBare in PERFUNCTORY_REPLIES) return true
+        return peerBare.length >= 12 && myBare.length <= 4 && !looksLikeQuestion(reply)
     }
 
     /**
@@ -850,9 +956,9 @@ class ReplyEngine(
         val len = lastOther.text.length
         return when {
             len >= 40 -> (base * 2).coerceIn(40, 90)
-            len >= 15 -> base
-            len >= 5 -> (base * 0.8).toInt().coerceAtLeast(15)
-            else -> (base * 0.6).toInt().coerceAtLeast(10)
+            // 对方发了 ≥6 字实质分享或在提问：保留完整基准字数，给足「反应 + 接话 + 递球」的空间
+            len >= 6 || Grounding.isQuestion(lastOther.text) -> base
+            else -> (base * 0.75).toInt().coerceAtLeast(18)
         }
     }
 
@@ -1362,6 +1468,8 @@ class ReplyEngine(
         recap: String = "",
         /** 当前关系阶段（"newbie" / "familiar" / "close" / ""），放 user 末尾不破 system 缓存。 */
         relationStage: String = "",
+        /** 软钩子手法下标（-1 = 本轮不启用），放 user 末尾不破 system 缓存。 */
+        softHookMode: Int = -1,
     ): String = buildString {
         // 现在几点。放这里而不是 system：system 变动会让整段缓存失效（见上面的注释）。
         // 模型自己没有时钟，不说的话它早上九点也在讲"刚下班"。
@@ -1640,6 +1748,15 @@ class ReplyEngine(
             appendLine()
         }
 
+        // 软钩子（非问号递球）：放 user 末尾紧贴最终指令之前，只在不提问且对方积极互动时启用，
+        // 既不破坏 system 前缀缓存，也不变成每条追问的查户口。
+        if (softHookMode in SOFT_HOOK_HINTS.indices) {
+            appendLine("# 回完顺手把话递回去（别把话聊死）")
+            appendLine(SOFT_HOOK_HINTS[softHookMode])
+            appendLine("- 不要只回「挺好的」「确实」「是这样的」「嗯嗯」就收尾，给对方留个轻松好接的抓手")
+            appendLine()
+        }
+
         // 对方这条是在问一件具体的事 —— **必须放在文末**。
         //
         // 位置就是权重：模型对最后几行最敏感，而"回答问题"比"显得会聊天"优先级更高。
@@ -1766,6 +1883,36 @@ class ReplyEngine(
 
         /** [Grounding.offTopic] 返回的原因都以它开头（见那里的返回语句）。 */
         const val OFF_TOPIC = "没回答"
+
+        /** 实质消息下回复过短/纯附和时的原因前缀，供 generate() 走专属重写指令。 */
+        const val PERFUNCTORY = "回得太敷衍"
+
+        /** 允许触发极短随口应一声的概率（%），仅在已通过 [canUseShortTurn] 闸门后掷骰子。 */
+        const val SHORT_TURN_CHANCE = 10
+
+        private val PUNCT_STRIP = Regex("""[\s\p{Punct}，。！？、～~…]""")
+
+        /** 非问号型的三种低门槛递球手法（放 user 端轮换，不破 system 前缀缓存）。 */
+        private val SOFT_HOOK_HINTS = listOf(
+            "回完顺手对对方轻猜一句（比如顺着他的话猜他平时的习惯或性格），人会忍不住想纠正或解释；不用打问号。",
+            "回完顺带抛一小点自己的具体日常或小反差（留半句话口，别一口气倒简历），让对方顺着接下去；不用打问号。",
+            "揪住对方话里最具体的一个词顺势轻调侃或接半句梗，把球轻松抛回去；不用硬加问号。",
+        )
+
+        /** 实质对话里一旦整条落进这批纯附和词，等于把话聊死，需要重写。 */
+        private val PERFUNCTORY_REPLIES = setOf(
+            "嗯", "嗯嗯", "哦", "哦哦", "好", "好的", "好的喔", "好的呀", "嗯嗯好的", "嗯嗯好的喔",
+            "行", "行吧", "行啊", "可以", "可以的", "挺好的", "挺好", "蛮好的", "不错", "挺不错",
+            "还行", "还行吧", "还好", "这样啊", "是这样", "是这样的", "对呀", "对啊", "是的",
+            "确实", "真好", "哈哈", "哈哈哈", "哈哈哈哈", "厉害", "厉害啊", "牛", "辛苦了",
+            "早点休息", "加油", "明白", "了解了", "知道了", "好吧", "没事", "没事呀",
+        )
+
+        /** 对方主动收口/道别/先去忙的信号：此时回短句是礼貌，不判敷衍也不塞软钩子。 */
+        private val CLOSING_REMARKS = listOf(
+            "去忙", "先忙", "开会", "洗澡", "开车", "晚安", "先睡", "睡了",
+            "拜拜", "再见", "回头聊", "改天聊", "待会聊", "有事", "先走",
+        )
 
         /** 这些"回复"没有可追的信息点，只能换题。 */
         private val FILLER_REPLIES = setOf(
