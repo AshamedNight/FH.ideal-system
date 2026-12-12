@@ -20,6 +20,7 @@ import com.autoreply.app.R
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.Feature
 import com.autoreply.app.core.diag.Diag
+import com.autoreply.app.core.diag.RunLog
 import com.autoreply.app.core.llm.GreetingHooks
 import com.autoreply.app.core.llm.TalkStyle
 import com.autoreply.app.core.log.ChatLogStore
@@ -31,6 +32,15 @@ import java.util.Locale
 
 /** 导出聊天记录的系统「保存到文件」请求码。 */
 private const val REQ_EXPORT_CHATLOG = 4001
+
+/**
+ * 导出**运行日志**的请求码（和聊天记录是两码事）。
+ *
+ * 面板上只画 4 行，真出问题时用户截下来的永远是最后 4 行 —— 而"卡在哪一步"
+ * 要看的是 40 行。`files/log/run-*.log` 里一行不落全都有，但它在 App 私有目录里，
+ * 没有这个按钮就只能靠排查者自己想办法把它掏出来（2026-12-12 就是这么卡住的）。
+ */
+private const val REQ_EXPORT_RUNLOG = 4002
 
 /**
  * 设置页。
@@ -317,6 +327,29 @@ class SettingsActivity : Activity() {
                 Toast.makeText(this, "已清空聊天记录", Toast.LENGTH_SHORT).show()
                 recreate()
             })
+        }
+
+        // ---- 排查：运行日志 ----
+        //
+        // 面板只画 4 行（多了会把界面挤乱），可真出问题时这 4 行几乎从不够 ——
+        // 「44 秒没有任何动作」到底是代码卡住还是进程被系统限速，要看它前面那 40 行。
+        // 每行其实都落在 `files/log/run-*.log` 里，但那是 App 私有目录，
+        // 没有这个按钮，用户只能截图 4 行，排查全靠猜（2026-12-12 真机）。
+        val runLogs = RunLog.files(this)
+        val runSize = runLogs.sumOf { it.length() }
+        root.addView(section("排查：运行日志"))
+        root.addView(note(
+            "面板上那 4 条只是最近几行，完整日志按天存在本机（filesDir/log/run-日期.log），" +
+                "保留最近几天的量。\n" +
+                "演示/连点出问题时，把这里的日志导出成 txt 发过来 —— 里面有每一步的" +
+                "「点发送坐标」「那个位置压着什么」「心跳间隔」，比截图 4 行能说明的事多得多。\n" +
+                "日志里有你发给对方的话，导出前自己看一眼要不要发。"
+        ))
+        if (runLogs.isEmpty()) {
+            root.addView(note("本机还没有运行日志（读过屏或用过演示才会写）。"))
+        } else {
+            root.addView(note("本机有 ${runLogs.size} 个日志文件，共 ${runSize / 1024} KB。"))
+            root.addView(action("导出运行日志（选择保存位置）") { exportRunLog() })
         }
 
         // ---- 会话记忆（谁是谁）----
@@ -1044,9 +1077,33 @@ class SettingsActivity : Activity() {
             }
     }
 
+    /** 导出运行日志：一次把最近 6000 行分天日志拼成一份 txt。 */
+    private fun exportRunLog() {
+        // 跨天也接上（RunLog.tail 自己按新→旧读，最旧的在最前面），
+        // 这样"昨天出的事"今天导也还在；6000 行约几百 KB，txt 完全够存。
+        val text = RunLog.tail(this, 6000).joinToString("\n")
+        if (text.isBlank()) {
+            Toast.makeText(this, "还没有运行日志", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingExport = text
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TITLE, "AutoReply-runlog-$stamp.txt")
+        }
+        runCatching { startActivityForResult(intent, REQ_EXPORT_RUNLOG) }
+            .onFailure {
+                pendingExport = ""
+                Toast.makeText(this, "打不开保存对话框", Toast.LENGTH_SHORT).show()
+            }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_EXPORT_CHATLOG) return
+        // 两条导出走同一段落盘代码，只有提示文案不同（请求码决定是哪一条）。
+        if (requestCode != REQ_EXPORT_CHATLOG && requestCode != REQ_EXPORT_RUNLOG) return
         val text = pendingExport
         pendingExport = ""
         val uri = data?.data
@@ -1064,7 +1121,14 @@ class SettingsActivity : Activity() {
                 true
             }
         }.getOrDefault(false)
-        val msg = if (written) "已导出 ${text.length} 个字符" else "导出失败：那个位置写不进去"
+        val msg = if (!written) {
+            "导出失败：那个位置写不进去"
+        } else if (requestCode == REQ_EXPORT_RUNLOG) {
+            // 说清"里面有什么"，用户才敢发：这一步是排查链上唯一的证据来源。
+            "已导出运行日志（${text.length} 个字符）"
+        } else {
+            "已导出 ${text.length} 个字符"
+        }
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 

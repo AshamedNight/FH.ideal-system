@@ -412,6 +412,18 @@ class CaptureService : AccessibilityService() {
     @Volatile
     private var lastLogAt = 0L
 
+    /**
+     * 上一次心跳的时刻（elapsedRealtime）。
+     *
+     * 和 [lastLogAt] 是**两个不同的数**，这一点就是它的全部价值：
+     *   · `now - lastLogAt` = 多久没推进（业务静默）；
+     *   · `now - lastBeatAt` = 心跳自己有没有按时跳（进程有没有被限速）。
+     * 前者大、后者正常 → 逻辑卡住，改代码；两者一起大 → 进程被系统冻住，
+     * 改代码一点用都没有（2026-12-12 真机那 44 秒就是这么分开的）。
+     */
+    @Volatile
+    private var lastBeatAt = 0L
+
     /** 界面上的那 4 条。 */
     fun recentNotes(): List<String> = synchronized(this) { autoLog.take(4) }
 
@@ -1868,6 +1880,9 @@ class CaptureService : AccessibilityService() {
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
         demoRestTask?.let { mainHandler.removeCallbacks(it) }
         demoBeat?.let { mainHandler.removeCallbacks(it) }
+        // 心跳间隔按**场**算：不清的话，上一场结束到这一场开始之间的十几分钟
+        // 会被算成"心跳晚了 600 秒"，一开演示就先弹一行假的限速告警。
+        lastBeatAt = 0L
         // 冷却的定时器也要撤：留着它会在一场演示结束后还去跑 batchStep，
         // 而那时 demoActive 已经是 false，等于把连点偷偷打开。
         demoCoolTask?.let { mainHandler.removeCallbacks(it) }
@@ -2084,6 +2099,18 @@ class CaptureService : AccessibilityService() {
                 if (!demoActive) return
                 mainHandler.postDelayed(this, DEMO_HEARTBEAT_MS)
                 val now = SystemClock.elapsedRealtime()
+                // **心跳自己的间隔**（2026-12-12 加）。
+                //
+                // 面板上只剩一句「44 秒没有任何动作」时，它有两种完全不同的成因，
+                // 处理方式还相反：
+                //   · 逻辑卡住（某个出口忘了排下一步）→ 改代码；
+                //   · **这个进程被系统限速/冻结**（没小窗、全屏切走、省电没放开）
+                //     → 改代码没用，要去开自启动/后台弹界面/无限制省电，或者让两个
+                //       App 同时可见。
+                // 区分它们只需要一个数：心跳固定 15 秒跳一次，真机这次跳了 44 秒 ——
+                // `postDelayed` 被拖住了，所以"没人排下一步"根本不是解释。
+                val beatGap = if (lastBeatAt > 0L) now - lastBeatAt else 0L
+                lastBeatAt = now
                 // 计划内的间隔（两条之间歇一会儿 / 刚排上点发送）不是"卡住" ——
                 // 但**不许拿它挡"框里有字没人发"**：那时"等"本身就是错的。
                 val planned = demoRestTask != null || demoSendTask != null
@@ -2124,8 +2151,20 @@ class CaptureService : AccessibilityService() {
                 if (!planned && demoPasteUntil == 0L && demoCoolStart == 0L && idle > DEMO_IDLE_ALARM_MS) {
                     logAuto(
                         "演示：已经 ${idle / 1000} 秒没有任何动作（这次没有在等发送确认，" +
-                            "也没有排着下一条）。它可能卡在某一步上了 —— 可以点「停止」再「开始」；" +
-                            "若反复这样，把这几行发我"
+                            "也没有排着下一条；心跳自己 ${beatGap / 1000} 秒才跳一次，" +
+                            "应 ${DEMO_HEARTBEAT_MS / 1000} 秒）。" +
+                            "心跳间隔正常 = 逻辑卡住；心跳也被拖长 = 进程被系统限速。" +
+                            "可以点「停止」再「开始」；若反复这样，把这几行发我"
+                    )
+                }
+                // 心跳被拖长 = 这个进程被限速/冻结（不是逻辑卡住）。单独写一行，
+                // 因为「排着下一条」时上面的告警会被跳过，而那时同样可能被冻住。
+                if (beatGap > DEMO_HEARTBEAT_MS * 2) {
+                    logAuto(
+                        "演示：心跳晚了 ${beatGap / 1000} 秒（应 ${DEMO_HEARTBEAT_MS / 1000} 秒）—— " +
+                            "这个进程被系统限速/冻结了，不是代码卡住。开「自启动」" +
+                            "「后台弹出界面」「电池-无限制」，或让目标 App 与 AutoReply 同时可见" +
+                            "（小窗/浮窗）"
                     )
                 }
                 // **最后一道网：谁都没排下一步。**
@@ -2454,9 +2493,14 @@ class CaptureService : AccessibilityService() {
         // 于是又排一次点发送 —— 本机实测多出一行「点到发送时输入框已经空了」的重试。
         cancelPasteWait()
         logAuto("已点发送（第 ${demoSent + 1}/$demoLimit 条，$how），等平台确认…")
-        // 2.5 秒后看输入框：空了就是发出去了。
-        // 不只看 SentTracker：它要等界面事件，而演示不能等着界面自己动。
-        mainHandler.postDelayed({ demoAfterTap(attempt) }, 2_500L)
+        // 1.2 秒后看输入框：空了就是发出去了。
+        //
+        // 原来是 2.5 秒 —— 那 2.5 秒是**每发一条都固定要付**的成本，用户在真机上看到的
+        // 「发送很慢」有三分之一是它（2026-12-12：日志 12:41:31 点发送 → 12:41:34 才确认）。
+        // 平台清空输入框是同步的（点下去那一帧就空），1.2 秒足够看清；
+        // 万一还没清，[demoAfterTap] 会再等两拍（`demoPolls`）才换招，
+        // 所以这里提前看**不会**变成"没发出去却又点一次"。
+        mainHandler.postDelayed({ demoAfterTap(attempt) }, 1_200L)
     }
 
     /**
