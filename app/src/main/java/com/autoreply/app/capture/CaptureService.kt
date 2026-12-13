@@ -19,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.autoreply.app.core.guard.PacerGuard
 import com.autoreply.app.core.guard.SentTracker
+import com.autoreply.app.core.update.UpdateChecker
 import com.autoreply.app.notify.MessageNotificationListener
 import com.autoreply.app.notify.NotifyContext
 import com.autoreply.app.platform.ChatMessage
@@ -49,6 +50,14 @@ class CaptureService : AccessibilityService() {
     companion object {
         /** 只认含中文的剪贴板内容：订单号、地址、链接都不该触发一次模型调用。 */
         private val CHINESE = Regex("[\\u4e00-\\u9fa5]")
+
+        /** 装包界面轮询：第一次 400ms 后试，之后每 400ms 一次，共 20 轮（约 8 秒）。 */
+        private const val INSTALL_TAP_FIRST_MS = 400L
+        private const val INSTALL_TAP_GAP_MS = 400L
+        private const val INSTALL_TAP_TRIES = 20
+
+        /** 一次遍历最多看多少个节点（安装界面通常几十个，400 已经是很宽的上限）。 */
+        private const val INSTALL_TAP_MAX_NODES = 400
 
         @Volatile
         var instance: CaptureService? = null
@@ -382,6 +391,19 @@ class CaptureService : AccessibilityService() {
      */
     private var stepWaitNoteAt = 0L
     private var stepWaitNoteWhat = ""
+
+    /**
+     * 「替用户点系统安装界面上的『安装』」那张待跑的表。
+     *
+     * 为什么要有轮询，而不是只靠一次事件：安装器窗口**先出来、按钮后出来**
+     * （尤其是扫完包名、算完权限之后才画那两行）。第一次窗口事件时树里
+     * 往往只有一个加载圈，找按钮必然落空 —— 只在事件里试一次，等于永远点不到，
+     * 而症状和"开关没开"完全一样。
+     */
+    private var installTapTask: Runnable? = null
+
+    /** 本次安装已经试了几轮（别无限期地翻别人的界面）。 */
+    private var installTapTries = 0
 
     /**
      * 主循环最近一次**自己**排下一拍（或自己跑起来）的时刻（elapsedRealtime）。
@@ -941,6 +963,12 @@ class CaptureService : AccessibilityService() {
         // 等于"重新连上之后再出事，取证就没了"，而那恰恰是最容易出事的时候。
         // armFgWatch 自己会先撤旧的，重复调用无害。
         armFgWatch()
+        // 应用内更新：只查、不下载、不安装（真下载/安装由用户在设置页点）。
+        // 放在 [attached] 这道闸**之前**：系统 unbind 之后重连走的是 onRebind，
+        // 那时 attached 已经是 true，挂在后面等于"重连那次永远不查"——
+        // 而这恰恰是最容易错过时机的一次（手机重启后服务就是重连回来的）。
+        // 6 小时那道闸在 shouldAutoCheck 里，重复调用不会真的多查一次。
+        maybeCheckUpdate()
         // 已经接过一次就只补心跳，别的都不再挂。
         // `listeners` 是 CopyOnWriteArrayList，重复 add 同一个 hitListener 会让
         // 一条通知被处理两遍（去重能挡住重复回复，但白烧一次模型）；有的 ROM
@@ -1018,6 +1046,122 @@ class CaptureService : AccessibilityService() {
     private fun stopDiagBeat() {
         diagBeatTask?.let { mainHandler.removeCallbacks(it) }
         diagBeatTask = null
+    }
+
+    /**
+     * 盯着安装界面找「安装」，找到就点一下。
+     *
+     * 三层闸，缺一层都会伤到人：
+     *   ① `updateAutoInstall`：用户自己开的（默认关）—— 去点别人的界面这件事必须知情
+     *   ② [UpdateChecker.shouldTapInstaller]：**刚发起过安装**的 3 分钟窗口 ——
+     *      否则系统任何一次弹框都会被当成安装界面
+     *   ③ 包名是安装器 + 按钮文字在白名单里（白名单**没有「取消」**）——
+     *      点错地方的代价是把用户刚点的那次安装作废
+     *
+     * 轮询而不是只试一次：安装器窗口先出来、按钮后出来（要算完权限才画）。
+     * 只靠一次窗口事件，必然在加载圈那一帧落空。
+     */
+    private fun armInstallTap() {
+        val cfg = config ?: return
+        if (!cfg.updateAutoInstall) return
+        if (installTapTask != null) return
+        installTapTries = 0
+        val task = object : Runnable {
+            override fun run() {
+                if (installTapTask !== this) return
+                if (tryTapInstallerOnce()) {
+                    installTapTask = null
+                    return
+                }
+                installTapTries++
+                if (installTapTries >= INSTALL_TAP_TRIES) {
+                    installTapTask = null
+                    logAuto(
+                        "安装界面：找了 ${INSTALL_TAP_TRIES} 次没看到「安装」—— 留给你自己点" +
+                            "（有些 ROM 要先同意权限清单才出这个按钮）"
+                    )
+                    return
+                }
+                mainHandler.postDelayed(this, INSTALL_TAP_GAP_MS)
+            }
+        }
+        installTapTask = task
+        mainHandler.postDelayed(task, INSTALL_TAP_FIRST_MS)
+    }
+
+    /** 试一次：找到了就点，点到返回 true。 */
+    private fun tryTapInstallerOnce(): Boolean {
+        if (!UpdateChecker.shouldTapInstaller(SystemClock.elapsedRealtime())) return false
+        val root = rootInActiveWindow ?: return false
+        if (!UpdateChecker.isInstallerPackage(root.packageName?.toString().orEmpty())) return false
+        val btn = findInstallerButton(root) ?: return false
+        val label = btn.text?.toString()?.trim().orEmpty()
+        // 先走节点点击（不经过屏幕，不怕被别的窗口挡住）；
+        // 不认点击回调的 ROM 再退回坐标 —— 顺序不能反，坐标在别人的
+        // 界面上更容易点偏。
+        var ok = runCatching {
+            btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }.getOrDefault(false)
+        if (!ok) {
+            val rect = Rect()
+            btn.getBoundsInScreen(rect)
+            if (!rect.isEmpty) {
+                ok = com.autoreply.app.platform.TextWriter.tapAt(
+                    this, rect.exactCenterX(), rect.exactCenterY()
+                )
+            }
+        }
+        if (ok) {
+            UpdateChecker.markInstallerTapped()
+            logAuto("安装界面：自动点了「$label」")
+        }
+        return ok
+    }
+
+    /** BFS 找那个按钮。文本要**精确等于**白名单里的某一个，不许 startsWith。 */
+    private fun findInstallerButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited++ < INSTALL_TAP_MAX_NODES) {
+            val n = queue.removeFirst()
+            val text = n.text?.toString()?.trim().orEmpty()
+            if (text.isNotEmpty() && n.isEnabled &&
+                UpdateChecker.INSTALL_BUTTON_TEXTS.any { text == it }
+            ) {
+                return n
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        return null
+    }
+
+    /**
+     * 自动检查更新（**只查，不下不装**）。
+     *
+     * 为什么不顺手把下载也做掉：下载会和演示抢网、抢 CPU，而演示跑到一半被
+     * 拖慢一分钟，用户看到的是"又卡了"——那种卡我们刚花好几轮才修干净。
+     * 查到就写一行日志，安装由用户在设置页点。
+     *
+     * 为什么把「上次检查时间」写在**发请求之前**：检查失败时也要计入，
+     * 否则断网时每次重连都试一遍，日志会被"检查失败"刷屏。
+     */
+    private fun maybeCheckUpdate() {
+        val cfg = config ?: return
+        if (!UpdateChecker.shouldAutoCheck(cfg)) return
+        if (cfg.updateUrl.isBlank()) return
+        cfg.updateLastCheckAt = System.currentTimeMillis()
+        Thread {
+            val latest = UpdateChecker.check(cfg).getOrNull() ?: return@Thread
+            if (!latest.isNewerThan(UpdateChecker.installedCode)) return@Thread
+            // 同一个版本只说一次：用户可能故意不装（正在跑演示、或者想先观察一轮）
+            if (cfg.updateNotifiedCode == latest.code) return@Thread
+            cfg.updateNotifiedCode = latest.code
+            logAuto(
+                "有新版本 ${latest.name}（本机 #${UpdateChecker.installedCode}）" +
+                    "—— 设置 → 版本更新 → 检查并下载"
+            )
+        }.apply { name = "update-check"; isDaemon = true }.start()
     }
 
     /**
@@ -4788,6 +4932,16 @@ class CaptureService : AccessibilityService() {
         }
 
         if (pkg == null) return
+
+        // 系统安装界面：只有用户开了「装的时候自动点安装」才动手，
+        // 而且只在我们**刚发起过安装**的那 3 分钟里（[UpdateChecker.shouldTapInstaller]）。
+        //
+        // **必须排在 isTarget 之前**：安装器的包名永远不属于任何目标平台，
+        // 放到 isTarget 后面等于这段代码永远不会执行 —— 和"开关没开"一模一样。
+        if (UpdateChecker.isInstallerPackage(pkg)) {
+            armInstallTap()
+            return
+        }
 
         // 自己的界面永不缓存。少了这一行，用户切回来点「抓取」，
         // 缓存里就是自己这一页的节点树 —— 看起来像抓取坏了，其实是抓错对象。

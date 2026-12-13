@@ -596,6 +596,83 @@ class AppConfig(context: Context) {
         get() = sp.getString(KEY_REPORT_URL, "") ?: ""
         set(value) = sp.edit().putString(KEY_REPORT_URL, value.trim()).apply()
 
+    // ------------------------------------------------------------ 应用内更新
+    //
+    // 为什么更新源走中转、而不是直连 GitHub Release：
+    //   ① 手机能不能连 GitHub 是不确定的（国内网络 / 没挂代理），而中转本来就
+    //      天天在连 —— 「能调模型」和「能拿到新版本」合成同一个前提，少一个变量。
+    //      这一条是全部理由：更新功能一旦"有时候连不上"，用户就会回到手动装包；
+    //   ② 只需要中转那台机器（Termux / 电脑）连上一次 GitHub，或者你手动把
+    //      APK 丢进它的 apk 目录 —— 所有手机都不用连；
+    //   ③ 顺带白拿一件事：/admin 面板上本来就有每台设备报上来的 version
+    //      （`硬件-版本`那一列），谁还停在旧版一眼看出来，不用挨个问。
+    //
+    // 地址**不新增配置项**：和 [incidentUrl] 同一套推导 —— 上报口 `.../v1/beat`
+    // 的邻居就是 `.../v1/update`。分发方每多填一个地址，就多一处
+    // 「心跳通了、更新 404」的失败模式，而且只在升级那一刻才发现。
+    //
+    // 注意它不是「检查有没有新版」的唯一参数：分发版还要求 relayUrl 在
+    // （[distributionEnabled] 已经保证），所以这里直接兜到 relayUrl。
+    val updateUrl: String
+        get() {
+            // 开发版允许手填完整地址（本机联调 / 指向别的机器）；分发版忽略手填，
+            // 和 [llmBaseUrl] 同一个道理：成员设备不该能把更新源改到别处。
+            val explicit = updateUrlOverride.trim()
+            if (!distributionEnabled && explicit.isNotEmpty()) return explicit
+            val beat = reportUrl.trim()
+            if (beat.endsWith("/v1/beat")) return beat.removeSuffix("beat") + "update"
+            if (distributionEnabled) {
+                val relay = dist!!.optString("relayUrl").trim().trimEnd('/')
+                val root = if (relay.endsWith("/v1")) relay.dropLast(3) else relay
+                return "$root/v1/update"
+            }
+            return ""
+        }
+
+    /** 开发版手填的更新地址（完整 URL，指向 `/v1/update`）。分发版忽略。 */
+    var updateUrlOverride: String
+        get() = sp.getString(KEY_UPDATE_URL, "") ?: ""
+        set(value) = sp.edit().putString(KEY_UPDATE_URL, value.trim()).apply()
+
+    /**
+     * 自动检查更新。默认**开** —— 装完旧包就再没人会去点那个按钮，
+     * 而"手动检查"正是这次要消掉的那一步。
+     */
+    var updateAutoCheck: Boolean
+        get() = sp.getBoolean(KEY_UPDATE_AUTO, true)
+        set(value) = sp.edit().putBoolean(KEY_UPDATE_AUTO, value).apply()
+
+    /**
+     * 下载完之后**自动点系统安装界面上的「安装」**。默认**关**。
+     *
+     * 这条路要靠读屏去点一个别的 App 的按钮（安装器），比"我们自己的界面"
+     * 风险高一档：点错地方在别人的界面上，后果不由我们控制。所以默认关，
+     * 由用户自己打开 —— 他关掉之后仍然可以手动点，功能不会因此不可用。
+     */
+    var updateAutoInstall: Boolean
+        get() = sp.getBoolean(KEY_UPDATE_AUTO_INSTALL, false)
+        set(value) = sp.edit().putBoolean(KEY_UPDATE_AUTO_INSTALL, value).apply()
+
+    /**
+     * 上次检查更新的墙上时间（毫秒）。0 = 从没检查过。
+     *
+     * 用 `System.currentTimeMillis` 而不是 `elapsedRealtime`：要跨重启 ——
+     * 装完包手机会重启一次，用后者会变成"每次开机都查一遍"。
+     */
+    var updateLastCheckAt: Long
+        get() = sp.getLong(KEY_UPDATE_CHECKED, 0L)
+        set(value) = sp.edit().putLong(KEY_UPDATE_CHECKED, value).apply()
+
+    /**
+     * 已经提示过的版本号 —— 同一个版本只提示一次。
+     *
+     * 没有它的话，检查间隔一过就再弹一次「有新版本」，而用户可能**故意**不装
+     * （新版本正在被观测、或者他想等这轮演示跑完）。反复弹会让人把提示当噪音。
+     */
+    var updateNotifiedCode: Int
+        get() = sp.getInt(KEY_UPDATE_NOTIFIED, 0)
+        set(value) = sp.edit().putInt(KEY_UPDATE_NOTIFIED, value).apply()
+
     /**
      * 中转分配的短号（#01 起）。0 = 还没上报成功过。
      *
@@ -862,6 +939,11 @@ class AppConfig(context: Context) {
         private const val KEY_HELP_KEY = "help_key"
         private const val KEY_HELP_MODEL = "help_model"
         private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_UPDATE_URL = "update_url"
+        private const val KEY_UPDATE_AUTO = "update_auto"
+        private const val KEY_UPDATE_AUTO_INSTALL = "update_auto_install"
+        private const val KEY_UPDATE_CHECKED = "update_checked_at"
+        private const val KEY_UPDATE_NOTIFIED = "update_notified_code"
         private const val KEY_CLIPBOARD_ONLY = "clipboard_only"
         private const val KEY_CLIPBOARD_AUTO = "clipboard_auto"
         private const val KEY_MORNING_LINES = "morning_lines"

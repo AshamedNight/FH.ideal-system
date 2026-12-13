@@ -26,6 +26,7 @@ import com.autoreply.app.core.llm.TalkStyle
 import com.autoreply.app.core.log.ChatLogStore
 import com.autoreply.app.core.persona.PersonaLoader
 import com.autoreply.app.core.persona.PersonaPresets
+import com.autoreply.app.core.update.UpdateChecker
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -327,6 +328,179 @@ class SettingsActivity : Activity() {
                 Toast.makeText(this, "已清空聊天记录", Toast.LENGTH_SHORT).show()
                 recreate()
             })
+        }
+
+        // ---- 版本更新（应用内更新）----
+        //
+        // 2026-12-13：发版一直是「push → CI 出包 → 电脑上下载 → 一台一台 adb 装」。
+        // 换到第三台设备之后，最贵的已经不是写代码，是**把包送到那台手机上**。
+        // 这一段补的就是最后那一环：设备自己去中转问、自己下、自己弹安装。
+        //
+        // 为什么更新源是中转而不是 GitHub：手机能不能连 GitHub 不确定（国内网络、
+        // 没挂代理），而中转本来就天天在连 —— 「能生成回复」和「能拿到新版本」
+        // 合成同一个前提，少一个变量。中转那台机器（Termux / 电脑）连一次就够，
+        // 或者你手动把 APK 丢进它的 apk 目录。
+        val updateStatus = status(
+            "当前版本 ${UpdateChecker.installedName}（#${UpdateChecker.installedCode}）", false
+        )
+        root.addView(section("版本更新"))
+        root.addView(updateStatus)
+
+        fun showUpdate(text: String, warn: Boolean) {
+            updateStatus.text = text
+            updateStatus.setTextColor(getColor(if (warn) R.color.warn else R.color.ink))
+        }
+
+        // 查 + 下（后台线程），进度回主线程刷上面那一行。
+        // 装包单独一步：它要跳到系统界面上，前两步都成立才走。
+        fun fetchThenInstall(autoInstall: Boolean) {
+            // 开发版：先把框里刚填的地址落进配置再查。
+            // 不这么做的话「填了地址、没点保存、点检查」会拿旧地址去问，
+            // 报出来的错跟地址无关（404/连不上），排查方向直接跑偏。
+            if (!config.distributionEnabled) {
+                val typed = textOf("updateUrl")
+                if (typed.isNotEmpty()) config.updateUrlOverride = typed
+            }
+            if (config.updateUrl.isBlank()) {
+                showUpdate(
+                    "没有更新源：分发版要填 relayUrl，开发版在下面填「更新地址」或「上报地址」",
+                    true,
+                )
+                return
+            }
+            if (!UpdateChecker.canInstall(this)) {
+                showUpdate("还没允许「安装未知应用」——先点「去授权」，系统那一步必须你自己开", true)
+            } else {
+                showUpdate("正在问中转有没有新版本…", false)
+            }
+            val ctx = this
+            Thread {
+                val latest = UpdateChecker.check(config)
+                val failMsg = latest.exceptionOrNull()?.let {
+                    "检查失败：${it.message.orEmpty().ifBlank { it.javaClass.simpleName }}"
+                }
+                runOnUiThread {
+                    if (failMsg != null) showUpdate(failMsg, true)
+                }
+                val l = latest.getOrNull() ?: return@Thread
+                if (!l.isNewerThan(UpdateChecker.installedCode)) {
+                    runOnUiThread {
+                        showUpdate("已是最新（中转上是 ${l.name} / code ${l.code}）", false)
+                    }
+                    return@Thread
+                }
+                runOnUiThread {
+                    showUpdate("有新版本 ${l.name}（code ${l.code}，${l.size / 1024} KB），正在下载…", true)
+                }
+                val got = UpdateChecker.download(ctx, config, l) { pct ->
+                    // 每 10% 刷一次：太密会在主线程排队，反而看着像卡住
+                    if (pct % 10 == 0) {
+                        runOnUiThread {
+                            showUpdate(
+                                "下载中新版本 ${l.name}（code ${l.code}）：$pct%（${l.size / 1024} KB）",
+                                true,
+                            )
+                        }
+                    }
+                }
+                val apk = got.getOrNull()
+                if (apk == null) {
+                    val e = got.exceptionOrNull()
+                    runOnUiThread {
+                        showUpdate(
+                            "下载失败：${e?.message.orEmpty().ifBlank { e?.javaClass?.simpleName ?: "未知" }}",
+                            true,
+                        )
+                    }
+                    return@Thread
+                }
+                config.updateNotifiedCode = l.code
+                runOnUiThread {
+                    showUpdate("已下载 ${apk.name}（${apk.length() / 1024} KB）。", false)
+                }
+                if (!autoInstall) return@Thread
+                val ins = UpdateChecker.install(ctx, apk)
+                runOnUiThread {
+                    ins.onSuccess { msg -> showUpdate("$msg —— 在系统界面上点「安装」", false) }
+                        .onFailure { e ->
+                            showUpdate(
+                                "安装没起来：${e.message.orEmpty().ifBlank { e.javaClass.simpleName }}",
+                                true,
+                            )
+                        }
+                }
+            }.apply { name = "update-ui"; isDaemon = true }.start()
+        }
+
+        root.addView(action("检查并下载新版本") {
+            fetchThenInstall(autoInstall = false)
+        })
+        root.addView(action("检查、下载并让系统安装") {
+            fetchThenInstall(autoInstall = true)
+        })
+
+        // 已经下好但没装成的包：重启/杀进程之后还留在 filesDir/update 里。
+        // 没有这个入口的话，用户只能再走一遍"检查（人家已经是最新）→ 没有新版本"，
+        // 然后陷入「明明下过了，装不了」。
+        UpdateChecker.pendingApk(this)?.let { apk ->
+            root.addView(note("本机已有一个下载好的包：${apk.name}（${apk.length() / 1024} KB）。"))
+            root.addView(action("装上这个已经下好的包") {
+                val r = UpdateChecker.install(this, apk)
+                Toast.makeText(
+                    this,
+                    r.getOrElse { "装不了：${it.message.orEmpty()}" },
+                    Toast.LENGTH_LONG,
+                ).show()
+            })
+        }
+
+        if (!UpdateChecker.canInstall(this)) {
+            root.addView(note(
+                "系统还没允许本应用「安装未知应用」。这是 Android 8 起的硬要求，" +
+                    "没有它连安装界面都打不开 —— 点下面的按钮去开，开完回来再点「检查并下载」。"
+            ))
+            root.addView(action("去授权「安装未知应用」") {
+                if (!UpdateChecker.openInstallPermission(this)) {
+                    Toast.makeText(
+                        this,
+                        "打不开那一页，请手动去：设置 → 应用 → 本应用 → 安装未知应用",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            })
+        }
+
+        root.addView(
+            check("自动检查更新（每 6 小时最多一次）", config.updateAutoCheck) {
+                config.updateAutoCheck = it
+            }
+        )
+        root.addView(
+            check("装的时候自动点「安装」（读屏代点系统界面）", config.updateAutoInstall) {
+                config.updateAutoInstall = it
+            }
+        )
+        root.addView(note(
+            "自动检查只查不下：查到新版会在首页/日志里说一句，等你点上面那两个按钮。" +
+                "这样「什么时候装新版本」仍由你决定 —— 正在跑演示的时候被顶掉是最烦的。\n\n" +
+                "「自动点安装」是读屏去点**系统安装界面**上的「安装」。签名校验、权限列表、" +
+                "系统扫描一样都不少，它只是替你按那一下。默认关：那毕竟是别人的界面，点错地方" +
+                "我们控制不了。\n\n" +
+                "下载的包放在 App 私有目录（filesDir/update），装完可以删；" +
+                "校验用的是中转给的 SHA-256，对不上就不装。"
+        ))
+        if (!config.distributionEnabled) {
+            root.addView(field(
+                "updateUrl",
+                "更新地址（完整 URL，指向 /v1/update；留空则从「上报地址」推）",
+                config.updateUrlOverride,
+                InputType.TYPE_TEXT_VARIATION_URI,
+            ))
+            root.addView(note(
+                "开发版专用。分发版忽略这个框 —— 成员设备不该能把更新源改到别处，" +
+                    "和模型地址同一个道理。\n" +
+                    "现在实际用的是：${config.updateUrl.ifBlank { "（没有）" }}"
+            ))
         }
 
         // ---- 排查：运行日志 ----
@@ -1027,6 +1201,8 @@ class SettingsActivity : Activity() {
             config.helpModel = textOf("helpModel")
             // 上报地址同样只在开发版里有这个框
             config.reportUrlOverride = textOf("reportUrl")
+            // 更新地址也只在开发版里有；分发版的更新源必须跟着中转走
+            config.updateUrlOverride = textOf("updateUrl")
         }
         // 人设（persona / personaJson）不在这里写了：两个输入框已经挪进「话术管理」，
         // 页面里根本没有这两个 key。硬写会把配置清空 —— textOf 对不存在的输入框返回空串。

@@ -16,6 +16,16 @@
       只在用户点面板上的「说一句」时用，平时不碰麦克风。
     -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!--
+      应用内更新（2026-12-13）。Android 8 起，一个 App 要装另一个 APK 必须先
+      被用户单独授权「安装未知应用」—— 声明这条权限只是让我们**能问**，
+      用户没点过那个开关之前照样装不了（[UpdateChecker.canInstall] 先问再引导）。
+
+      不要试着绕过它：那是系统的安全边界，不是可以"适配"的兼容性问题。
+      少点一下的办法只有一个 —— 装的时候由读屏自己点系统安装界面上的「安装」，
+      签名校验、权限列表、系统扫描一样都不少。
+    -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!--
       包可见性（Android 11+）：不声明 queries，getLaunchIntentForPackage 永远返回 null，
@@ -160,6 +170,21 @@
                 android:name="android.view.im"
                 android:resource="@xml/method" />
         </service>
+
+        <!--
+          应用内更新把下载好的 APK 交给系统安装器（2026-12-13）。
+
+          exported=false + grantUriPermissions：只有我们自己用
+          FLAG_GRANT_READ_URI_PERMISSION 递出去的那一次读得到，授权随那次
+          Intent 结束 —— 别的 App 拿着 `content://<包名>.apk/...` 猜也没用。
+          authorities 用 ${applicationId} 拼：dev/prod 两个包同时装着时
+          authority 撞车会直接装不上（INSTALL_FAILED_CONFLICTING_PROVIDER）。
+        -->
+        <provider
+            android:name=".core.update.ApkProvider"
+            android:authorities="${applicationId}.apk"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
     </application>
 

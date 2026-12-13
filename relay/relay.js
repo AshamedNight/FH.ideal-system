@@ -56,6 +56,26 @@ const DATA = process.env.DATA || path.join(__dirname, 'relay-data.json');
 /** 心跳落盘目录。跟账本分开放：账本是整份重写，心跳是追加。 */
 const REPORTS = process.env.REPORTS || path.join(__dirname, 'data');
 
+/**
+ * 应用内更新（2026-12-13）：放 APK 的目录。
+ *
+ * App 不直连 GitHub —— 手机能不能连 GitHub 是不确定的（国内网络、没挂代理），
+ * 而中转本来就天天在连。所以「能生成回复」和「能拿到新版本」合成同一个前提，
+ * 少一个变量。这台机器（Termux / 电脑）连一次就够，或者你手动把 APK 丢进来。
+ */
+const APK_DIR = process.env.APK_DIR || path.join(__dirname, 'apk');
+
+/**
+ * GitHub 仓库（`owner/name`）。配了它，中转会自己定时去 Releases 拉最新包。
+ *
+ * 不配也能用：把 `app-<versionCode>.apk` 和（可选）`update.json` 手动放进
+ * [APK_DIR] 即可。这条自动通道只是省掉"人再下一次"。
+ */
+const GH_REPO = (process.env.GH_REPO || '').trim();
+
+/** 多久去 GitHub 看一次（分钟）。默认 60：出包本来就不快，没必要查得勤。 */
+const UPDATE_SYNC_MIN = Number(process.env.UPDATE_SYNC_MIN || 60);
+
 /** 账本里只留最近几天，避免文件无限长。 */
 const KEEP_DAYS = 3;
 
@@ -695,6 +715,260 @@ function json(res, code, obj, extraHeaders) {
     extraHeaders || {}
   ));
   res.end(s);
+}
+
+// ------------------------------------------------------------------ 应用内更新
+//
+// 一个目录 + 一个接口，就够把所有设备从旧版拉到新版。设计要点：
+//   · **中转给完整信息**（code / name / size / sha256），设备端只负责比较和校验。
+//     反过来（设备自己去 GitHub 查）等于把"能不能连 GitHub"这个变量
+//     摊到每一台手机上 —— 那正是这套东西要消掉的东西；
+//   · 文件从本地磁盘流式吐出。设备**永远不直连 GitHub**；
+//   · `update.json` 可选：没有就从文件名 `app-<code>.apk` 里取版本号。
+//     少一个必须维护的文件，就少一处「改了 APK 忘了改 json」。
+
+/** 本地 APK 信息缓存（按 文件+大小+修改时间 失效）。sha256 每次算要读 1.7MB。 */
+let apkCache = { key: '', info: null };
+
+/** 目录里所有 .apk，按「文件名里的版本号」倒序（没有编号的排在最后、按修改时间）。 */
+function apkFileList() {
+  let names = [];
+  try {
+    names = fs.readdirSync(APK_DIR);
+  } catch (_) {
+    return [];
+  }
+  const out = [];
+  names.forEach((f) => {
+    if (!/\.apk$/i.test(f)) return;
+    const full = path.join(APK_DIR, f);
+    let st;
+    try {
+      st = fs.statSync(full);
+    } catch (_) {
+      return;
+    }
+    if (!st.isFile() || st.size <= 0) return;
+    const m = /(\d+)\.apk$/i.exec(f);
+    out.push({ file: full, name: f, size: st.size, mtime: st.mtimeMs || st.mtime.getTime(), code: m ? Number(m[1]) : 0 });
+  });
+  out.sort((a, b) => (b.code - a.code) || (b.mtime - a.mtime));
+  return out;
+}
+
+function readUpdateJson() {
+  try {
+    const raw = fs.readFileSync(path.join(APK_DIR, 'update.json'), 'utf8');
+    const o = JSON.parse(raw);
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function sha256File(file) {
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * update.json 的「戳」（大小+修改时间）。空串 = 没有这个文件。
+ *
+ * 必须进缓存键：只按 APK 判失效的话，改完 update.json（改的是说明文字，
+ * 包没换）会一直拿到旧的 name/notes —— 现场表现是"我明明改了说明，
+ * 设备上还是旧的"，而重启中转才恢复，最难联想到缓存。
+ */
+function apkJsonStamp() {
+  try {
+    const st = fs.statSync(path.join(APK_DIR, 'update.json'));
+    return st.size + '@' + Math.round(st.mtimeMs || st.mtime.getTime());
+  } catch (_) {
+    return 'none';
+  }
+}
+
+/**
+ * 当前该发的那个包。
+ *
+ * 版本号以**文件名**为准（`app-<code>.apk`）：CI 生成的文件名和 update.json
+ * 里的 code 是同一次构建出来的，但只有文件名是"这个包本身"的属性 ——
+ * json 可能还留着上一次的内容（尤其手改的时候）。
+ */
+function buildUpdateInfo() {
+  const list = apkFileList();
+  if (!list.length) return null;
+  const local = list[0];
+  const key = local.file + '|' + local.size + '|' + Math.round(local.mtime) + '|' + apkJsonStamp();
+  if (apkCache.key === key && apkCache.info) return apkCache.info;
+
+  const meta = readUpdateJson();
+  const code = local.code > 0 ? local.code : (Number(meta.code) || 0);
+  // meta 里的 sha256 只在**它说的就是当前这个文件**时才信；
+  // 否则自己算 —— 手放进去的包旁边可能还躺着上次的 json。
+  const metaHash = String(meta.sha256 || '').trim().toLowerCase();
+  const metaFile = String(meta.file || '').trim();
+  const hash = (metaFile && metaFile === local.name && /^[0-9a-f]{64}$/.test(metaHash))
+    ? metaHash
+    : sha256File(local.file);
+
+  const info = {
+    code,
+    name: String(meta.name || '').trim() || ('code ' + code),
+    size: local.size,
+    sha256: hash,
+    // 相对路径：同一个 update.json 在穿透域名 / 局域网 IP / 127.0.0.1
+    // 三种访问方式下都对。设备端会把它拼到自己的更新地址上。
+    url: '/v1/update/apk',
+    notes: String(meta.notes || '').trim(),
+    publishedAt: Number(meta.publishedAt) || Math.round(local.mtime),
+  };
+  apkCache = { key, info };
+  console.log('[update] 当前分发 code=' + code + ' ' + local.name + ' ' + local.size + 'B');
+  return info;
+}
+
+/** 把 APK 流式发出去。 */
+function serveApk(req, res) {
+  const list = apkFileList();
+  if (!list.length) {
+    return json(res, 404, { error: { message: '中转上还没有 APK（把 app-<versionCode>.apk 放进 ' + APK_DIR + '）' } });
+  }
+  const local = list[0];
+  let st;
+  try {
+    st = fs.statSync(local.file);
+  } catch (e) {
+    return json(res, 404, { error: { message: 'APK 读不到：' + e.message } });
+  }
+  res.writeHead(200, {
+    'Content-Type': 'application/vnd.android.package-archive',
+    'Content-Length': st.size,
+    // 不缓存：同一个 versionCode 可能被重出包覆盖（改完 assets 再打一次）
+    'Cache-Control': 'no-store',
+    'X-Apk-Code': String(local.code || 0),
+  });
+  const rs = fs.createReadStream(local.file);
+  rs.on('error', () => {
+    try {
+      res.destroy();
+    } catch (_) {}
+  });
+  rs.pipe(res);
+  console.log('[update] 下发 APK ' + local.name + ' ' + st.size + 'B');
+}
+
+/**
+ * 从 GitHub Release 拉一个文件到本地（跟随 302）。
+ *
+ * GitHub 的 `.../releases/latest/download/<asset>` 会跳两次才到真正的
+ * objects.githubusercontent.com —— 不跟跳转就只能拿到 302 的空白 body。
+ */
+function ghDownload(url, dest, cb) {
+  const go = (u, hops) => {
+    if (hops > 5) return cb(new Error('跳转太多次'));
+    https.get(u, { headers: { 'User-Agent': 'autoreply-relay' } }, (r) => {
+      if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location) {
+        r.resume();
+        return go(r.headers.location, hops + 1);
+      }
+      if (r.statusCode !== 200) {
+        r.resume();
+        return cb(new Error('HTTP ' + r.statusCode));
+      }
+      const tmp = dest + '.part';
+      const ws = fs.createWriteStream(tmp);
+      let got = 0;
+      r.on('data', (b) => {
+        got += b.length;
+      });
+      r.pipe(ws);
+      ws.on('finish', () => {
+        try {
+          fs.renameSync(tmp, dest);
+        } catch (e) {
+          return cb(e);
+        }
+        cb(null, got);
+      });
+      ws.on('error', (e) => {
+        try {
+          fs.unlinkSync(tmp);
+        } catch (_) {}
+        cb(e);
+      });
+    }).on('error', cb);
+  };
+  go(url, 0);
+}
+
+/**
+ * 去 GitHub 看一眼有没有新的正式包，有就拉下来。
+ *
+ * 失败**绝不影响转发**：这条链路是锦上添花，连不上 GitHub 只是"这次没同步"，
+ * 本地已有的包照样能发。所以所有错误都只打一行日志。
+ */
+function syncFromGitHub() {
+  if (!GH_REPO) return;
+  try {
+    fs.mkdirSync(APK_DIR, { recursive: true });
+  } catch (_) {}
+  const metaTmp = path.join(APK_DIR, 'update.json.part');
+  ghDownload('https://github.com/' + GH_REPO + '/releases/latest/download/update.json', metaTmp, (err) => {
+    if (err) {
+      console.log('[update] 拉 update.json 失败：' + err.message + '（本地已有的包不受影响）');
+      return;
+    }
+    let meta;
+    try {
+      meta = JSON.parse(fs.readFileSync(metaTmp, 'utf8'));
+    } catch (e) {
+      try {
+        fs.unlinkSync(metaTmp);
+      } catch (_) {}
+      console.log('[update] update.json 不是合法 JSON：' + e.message);
+      return;
+    }
+    const code = Number(meta.code) || 0;
+    const list = apkFileList();
+    const localCode = list.length ? list[0].code : 0;
+    if (code <= 0) {
+      try {
+        fs.unlinkSync(metaTmp);
+      } catch (_) {}
+      console.log('[update] update.json 没有 code 字段，跳过');
+      return;
+    }
+    if (localCode >= code) {
+      try {
+        fs.unlinkSync(metaTmp);
+      } catch (_) {}
+      console.log('[update] 已是最新（本地 ' + localCode + ' / 远端 ' + code + '）');
+      return;
+    }
+    const asset = String(meta.asset || 'app-release.apk').trim() || 'app-release.apk';
+    const dest = path.join(APK_DIR, 'app-' + code + '.apk');
+    ghDownload('https://github.com/' + GH_REPO + '/releases/latest/download/' + asset, dest, (e2, got) => {
+      if (e2) {
+        console.log('[update] 拉 APK 失败：' + e2.message);
+        return;
+      }
+      // APK 到位之后才写 json：反过来的话，那一小段时间里
+      // buildUpdateInfo 会拿 code 去指一个还没下完的文件。
+      meta.code = code;
+      meta.asset = asset;
+      meta.file = 'app-' + code + '.apk';
+      try {
+        fs.writeFileSync(path.join(APK_DIR, 'update.json'), JSON.stringify(meta, null, 2));
+      } catch (e) {
+        console.log('[update] 写 update.json 失败：' + e.message);
+      }
+      apkCache = { key: '', info: null };
+      console.log('[update] 已同步 code=' + code + ' ' + got + 'B → ' + dest);
+    });
+  });
 }
 
 /** 只允许本机调用：管理接口不该暴露给成员设备。 */
@@ -1422,6 +1696,27 @@ const server = http.createServer((req, res) => {
     return json(res, 200, { ok: true });
   }
 
+  // 应用内更新：**不校验令牌**。
+  //
+  // 想清楚过的：APK 本来就要人手一份，pinned 模式下所有设备共用同一个
+  // SHARED_KEY（能伪造），令牌在这一口没有任何保护力。而一旦这里因为令牌
+  // 过期/格式变化而 401，全网的设备就都升不了级 —— 代价和收益完全不成比例。
+  // 真要让更新源只对成员开放，正确做法是让中转只监听内网/穿透白名单，
+  // 而不是在这里加一道假门。
+  if (p === '/v1/update' && req.method === 'GET') {
+    const info = buildUpdateInfo();
+    if (!info) {
+      return json(res, 404, {
+        error: { type: 'no_apk', message: '中转上还没有 APK，把 app-<versionCode>.apk 放进 ' + APK_DIR },
+      });
+    }
+    return json(res, 200, info);
+  }
+
+  if (p === '/v1/update/apk' && req.method === 'GET') {
+    return serveApk(req, res);
+  }
+
   // 客户端查额度（App 首页/面板显示"今日剩余 N 条"用）
   if (p === '/v1/quota' && req.method === 'GET') {
     const id = deviceFromToken(bearer(req));
@@ -1928,6 +2223,14 @@ if (!cli()) {
     console.log(`[relay] 设备面板：http://127.0.0.1:${PORT}/admin`
       + (ADMIN_TOKEN ? `?token=${'<ADMIN_TOKEN>'}` : ''));
     console.log(`[relay] 心跳落盘：${REPORTS}`);
+    // 更新源：一个目录 + 可选的 GitHub 自动同步。
+    // 首次延迟 8 秒再拉 —— 让 listen 先就位，也不跟启动那一串初始化抢 IO。
+    console.log(`[relay] 更新包目录：${APK_DIR}`
+      + (GH_REPO ? `（每 ${UPDATE_SYNC_MIN} 分钟去 ${GH_REPO} Releases 拉一次）` : '（没配 GH_REPO，只发本地已有的包）'));
+    if (GH_REPO) {
+      setTimeout(syncFromGitHub, 8000);
+      setInterval(syncFromGitHub, Math.max(5, UPDATE_SYNC_MIN) * 60 * 1000);
+    }
     console.log(`[relay] 本机自测：curl http://127.0.0.1:${PORT}/healthz`);
   });
 }

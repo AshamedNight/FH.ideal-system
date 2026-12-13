@@ -128,7 +128,47 @@ jobs:
         # tee 存一份日志，供失败时提取错误；pipefail 保证 gradle 退出码不被管道吞掉。
         run: |
           set -o pipefail
+          # 把版本号导出给后面的步骤用（update.json 里那个 name）。
+          # 不让 Generate update.json 自己再算一遍：两处表达式会漂，
+          # 而漂出来的症状是"设备说 0.1.0-dev.41，Release 页面写 0.1.0-dev.42"——
+          # 排在后面才发现，而且看起来像设备端读错了。
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           gradle :app:assembleRelease :mockplatform:assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/build.log
+
+      # 应用内更新的元数据（2026-12-13）。
+      #
+      # 中转只认这个文件，不解析 APK：版本号、大小、SHA-256 都在这里，
+      # 设备端拿它跟自己的 versionCode 比、跟下载下来的字节核。
+      # 少了 size/sha256，"下到一半断了"在设备上会表现为"下载成功、安装失败"，
+      # 而那个报错（解析包时出现问题）完全不提这个文件是残缺的。
+      #
+      # asset 字段是 Relay 从 GitHub 拉文件时用的名字 —— 必须和 upload-artifact
+      # 里那个文件名一致，改了这里就要改那边（否则 relay 会 404，而症状是
+      # "本地包一直不更新"，看起来像设备端坏了）。
+      - name: Generate update.json
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          NAME=$(basename "$APK")
+          CODE="${{ github.run_number }}"
+          # 版本名取自 Build 那一步导出的 APP_VERSION（见那里的注释）。
+          # 兜底写死一个也不会错的形状：宁可名字难看，也不要空字符串 ——
+          # 空 name 在设备上显示成"code 123"，用户很难确认自己装的是哪一版。
+          VER="${APP_VERSION:-0.1.0-dev.$CODE}"
+          SHA=$(sha256sum "$APK" | awk '{print $1}')
+          SIZE=$(stat -c %s "$APK")
+          cat > "$(dirname "$APK")/update.json" <<JSON
+          {
+            "code": $CODE,
+            "name": "$VER",
+            "size": $SIZE,
+            "sha256": "$SHA",
+            "asset": "$NAME",
+            "notes": "构建 #$CODE"
+          }
+          JSON
+          # 先自己念一遍：格式坏了的话这里就是最后一个能看清的地方
+          cat "$(dirname "$APK")/update.json"
 
       # 把编译器真正的错误（e: 开头那几行）提到页面顶部。
       # 不加这一步，失败时要在几千行日志里往上翻，而且很容易翻错段落 ——
@@ -188,7 +228,12 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: autoreply-apk
-          path: app/build/outputs/apk/release/*.apk
+          # update.json 必须跟 APK 一起上传：release 那一 job 只按这个 artifact
+          # 取文件，漏了它 Release 页面上就只有 APK，relay 那边永远拉不到版本信息
+          # —— 而症状是"新包出来了、设备一直说已是最新"。
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/update.json
           if-no-files-found: error
 
       # 沙盒假平台：两个 flavor 各一个 APK，少一个就测不了「切平台」。
