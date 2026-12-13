@@ -8,3 +8,9 @@
 *.yml text eol=lf
 *.yaml text eol=lf
 *.sh text eol=lf
+
+# relay 的配置文件是给 cmd 的 `for /f` 读的：LF-only 的文件会让它吞掉
+# 第一条数据行（2026-12-13 实测：UPSTREAM_KEY 整行消失，而 relay 照样起来，
+# 只是每个请求 500）。模板必须 checkout 成 CRLF，否则别人 clone 下来就是坏的。
+relay/relay.env.example text eol=crlf
+relay/relay.env text eol=crlf
