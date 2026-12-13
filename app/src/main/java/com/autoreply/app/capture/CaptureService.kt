@@ -3603,6 +3603,30 @@ class CaptureService : AccessibilityService() {
             logAuto("连点：剩 $batchLeft 个 · 「${peer.ifEmpty { "（读不到昵称）" }}」$leftTxt")
         }
 
+        // ---- 「最后一句是我方说的」只有**到底了**才算数 ----
+        //
+        // 2026-12-13 真机（新设备）：切进一个会话后程序上滑找过对方的话
+        // （searchPeerWord / 平台自己把列表停在半路），接着往下滑**没到底**就停住 ——
+        // 读到的最新一条是我方那条，它下面还有一条平台代发的招呼（「来自缘分小助手」）
+        // 没进视口。于是 lastOther 指向更早那句、被去重判成「已经回过」，
+        // 这个明明还能回的会话就被跳过去了。
+        //
+        // 判据只能是「末条是我方」这一个形状：末条是对方时本来就要回，不用多滚一次。
+        // 而且必须走 readBottomTail —— 它会清掉 2 秒节流。上滑刚刷新过 lastScrollAt，
+        // 默认这次读取根本不滚，读数一模一样、日志也看不出异常。
+        if (batchActive && !justFilled && messages.isNotEmpty() && !messages.last().fromOther) {
+            val tail = NodeQuery.readBottomTail(root, profile) { targetRoot() }
+            if (tail.any { it.fromOther }) {
+                // 这里不重取 root：本函数上面第 3523 行的 readMessages 本来就会滚到底，
+                // 之后一直用同一个 root —— 同一窗口的节点树是原地更新的。
+                messages = tail
+                logAuto(
+                    "末条是我方 → 滚到底又看到 ${tail.count { it.fromOther }} 条对方的话" +
+                        "（含平台代发招呼），这个会话不跳过"
+                )
+            }
+        }
+
         val lastOther = messages.lastOrNull { it.fromOther }
         val pendingHere = lastOther != null &&
             !dedup.isDuplicate(

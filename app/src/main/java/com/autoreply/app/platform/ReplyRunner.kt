@@ -274,6 +274,20 @@ class ReplyRunner(
                 }
             }
         }
+        // 同一件事的第二处（判据同一份，见 CaptureService.batchStep 的同段注释）：
+        // 「末条是我方」只有到底了才算数。手动点「生成 / 生成下一条」走的是这里，
+        // 演示走的是 CaptureService —— 两边少一处，症状就是「点生成能回、演示照样跳」。
+        if (messages.isNotEmpty() && !messages.last().fromOther) {
+            val tail = NodeQuery.readBottomTail(root, profile) { service.targetRoot() }
+            if (tail.any { it.fromOther }) {
+                root = service.targetRoot() ?: root
+                messages = tail
+                service.logAuto(
+                    "末条是我方 → 滚到底又看到 ${tail.count { it.fromOther }} 条对方的话" +
+                        "（含平台代发招呼）"
+                )
+            }
+        }
         // 上下文来源计数（重读之后再记，否则算的是第一次那份）
         val fromTree = messages.size
         var fromNotify = 0

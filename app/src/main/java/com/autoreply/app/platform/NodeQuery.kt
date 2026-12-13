@@ -216,6 +216,17 @@ object NodeQuery {
          * 否则刚往上翻出来又被滚回系统卡里。
          */
         scrollToBottom: Boolean = true,
+        /**
+         * 滚到底以后**不再因为「全是平台代发招呼」而回退到滚之前那一屏**。
+         *
+         * 只有 [readBottomTail] 传 true：它的用途恰好相反 —— 要确认的就是
+         * 「列表最底下那条到底是谁说的」。回退的话，底部新到的那条招呼被丢掉，
+         * 上面那条我方气泡成了末条，调用方就会得出「对方没回」这个错误结论。
+         *
+         * 真对话（上面一屏）不会因此丢：这一支会用 [mergeTail] 把尾部的招呼**接在**
+         * 真实对话后面，而不是替换掉它。
+         */
+        keepTail: Boolean = false,
     ): List<ChatMessage> {
         if (profile.message.isEmpty()) return emptyList()
 
@@ -249,7 +260,8 @@ object NodeQuery {
             // 来自缘分小助手"就会把上午聊的整段顶掉（2026-12-05 引入
             // readableMessage 后的回归：以前那张卡被排掉、afterScroll 为空，
             // 自然回退到 beforeScroll；现在它可读，就变成"非空即采用"）。
-            afterScroll.all { it.fromAssistant } && beforeScroll.any { !it.fromAssistant } -> beforeScroll
+            afterScroll.all { it.fromAssistant } && beforeScroll.any { !it.fromAssistant } ->
+                if (keepTail) mergeTail(beforeScroll, afterScroll) else beforeScroll
             // 滚到底以后**一句对方的话都没有**，而滚之前有 → 这一滚滚进了底部那堆系统卡里。
             //
             // 灰框（爱聊 `#system_info`）和平台引导卡都**不匹配气泡 id**，却各占一条消息的高度；
@@ -260,6 +272,55 @@ object NodeQuery {
             afterScroll.none { it.fromOther } && beforeScroll.any { it.fromOther } -> beforeScroll
             else -> afterScroll
         }
+    }
+
+    /**
+     * 把「滚到底才发现的那几条招呼」**接在**真实对话后面，而不是替换掉它。
+     *
+     * 只接 after 里 before 没有的（按「方向 + 正文」认人），最多两条 ——
+     * 底部那一堆系统卡往往是同一张重复渲染，接五条只会把提示词撑爆。
+     * 文本可能和上面的对话重复（对方连发两句一样的），这里不去重那一层：
+     * 宁可多一句"嗯"，也不要把最新那条丢了。
+     */
+    private fun mergeTail(
+        before: List<ChatMessage>,
+        after: List<ChatMessage>,
+    ): List<ChatMessage> {
+        val seen = before.map { it.fromOther to it.text }.toHashSet()
+        val tail = after.filter { (it.fromOther to it.text) !in seen }.takeLast(2)
+        return if (tail.isEmpty()) before else before + tail
+    }
+
+    /**
+     * 「末条是我方」时唯一还能下的结论前提：**真的在列表底部**。
+     *
+     * 2026-12-13 真机（新设备）：切进会话后程序上滑找过对方的话（[searchPeerWord]），
+     * 或者平台自己把列表停在半路 —— 往下滑**没到底**就停住。这时读到的最新一条
+     * 是我方那条，它下面还有一条平台代发的招呼（「来自缘分小助手」）没进视口。
+     * 调用方于是得出「对方没回 / 已经回过」，把还能回的会话跳过去。
+     *
+     * 两个坑都得在这里挡掉：
+     *  · **2 秒节流**：上滑刚刷新过 [lastScrollAt]，默认的 `scrollToBottom` 这次
+     *    根本不滚，读数一模一样 —— 日志上看不出任何异常，只有把 `lastScrollAt`
+     *    清零才真的会动；
+     *  · **全招呼回退**：滚到底之后底部只有招呼卡时，[readMessages] 会回退到滚之前
+     *    那屏（那是给"读上下文"用的），这里要的恰好相反，所以走 `keepTail`。
+     *
+     * @param freshRoot 滚完重取根节点：滚动后列表项会被回收，旧引用读到的还是滚之前那屏。
+     */
+    fun readBottomTail(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        freshRoot: () -> AccessibilityNodeInfo?,
+    ): List<ChatMessage> {
+        if (profile.message.isEmpty()) return emptyList()
+        // 绕过 2 秒节流（见上）。这一行是这个函数存在的理由，删掉等于没写。
+        lastScrollAt = 0L
+        val atBottom = readMessages(root, profile, scrollToBottom = true, keepTail = true)
+        val cur = freshRoot() ?: root
+        if (cur === root) return atBottom
+        val again = readMessages(cur, profile, scrollToBottom = false, keepTail = true)
+        return if (again.size >= atBottom.size) again else atBottom
     }
 
     /**
