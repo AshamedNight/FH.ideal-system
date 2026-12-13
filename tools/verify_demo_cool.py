@@ -317,8 +317,9 @@ def main():
     hb = func_body(cap, "armDemoHeartbeat") or ""
     if not hb:
         bad("armDemoHeartbeat 不存在")
-    elif "demoCoolStart == 0L && idle > DEMO_IDLE_ALARM_MS" not in hb:
-        bad("心跳的「可能卡住了」没排除冷却：冷却期每 30 秒喊一次，用户以为坏了")
+    elif "demoCoolStart == 0L" not in hb or "idle > DEMO_STALL_RECOVER_MS" not in hb:
+        bad("心跳的「没人排下一步」没排除冷却：冷却期每 20 秒被拉去 batchStep 一次，"
+            "退避全废、用户以为坏了")
     else:
         ok("心跳：冷却中的静默不报警（那是设计，不是卡住）")
 

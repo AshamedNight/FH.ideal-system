@@ -37,16 +37,16 @@ CASES = [
     # 告警又写死「没有在等发送确认」→ 真机截图会把人带偏
     ("Q3 告警写死「没有在等发送确认」",
      CS,
-     '"演示：已经 ${idle / 1000} 秒没有任何动作（排程=$planned " +',
-     '"演示：已经 ${idle / 1000} 秒没有任何动作（这次没有在等发送确认，排程=$planned " +'),
+     '"演示：${idle / 1000} 秒没有任何动作（心跳自己 ${beatGap / 1000} 秒才跳一次，" +',
+     '"演示：${idle / 1000} 秒没有任何动作（这次没有在等发送确认，" +'),
 
     # 兜底不排除「等手动粘贴」→ 等粘贴期间被拉去 batchStep，这一页丢下
     ("Q4 兜底不排除等粘贴",
      CS,
      '                if (demoPasteUntil == 0L && demoCoolStart == 0L && demoCoolTask == null &&\n'
-     '                    !planned && idle > DEMO_STALL_RECOVER_MS\n',
+     '                    !planned && !generating && !stepFresh && idle > DEMO_STALL_RECOVER_MS\n',
      '                if (demoCoolStart == 0L && demoCoolTask == null &&\n'
-     '                    !planned && idle > DEMO_STALL_RECOVER_MS\n'),
+     '                    !planned && !generating && !stepFresh && idle > DEMO_STALL_RECOVER_MS\n'),
 
     # 不销 autoRunning → 卡在「上一步没回来」时接上也白接
     ("Q5 兜底不销 autoRunning",

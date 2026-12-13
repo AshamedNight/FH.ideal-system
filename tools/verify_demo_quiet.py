@@ -140,17 +140,24 @@ if "这次没有在等发送确认" in hb:
         "真机上如果正是「待确认」卡住，这句话会把排查方向直接带偏")
 else:
     ok("不再写死「没有在等发送确认」")
-ann = hb[hb.find("DEMO_IDLE_ALARM_MS"):]
-ann = ann[:ann.find("logAuto") + 900] if "logAuto" in ann else ann
+# 2026-12-13：告警和「接上」合成了一道闸 —— 只在真要接上的那一次写一行。
+# 所以状态要从**兜底那段**里找，而不是找一句单独的告警。
+ann = hb[hb.find("DEMO_STALL_RECOVER_MS"):]
+ann = ann[:ann.find("return")] if "return" in ann else ann
 for token, why in (
-    ("待确认=$demoPendingSend", "待确认"),
+    ("待确认=$wasPending", "待确认"),
     ("生成中=$autoRunning", "生成中"),
     ("排程=$planned", "排程"),
 ):
     if token not in ann:
-        bad("告警里没带「%s」的实测值：一张截图分不清卡在哪" % why)
-if all(t in ann for t in ("待确认=$demoPendingSend", "生成中=$autoRunning", "排程=$planned")):
-    ok("告警带 排程 / 待确认 / 生成中 三个实测状态")
+        bad("接上那行没带「%s」的实测值：一张截图分不清卡在哪" % why)
+if all(t in ann for t in ("待确认=$wasPending", "生成中=$autoRunning", "排程=$planned")):
+    ok("接上那行带 排程 / 待确认 / 生成中 三个实测状态")
+if "45 秒" in hb:
+    bad("心跳里还写着「45 秒还这样会自动接上」：阈值已经是 DEMO_STALL_RECOVER_MS，"
+        "硬写一个数会让日志和代码对不上")
+else:
+    ok("文案不再硬写秒数（跟着 DEMO_STALL_RECOVER_MS 走）")
 
 print("== 4. 兜底还在，且排除该排除的 ==")
 if "DEMO_STALL_RECOVER_MS" not in hb:
@@ -159,18 +166,26 @@ else:
     i = hb.find("DEMO_STALL_RECOVER_MS")
     j = hb.rfind("if (", 0, i)
     cond = hb[j:i] if j >= 0 else ""
-    # 条件里必须有这三条：等粘贴、冷却、排程。少一条就会把
-    # 「正在等的那段」当成卡住，拉去 batchStep。
+    # 条件里必须有这些：等粘贴、冷却、排程、生成中、主循环刚排过下一拍。
+    # 少一条就会把「正在等的那段」当成卡住，拉去 batchStep。
     for token, why in (
         ("demoPasteUntil == 0L", "等手动粘贴"),
         ("demoCoolStart == 0L", "冷却"),
         ("demoCoolTask == null", "冷却的任务还在"),
         ("!planned", "排着下一条"),
+        ("!generating", "这一代还在算"),
+        ("!stepFresh", "主循环刚排过下一拍"),
     ):
         if token not in cond:
-            bad("兜底没排除「%s」：那段本来就在等，会被每 45 秒拉去 batchStep" % why)
-    if all(t in cond for t in ("demoPasteUntil == 0L", "demoCoolTask == null", "!planned")):
-        ok("兜底条件：等粘贴 / 冷却 / 排程 全排除")
+            bad("兜底没排除「%s」：那段本来就在等，会被每 20 秒拉去 batchStep" % why)
+    if all(t in cond for t in ("demoPasteUntil == 0L", "demoCoolTask == null", "!planned",
+                               "!generating", "!stepFresh")):
+        ok("兜底条件：等粘贴 / 冷却 / 排程 / 生成中 / 自己刚排过 全排除")
+    if "stepAt" not in hb or "STEP_FRESH_MS" not in hb:
+        bad("stepFresh 不是从 stepAt 推出来的：主循环 800ms 的重试循环会被当成"
+            "「没人排下一步」，于是两条 batchStep 抢着跑")
+    else:
+        ok("stepFresh 认主循环自己排的那一拍")
     if "batchStep()" not in hb[i:]:
         bad("兜底只写日志、不接下一步：喊了一声继续卡着")
     else:
@@ -192,7 +207,7 @@ else:
     ok("autoRunning 超时才复位（没超时说明人家还在跑）")
 if not re.search(r"if \(wasPending\)\s*demoPendingSend = false", tail):
     bad("兜底不清 demoPendingSend（或条件被短路）：点了发送之后那条链断了"
-        "（demoAfterTap 最长 5.2 秒），45 秒后仍然挂着「待确认」，主循环永远不接手")
+        "（demoAfterTap 最长 5.2 秒），20 秒后仍然挂着「待确认」，主循环永远不接手")
 elif "val wasPending = demoPendingSend" not in tail:
     bad("没先把待确认记下来就清：接上之后日志里看不出它原本是卡在哪一笔账上")
 else:

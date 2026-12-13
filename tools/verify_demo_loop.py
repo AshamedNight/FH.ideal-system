@@ -329,7 +329,11 @@ def check_seams():
     i_next = confirm.find("mainHandler.postDelayed(rest, gap)")
     need(i_q > 0 and i_next > i_q,
          "发完先看分条队列：还有下一段就先填，别急着切会话")
-    need("scheduleNextSegment()" in confirm, "分条续填走的是既有的那套轮询")
+    # 2026-12-13：这一拍走 DEMO_SEGMENT_AFTER_SEND_MS —— 走到「确认发出」的唯一
+    # 判据就是"框已经空了"，再花一整个轮询间隔（默认 8 秒）去等一个已知事实，
+    # 就是三条开场白要 30 秒的原因。
+    need("scheduleNextSegment(DEMO_SEGMENT_AFTER_SEND_MS)" in confirm,
+         "分条续填要走既有那套轮询，但第一拍用「刚确认发出」的短间隔")
     need("if (batchActive && !demoActive) return" in cap,
          "scheduleNextSegment 对演示放行（原来 batchActive 就直接 return，演示里分段全丢）")
 
@@ -653,8 +657,11 @@ def check_seams():
     need("private fun noteStepWait" in cap, "有 noteStepWait（等什么要能看见）")
 
     hb = between(cap, "private fun armDemoHeartbeat", "fun demoDoSend", "armDemoHeartbeat")
-    need("DEMO_IDLE_ALARM_MS" in hb and "!batchActive" in hb,
-         "心跳两件事：30 秒一行日志都没有就喊出来 + 主循环不在就拉起来")
+    need("DEMO_STALL_RECOVER_MS" in hb and "!batchActive" in hb,
+         "心跳两件事：谁都没排下一步就接上（每 20 秒）+ 主循环不在就拉起来")
+    need("nextSegmentTask != null" in hb,
+         "分条的那个轮询也算「排着」—— 它最长盯 5 分钟，三个定时器字段全是 null，"
+         "不算进去会让兜底把上一句还没发出的分段丢掉")
     need("demoRestTask != null" in hb,
          "计划内的间隔不算卡住（两条之间本来就要静 4~10 秒，否则每次误报）")
     need("armDemoHeartbeat()" in start_fn, "演示启动时挂上心跳")

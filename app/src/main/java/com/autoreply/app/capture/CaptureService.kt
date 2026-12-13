@@ -162,15 +162,6 @@ class CaptureService : AccessibilityService() {
         private const val SWITCH_VERIFY_MS = 800L
 
         /**
-         * 多久一行日志都没有就报"可能卡住了"。
-         *
-         * 正常推进每一步都会写一行；真正的静默只有一个含义 ——
-         * 停在某个不说话的出口上。给 30 秒余量是因为生成偶尔就慢。
-         * 计划内的"两条之间歇一会儿"（demoRestTask）会把它跳过，不会误报。
-         */
-        private const val DEMO_IDLE_ALARM_MS = 30_000L
-
-        /**
          * 一条草稿最多重放几次。
          *
          * 平台把刚写进去的字清空时（同城真机：250ms 内清掉），原来的处置是
@@ -266,11 +257,32 @@ class CaptureService : AccessibilityService() {
         /**
          * 演示还在跑、却「没有任何排着的定时任务、也没有草稿在等」这么久 → 自己接上。
          *
-         * 这是最后一道网：任何一个出口忘了排下一步，都会落到这里。45 秒 =
-         * 三次心跳 + 一段余量，比"冷却"（4~20 秒一轮）和"两条之间的间隔"
-         * （现在 4~10 秒，那段有 demoRestTask 挡着）都长。
+         * 这是最后一道网：任何一个出口忘了排下一步，都会落到这里。
+         *
+         * **20 秒，不是 45。** 2026-12-13 新设备实测：卡住时面板每 30 秒刷一行同一句，
+         * 人眼看着就是「它不干活了」。而"什么都没排、什么都没在算"这件事**没有**
+         * 任何合法长于 20 秒的形态 —— 合法的"等"全都先被排除了（见 [armDemoHeartbeat]
+         * 里的 planned / 冷却 / 等粘贴 / 生成中 / 主循环刚排过下一拍）。
+         * 45 秒只剩一个后果：每一处漏排都要白等 45 秒。
          */
-        private const val DEMO_STALL_RECOVER_MS = 45_000L
+        private const val DEMO_STALL_RECOVER_MS = 20_000L
+
+        /**
+         * 演示替人点的那条**刚被确认发出**之后，隔多久填下一段（分条的开场白）。
+         *
+         * 8 秒（`burstGapSeconds` 默认值）在那个设置里的含义是「隔几秒看一眼输入框」——
+         * 因为连点/手动时我们**不知道**上一句发了没有，只能看框空不空。
+         * 但演示这条路不一样：走到「确认发出」的唯一判据就是**框已经空了**。
+         * 拿一个已知事实再去等一整个轮询间隔，等于每条分句白付 8 秒：
+         * 三条开场白因此要 30 秒，而不是 12 秒（2026-12-13 用户：「打招呼还能再快吗」）。
+         *
+         * 1.4 秒是"手点完发送、气泡还在上屏"的那一下停顿 —— 再短会看着像连发，
+         * 而"一条一条填、上一条确认发出才填下一条"这个保证不受影响。
+         */
+        private const val DEMO_SEGMENT_AFTER_SEND_MS = 1_400L
+
+        /** 主循环自己排下一拍的时限：这段时间内不许判「没人排下一步」。 */
+        private const val STEP_FRESH_MS = 5_000L
 
         /**
          * 演示：刚切进一个会话、消息区读到 0 条时，重读几次再判「这条不用回」。
@@ -370,6 +382,24 @@ class CaptureService : AccessibilityService() {
      */
     private var stepWaitNoteAt = 0L
     private var stepWaitNoteWhat = ""
+
+    /**
+     * 主循环最近一次**自己**排下一拍（或自己跑起来）的时刻（elapsedRealtime）。
+     *
+     * 为什么需要它：「没人排下一步」和「主循环正拿 800ms 的节奏重试」在心跳眼里
+     * 长得一模一样 —— 三个定时器字段全是 null。2026-12-13 之前，判据只看那些字段，
+     * 于是「等目标界面」（最多 25 次 × 800ms）这段合法等待会被兜底抢走，
+     * 变成两条 batchStep 同时跑。记一个时刻，这种"活着但在自己重试"就不再算卡住。
+     */
+    private var stepAt = 0L
+
+    /**
+     * 兜底要交给主循环的那一拍（见 [demoHandBack]）。
+     *
+     * 只留一个：队列被清掉的两处（对方插话 / 换会话）和分条轮询的出口都会来叫，
+     * 各排一个的话，同一秒里会有两三个 batchStep 抢着跑。
+     */
+    private var demoHandBackTask: Runnable? = null
 
     /** 同一条通知可能被系统更新多次（已读回执、时间刷新），用它去重。 */
     private var lastHitKey: String = ""
@@ -1931,6 +1961,11 @@ class CaptureService : AccessibilityService() {
         // 紧接着一次假"自动接上"—— 那两行会把真正的第一次推进挤出四格。
         demoQuietSince = 0L
         demoStallRecoveries = 0
+        // 「回主循环」那一拍也按场算：留着的话，上一场拖着的那一拍会在
+        // 新一场开始 0.7 秒后插进来，跟新一场自己的第一步撞在一起。
+        demoHandBackTask?.let { mainHandler.removeCallbacks(it) }
+        demoHandBackTask = null
+        stepAt = 0L
         // 冷却的定时器也要撤：留着它会在一场演示结束后还去跑 batchStep，
         // 而那时 demoActive 已经是 false，等于把连点偷偷打开。
         demoCoolTask?.let { mainHandler.removeCallbacks(it) }
@@ -2161,7 +2196,14 @@ class CaptureService : AccessibilityService() {
                 lastBeatAt = now
                 // 计划内的间隔（两条之间歇一会儿 / 刚排上点发送）不是"卡住" ——
                 // 但**不许拿它挡"框里有字没人发"**：那时"等"本身就是错的。
-                val planned = demoRestTask != null || demoSendTask != null
+                // **分条的那个轮询也算「排着」**（2026-12-13）。
+                //
+                // 它原来不在这个判据里：`scheduleNextSegment` 每 `burstGapSeconds`
+                // 看一次输入框，最长盯 5 分钟，这期间上面三个字段全是 null ——
+                // 于是「合法的等」被当成「没人排下一步」，兜底每 45 秒把
+                // 上一句还没发出的分段丢掉、拉回 batchStep 重新生成。
+                val planned = demoRestTask != null || demoSendTask != null ||
+                    nextSegmentTask != null
                 // 「多久没动静」= 有多久**什么都没在等**，不是有多久没写日志。
                 //
                 // 原来一直拿 `now - lastLogAt` 当这个数 —— 可下面那句告警自己也走
@@ -2210,24 +2252,8 @@ class CaptureService : AccessibilityService() {
                         return
                     }
                 }
-                // 冷却中本来就不该有动作：20 秒才看一次是设计，不是卡住。
-                // 等手动粘贴也一样（每 3 秒看一眼框里）—— 这两种都算「有事在等」，
-                // 上面已经把 [demoQuietSince] 归零，所以不跳过也不会误报。
-                if (!planned && demoPasteUntil == 0L && demoCoolStart == 0L && idle > DEMO_IDLE_ALARM_MS) {
-                    // 状态要**实测**，不许写死。原来这句是「这次没有在等发送确认，
-                    // 也没有排着下一条」—— 可它根本没查那两个变量；真机上如果
-                    // 正是「待确认」卡住了，这句就是在撒谎，把排查方向直接带偏。
-                    logAuto(
-                        "演示：已经 ${idle / 1000} 秒没有任何动作（排程=$planned " +
-                            "待确认=$demoPendingSend 生成中=$autoRunning " +
-                            "草稿=${demoDraftText.length}字；心跳自己 ${beatGap / 1000} 秒才跳一次，" +
-                            "应 ${DEMO_HEARTBEAT_MS / 1000} 秒）。" +
-                            "心跳间隔正常 = 逻辑卡住；心跳也被拖长 = 进程被系统限速。" +
-                            "45 秒还这样会自动接上"
-                    )
-                }
                 // 心跳被拖长 = 这个进程被限速/冻结（不是逻辑卡住）。单独写一行，
-                // 因为「排着下一条」时上面的告警会被跳过，而那时同样可能被冻住。
+                // 因为「排着下一条」时下面的兜底会被跳过，而那时同样可能被冻住。
                 if (beatGap > DEMO_HEARTBEAT_MS * 2) {
                     logAuto(
                         "演示：心跳晚了 ${beatGap / 1000} 秒（应 ${DEMO_HEARTBEAT_MS / 1000} 秒）—— " +
@@ -2236,25 +2262,34 @@ class CaptureService : AccessibilityService() {
                             "（小窗/浮窗）"
                     )
                 }
-                // **最后一道网：谁都没排下一步。**
+                // **最后一道网：谁都没排下一步 —— 而且这一刻就自己接上。**
                 //
-                // 演示还在跑（demoActive），可三个定时器全空、也没有草稿在等发送 ——
-                // 说明某个出口忘了接下一步（2026-12-12 之前那次：日志停在
-                // 「再写一遍（第 2/2 次）」之后再无一行，连"卡住"的告警都没触发）。
-                // 没有任何东西会再来叫它，所以这里必须自己接上。
+                // 演示还在跑（demoActive），可三个定时器全空、也没有草稿在等发送、
+                // 也没有一代在算 —— 说明某个出口忘了接下一步（2026-12-12 之前那次：
+                // 日志停在「再写一遍（第 2/2 次）」之后再无一行）。没有任何东西会再来
+                // 叫它，所以这里必须自己接上。
                 //
-                // **这一步现在才真的会跑**：原来它和上面那句告警共用 `idle`，
-                // 而告警每喊一次就把计时清零，45 秒永远等不到（见 [demoQuietSince]）。
+                // **告警和接上合成一件事**（2026-12-13）。原来它们是两道闸：
+                // 30 秒喊一行「没有任何动作」、45 秒才接上。真机上用户看到的是
+                // 同一句话每隔 30 秒刷一遍、一次都不动 —— 那句"45 秒还这样会自动接上"
+                // 反而像在敷衍。现在只有一道闸：喊出来的那一次，动作已经做完了。
+                //
+                // 三种「别动」必须先排除，否则会把合法的等当成卡住：
+                //   · 这一代还在算（[AUTO_STUCK_TIMEOUT_MS] 以内，模型慢是常态）；
+                //   · 主循环刚排过自己下一拍（[stepAt]，800ms/3s 的重试循环都在里面）；
+                //   · 冷却 / 等手动粘贴 / 排着下一条（下面[planned]与两个时间戳）。
                 //
                 // 接不回来还有两种形态，都得先销账，否则"接上"等于白接：
                 //   · 卡在「上一步没回来」—— `autoRunning` 还是 true，batchStep
                 //     一进 runAuto 就被 `if (autoRunning) ... return` 静默退回；
                 //   · 卡在「点了发送等确认」—— demoAfterTap 那条链最长
-                //     1.2 + 2 + 2 = 5.2 秒，45 秒还没回音就是它自己断了。
+                //     1.2 + 2 + 2 = 5.2 秒，20 秒还没回音就是它自己断了。
                 //     清掉不等于"这条算发出去了"：判断权交回主循环，框里还有字的话
                 //     走的是「切会话之前框里不能留着字」那道闸。
+                val generating = autoRunning && now - autoStartedAt <= AUTO_STUCK_TIMEOUT_MS
+                val stepFresh = stepAt > 0L && now - stepAt < STEP_FRESH_MS
                 if (demoPasteUntil == 0L && demoCoolStart == 0L && demoCoolTask == null &&
-                    !planned && idle > DEMO_STALL_RECOVER_MS
+                    !planned && !generating && !stepFresh && idle > DEMO_STALL_RECOVER_MS
                 ) {
                     demoStallRecoveries++
                     demoQuietSince = now
@@ -2263,16 +2298,16 @@ class CaptureService : AccessibilityService() {
                     val wasPending = demoPendingSend
                     if (stuckAuto) autoRunning = false
                     if (wasPending) demoPendingSend = false
-                    val state = "待确认=$wasPending 生成中=$autoRunning（刚复位=$stuckAuto）" +
+                    val state = "排程=$planned 待确认=$wasPending 生成中=$autoRunning（刚复位=$stuckAuto）" +
                         " 草稿=${demoDraftText.length}字 前台=${rootInActiveWindow?.packageName ?: "null"}"
                     logAuto(
-                        if (demoStallRecoveries == 1) {
-                            "演示：${idle / 1000} 秒没有任何动作，也没有排着下一步 —— " +
-                                "已经自动接上（回主循环）｜$state"
-                        } else {
-                            "演示：${idle / 1000} 秒没有任何动作 —— 本场第 $demoStallRecoveries 次" +
-                                "自动接上（上一次接上没管用）｜$state"
-                        }
+                        "演示：${idle / 1000} 秒没有任何动作（心跳自己 ${beatGap / 1000} 秒才跳一次，" +
+                            "应 ${DEMO_HEARTBEAT_MS / 1000} 秒）｜$state｜" +
+                            if (demoStallRecoveries == 1) {
+                                "已经自动接上（回主循环）"
+                            } else {
+                                "本场第 $demoStallRecoveries 次自动接上（上一次接上没管用）"
+                            }
                     )
                     batchActive = true
                     mainHandler.postDelayed({ if (demoActive) batchStep() }, 400L)
@@ -2810,8 +2845,12 @@ class CaptureService : AccessibilityService() {
         // 分条：这条只是第 1/3 段，队列里还有。先把下一段填进去再考虑切会话 ——
         // 直接走 batchStep 的话，这一步会去点「下一个未读」，而切会话会把
         // DraftQueue 清空，剩下的分段就永远发不出去了（回复只剩半句）。
+        //
+        // **第一拍走 [DEMO_SEGMENT_AFTER_SEND_MS]，不等满一个轮询间隔。**
+        // 走到这里的唯一判据就是「框已经空了」—— 上一句确实发出去了，
+        // 再花 8 秒去轮询一个已知事实，就是三条开场白要 30 秒的原因。
         if (com.autoreply.app.core.guard.DraftQueue.size() > 0) {
-            scheduleNextSegment()
+            scheduleNextSegment(DEMO_SEGMENT_AFTER_SEND_MS)
             return
         }
         // 跨会话的主间隔：4~10 秒内随机（[demoGapMs]）。原来是设置里最短间隔的
@@ -3089,6 +3128,8 @@ class CaptureService : AccessibilityService() {
 
     private fun batchStep() {
         if (!batchActive) return
+        // 主循环"活着"的痕迹：心跳拿它区分「没人排下一步」和「正在自己重试」。
+        stepAt = SystemClock.elapsedRealtime()
         val cfg = config ?: return
         // 演示的闸门在这里查，而不是只在发送后：卡在"找不到发送按钮"的那次
         // 永远不会走到发送后，只有时长能把这种"看起来在跑、其实没动"收掉。
@@ -4273,7 +4314,7 @@ class CaptureService : AccessibilityService() {
      *   输入框空了 → 上一句发出去了，立刻填下一段。
      * 所以间隔调小也不会变成连发，只是「更快发现你已经发出」。
      */
-    fun scheduleNextSegment() {
+    fun scheduleNextSegment(firstMs: Long? = null) {
         if (com.autoreply.app.core.guard.DraftQueue.size() == 0) return
         // 连点有自己的看门狗，别重复。
         // **但演示要它** —— 演示里 batchActive 也是 true，如果这里一起 return，
@@ -4284,6 +4325,9 @@ class CaptureService : AccessibilityService() {
         nextSegmentTask = null
         // 间隔可调（设置页「发出上一句后，最快几秒填下一句」）。下限 2 秒防 0。
         val gap = (config?.burstGapSeconds ?: 8).coerceAtLeast(2) * 1000L
+        // 第一拍可以更短：演示刚确认这条发出（判据就是"框已经空了"），
+        // 没必要再花一整个轮询间隔去等一个已知事实。见 [DEMO_SEGMENT_AFTER_SEND_MS]。
+        val first = firstMs?.coerceAtLeast(300L) ?: gap
         val deadline = SystemClock.elapsedRealtime() + NEXT_SEGMENT_MAX_WAIT_MS
         // 输入框连续读不到内容的第一刻（0 = 现在是读得到的）。
         // 有些平台的编辑器不暴露 text：那种情况下"盯着输入框"这件事本身做不到，
@@ -4292,8 +4336,15 @@ class CaptureService : AccessibilityService() {
         val task = object : Runnable {
             override fun run() {
                 // 队列被清空（对方插话 / 换会话 / 停止连点）→ 立刻收手。
+                //
+                // **但"收手"不等于"没人管了"**（2026-12-13）。原来这里只是
+                // `nextSegmentTask = null; return` —— 而演示此刻没有别的定时器，
+                // 于是整场就停在这里：面板每 30 秒喊一次「没有任何动作」，
+                // 人眼看着就是卡死。队列是**别人**（对方插话那条路）清掉的，
+                // 清掉之后该由主循环重新决定下一步，不该由这个轮询原地撒手。
                 if (com.autoreply.app.core.guard.DraftQueue.size() == 0) {
                     nextSegmentTask = null
+                    demoHandBack("分条的队列在别处被清掉了（多半是对方插话 / 换了会话）")
                     return
                 }
                 // **正在等手动粘贴的时候，框是空的 ≠ 上一段发出去了。**
@@ -4310,6 +4361,7 @@ class CaptureService : AccessibilityService() {
                 if (nowEl > deadline) {
                     nextSegmentTask = null
                     logAuto("分条兜底超时，剩下的分段不再自动填（重新生成会更快）")
+                    demoHandBack("分条兜底等够 ${NEXT_SEGMENT_MAX_WAIT_MS / 60_000} 分钟也没等到输入框空")
                     return
                 }
                 val root = targetRoot()
@@ -4330,6 +4382,7 @@ class CaptureService : AccessibilityService() {
                         logAuto("输入框内容读不到，按固定时长兜底填下一段")
                         if (fillNextSegment(root, profile)) return
                         nextSegmentTask = null
+                        demoHandBack("输入框内容读不到，按固定时长兜底也填不进去")
                         return
                     }
                     mainHandler.postDelayed(this, gap)
@@ -4344,10 +4397,46 @@ class CaptureService : AccessibilityService() {
                 // 输入框空了 → 上一段发出去了（也可能是你删掉了，那种也算这轮结束）。
                 if (fillNextSegment(root, profile)) return
                 nextSegmentTask = null
+                demoHandBack("框已经空了，可下一段填不进去")
             }
         }
         nextSegmentTask = task
-        mainHandler.postDelayed(task, gap)
+        mainHandler.postDelayed(task, first)
+    }
+
+    /**
+     * 「这一轮没有人接着往下走了」—— 唯一的收口。
+     *
+     * 2026-12-13 新设备：回复跑得好好的，忽然停住，面板每 30 秒刷一行
+     * 「没有任何动作」，一条都不发。查下来是**某条分支把最后一件事交出去之后，
+     * 接管的那个人没能接手**（分条队列被"对方插话"清掉、分段填不进去、
+     * 兜底超时…）。那一刻三个定时器全空，谁都不会再来叫主循环。
+     *
+     * 所以凡是"我本来要接着做、但现在不该/不能做了"的出口，都要经过这里 ——
+     * 统一判断一次"现在真的没事在跑吗"，是就把主循环叫回来。
+     *
+     * 三道防线（少一道就会把别人正在做的事抢掉）：
+     *   · 已经有东西排着（点发送 / 两条之间歇着 / 分条轮询）→ 不叫；
+     *   · 有一条正在等确认 / 正在算 / 在冷却 / 在等粘贴 → 不叫；
+     *   · 只留一个待跑的（[demoHandBackTask]），两处都来叫时不会叠成两个 batchStep。
+     */
+    private fun demoHandBack(why: String) {
+        if (!demoActive || !batchActive) return
+        if (demoSendTask != null || demoRestTask != null || nextSegmentTask != null) return
+        if (demoPendingSend || autoRunning) return
+        if (demoPasteUntil != 0L || demoCoolStart != 0L) return
+        if (demoHandBackTask != null) {
+            // 已经排上了：把原因追加进去（两个出口常常前后脚到）。
+            logAuto("演示：$why —— 已经排着回主循环，不重复排")
+            return
+        }
+        logAuto("演示：$why —— 回主循环接着走")
+        val task = Runnable {
+            demoHandBackTask = null
+            if (demoActive && batchActive) batchStep()
+        }
+        demoHandBackTask = task
+        mainHandler.postDelayed(task, 700L)
     }
 
     /**
@@ -4510,6 +4599,14 @@ class CaptureService : AccessibilityService() {
         ) {
             com.autoreply.app.core.guard.DraftQueue.clear()
             logAuto("对方插话：丢掉还没发的分段，按新话重新生成")
+            // **清掉之后必须有人接着走。**（2026-12-13）
+            //
+            // 队列清空的那一刻，等它的那把分条轮询会自己退出（队列没了），
+            // 而这个回调下面紧接着就是 `if (batchActive) return` —— 演示里
+            // 没有人再排下一步。真机症状：打招呼三条只发了一条，对方回了一句，
+            // 整场就停在那里，面板每 30 秒喊一次「没有任何动作」。
+            // 这里把主循环叫回来：它会判「这个会话刚回过一条」→ 去下一个会话。
+            demoHandBack("对方插进了新话，没发完的分段作废")
         }
 
         // ★ 发送检测必须最先做，不受下面任何"要不要自动回"的条件约束。
