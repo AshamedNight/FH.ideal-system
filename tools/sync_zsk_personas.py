@@ -827,7 +827,7 @@ def main() -> int:
                 existing_gaps = find_section(split_h2_sections(b10), "已知缺口")
             rendered = render_persona_markdown(pid, data, existing_gaps=existing_gaps)
             for fname, content in rendered.items():
-                (pdir / fname).write_text(content, encoding="utf-8")
+                (pdir / fname).write_text(content, encoding="utf-8", newline="\n")
             print(f"  ✓ 已同步五篇至 {pdir}")
         return 0
 
@@ -881,11 +881,11 @@ def main() -> int:
                 if dropped:
                     print(f"  ! {pdir.name}: --allow-drop 已放行，将删除 {len(dropped)} 处 zsk 中不存在的内容", file=sys.stderr)
             payload = json.dumps(compiled, ensure_ascii=False, indent=2) + "\n"
-            dest.write_text(payload, encoding="utf-8")
+            dest.write_text(payload, encoding="utf-8", newline="\n")
             print(f"  ✓ 已编译写入 {dest.relative_to(REPO_ROOT)}")
             if args.sync_root:
                 root_copy = REPO_ROOT / f"人设-{pdir.name}.json"
-                root_copy.write_text(payload, encoding="utf-8")
+                root_copy.write_text(payload, encoding="utf-8", newline="\n")
                 print(f"  ✓ 已同步副本 {root_copy.relative_to(REPO_ROOT)}")
 
     if has_diff:
