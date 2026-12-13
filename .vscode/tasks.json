@@ -1,0 +1,31 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "中转：启动 + 打开管理页",
+      "detail": "relay/start-windows.bat —— 读 relay.env、起 8021、端口就位后自动打开带 token 的面板（OPEN_ADMIN）",
+      "type": "process",
+      "command": "cmd",
+      "args": ["/d", "/c", "relay\\start-windows.bat"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true,
+        "clear": true
+      },
+      "problemMatcher": [],
+      "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      "label": "中转：看设备用量",
+      "detail": "node relay.js devices —— 列出每个 deviceId 的今日用量与备注（与面板同一份账本）",
+      "type": "process",
+      "command": "node",
+      "args": ["relay.js", "devices"],
+      "options": { "cwd": "${workspaceFolder}/relay" },
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "problemMatcher": []
+    }
+  ]
+}

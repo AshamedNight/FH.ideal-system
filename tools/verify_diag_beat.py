@@ -216,8 +216,14 @@ def main():
          '请求在子线程、回调回主线程')
     need('logAuto' not in diag,
          'Diag 里不出现 logAuto（上报失败不许污染用户日志）')
-    need('if (cfg.distributionEnabled) cfg.llmApiKey else cfg.deviceId' in diag.replace('  ', ' '),
-         '开发版拿 deviceId 当令牌，不拿真 Key')
+    # 2026-12-13 改判据（意图没变，落点变了）：开发版手填的 Key 本来就是中转令牌
+    # （`phone720.<SHARED_KEY>`），一律发裸 deviceId 会让 pinned 模式全 401 ——
+    # 现场表现是"地址填对了、编号一直「还没上报成功过」"。现在改成按形状认，
+    # 但**真上游 Key 仍然绝不出门**：形状不对（`sk-...`、8787 那套的 key）就回退裸 deviceId。
+    need('looksLikeRelayToken' in diag and 'reportToken(cfg)' in diag,
+         '开发版只在 Key 是 `<id>.<secret>` 形状时当令牌（真 Key 不外发）')
+    need(': cfg.deviceId' in diag.replace('  ', ' ') or 'else cfg.deviceId' in diag,
+         '回退项是裸 deviceId（不是 llmApiKey）')
 
     print('\n[8] app：开连接只有一份')
     need('object Net' in net and 'fun open(url: URL, proxyUrl: String)' in net,

@@ -37,6 +37,8 @@ echo [relay] check    curl http://127.0.0.1:!PORT!/healthz
 echo [relay] stop     Ctrl+C in this window
 echo.
 
+if not defined OPEN_ADMIN set "OPEN_ADMIN=1"
+
 node relay.js
 set "RC=%ERRORLEVEL%"
 echo.

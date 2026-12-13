@@ -2216,6 +2216,18 @@ if (!cli()) {
   if (!ADMIN_TOKEN) {
     console.error('[relay] 警告：没设 ADMIN_TOKEN。若端口会被穿透映射出去，成员设备可借 127.0.0.1 转发自行提额');
   }
+  // 端口被占是最常见的"起不来"：双击了两次、或者旧的窗口还留着、Termux 上 node 没退。
+  // 不接这个事件的话 Node 直接抛栈（`throw er; // Unhandled 'error' event`），
+  // 那一屏看着像程序坏了，而真正要做的只有一件事：关掉另一个。
+  server.on('error', (e) => {
+    if (e && e.code === 'EADDRINUSE') {
+      console.error(`[relay] 端口 ${PORT} 已被占用 —— 是不是已经开着一个中转了？`
+        + '关掉那个窗口再起，或改 relay.env 里的 PORT。');
+    } else {
+      console.error('[relay] 监听失败：' + (e && e.message));
+    }
+    process.exit(1);
+  });
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[relay] 监听 0.0.0.0:${PORT}（穿透工具指向 127.0.0.1:${PORT} 即可）`);
     console.log(`[relay] 上游 ${UPSTREAM} · 模式 ${AUTH_MODE} · 每日 ${DAILY_LIMIT} 条`);
@@ -2232,5 +2244,36 @@ if (!cli()) {
       setInterval(syncFromGitHub, Math.max(5, UPDATE_SYNC_MIN) * 60 * 1000);
     }
     console.log(`[relay] 本机自测：curl http://127.0.0.1:${PORT}/healthz`);
+    // 放在 listen 回调里，不是启动前：端口真的就位了才开浏览器，
+    // 否则那一下必然"无法访问"(ERR_CONNECTION_REFUSED)，看起来像中转没起来。
+    openAdminPage();
   });
+}
+
+/**
+ * 启动后自动打开管理页（`OPEN_ADMIN=1` 时）。
+ *
+ * 为什么值得做：面板地址带 `?token=`，每次都要先去 relay.env 把值抄出来，
+ * 抄错一次就跳成 403。而这一步是每天开机第一件事 —— 手动成本一次不多，
+ * 但每天一次就是每天一次。
+ *
+ * 打不开就只打一行，不抛：Termux 上没有 `xdg-open`，没装桌面的机器上也没有，
+ * 那不是错误，只是"这次没帮你开"。
+ */
+function openAdminPage() {
+  if (!/^(1|true|yes|on)$/i.test(String(process.env.OPEN_ADMIN || '').trim())) return;
+  const url = `http://127.0.0.1:${PORT}/admin`
+    + (ADMIN_TOKEN ? `?token=${encodeURIComponent(ADMIN_TOKEN)}` : '');
+  // URL 里只有 base64url / 字母数字，不会出现 shell 元字符；仍然整串加引号。
+  const cmd = process.platform === 'win32'
+    ? `start "" "${url}"`
+    : process.platform === 'darwin'
+      ? `open "${url}"`
+      : `xdg-open "${url}" 2>/dev/null`;
+  try {
+    require('child_process').exec(cmd, () => {});
+    console.log('[relay] 已打开管理页（不想自动开就把 relay.env 里的 OPEN_ADMIN 去掉）');
+  } catch (_) {
+    console.log('[relay] 管理页打不开，手动访问：' + url);
+  }
 }

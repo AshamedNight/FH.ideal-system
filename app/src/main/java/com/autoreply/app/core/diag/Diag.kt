@@ -130,11 +130,8 @@ object Diag {
             onDone("上报开关是关着的（设置 → 运行数据）")
             return
         }
-        // 令牌：分发版用 `<deviceId>.<sharedKey>`（relay 的 pinned 格式）；
-        // 开发版用裸 deviceId（relay 的 open 模式认它）。
-        // **不能**在开发版拿 llmApiKey 当令牌 —— 那是真的上游 Key，
-        // 往自己搭的上报口发一遍就等于把它写进了对方日志。
-        val token = if (cfg.distributionEnabled) cfg.llmApiKey else cfg.deviceId
+        // 令牌统一走 reportToken —— 三处（心跳 / 现场包 / 补传）必须共用一份判据。
+        val token = reportToken(cfg)
         if (token.isBlank()) {
             onDone("没有设备令牌：分发模式下应内置，检查 distribution.json 的 sharedKey")
             return
@@ -268,7 +265,7 @@ object Diag {
         if (urgent || file == null) return
         val url = cfg.incidentUrl
         if (url.isBlank() || !cfg.reportOn) return
-        val token = if (cfg.distributionEnabled) cfg.llmApiKey else cfg.deviceId
+        val token = reportToken(cfg)
         if (token.isBlank()) return
         val body = pack.toString()
         Thread {
@@ -286,7 +283,7 @@ object Diag {
     fun flushPending(ctx: Context, cfg: AppConfig, limit: Int = 5) {
         val url = cfg.incidentUrl
         if (url.isBlank() || !cfg.reportOn) return
-        val token = if (cfg.distributionEnabled) cfg.llmApiKey else cfg.deviceId
+        val token = reportToken(cfg)
         if (token.isBlank()) return
         Thread {
             val files = try {
@@ -397,6 +394,49 @@ object Diag {
     private const val UP_OK = 0
     private const val UP_RETRY = 1
 
+    /**
+     * 上报用的设备令牌。心跳 / 现场包 / 补传三处**只能有这一份判据**。
+     *
+     * 2026-12-13：原来开发版一律发裸 `deviceId`（`d`+15 位随机），注释说
+     * 「relay 的 open 模式认它」。但分发时中转填的是 `AUTH_MODE=pinned`，
+     * pinned 只认「点后面 = SHARED_KEY」，裸 id 一律 401 —— 现场表现是
+     * "上报地址明明填对了、就是发不上去、本机编号一直是『还没上报成功过』"，
+     * 而错误文案只说「令牌不对」，看不出是形状不对。
+     *
+     * 开发版手填的 Key 其实**本来就是**中转令牌（连自己中转就那么填：
+     * `phone720.<SHARED_KEY>`），所以形状对就直接用它；不对（真上游 Key、
+     * 8787 那套的 `sk-...`）才回退裸 deviceId。**绝不会把上游真 Key 发到上报口** ——
+     * 那等于把它写进对方日志，这正是当初不敢用 llmApiKey 的原因。
+     */
+    private fun reportToken(cfg: AppConfig): String {
+        if (cfg.distributionEnabled) return cfg.llmApiKey
+        val typed = cfg.llmApiKey.trim()
+        return if (looksLikeRelayToken(typed)) typed else cfg.deviceId
+    }
+
+    /**
+     * 是不是 `<id>.<secret>` 这个形状。
+     *
+     * 用形状判断而不是加一个「这个 Key 也是令牌」的勾选框：设置页已经很长，
+     * 多一个开关只会多一种填错的方式，而中转令牌的形状是确定的（relay 的
+     * `deviceFromToken` 就是这么切的）。
+     *
+     * **secret 的 16 位门槛不能放宽**：有些第三方网关的 key 也带点
+     * （`sk-xxx.yyy`），点后只有三五位，放过去就会把真 Key 发出去。
+     * keygen 出来是 32 位 base64url，signed 模式是 32 位 hex，都远高于这个门槛。
+     */
+    private fun looksLikeRelayToken(s: String): Boolean {
+        val i = s.indexOf('.')
+        if (i <= 0 || i >= s.length - 1) return false
+        val id = s.substring(0, i)
+        val secret = s.substring(i + 1)
+        return id.matches(TOKEN_ID) && secret.length >= 16 && secret.matches(TOKEN_SECRET)
+    }
+
+    /** relay 那边 `[A-Za-z0-9_-]{6,32}`，两边必须一致，否则发过去也是 401。 */
+    private val TOKEN_ID = Regex("^[A-Za-z0-9_-]{6,32}$")
+    private val TOKEN_SECRET = Regex("^[A-Za-z0-9_-]+$")
+
     /** 4xx 是「这条永远不会被接受」（令牌错、字段不对），留着只会无限重试。 */
     private const val UP_DROP = 2
 
@@ -463,7 +503,10 @@ object Diag {
                     0
                 }
                 400 -> throw IllegalStateException("请求不是合法 JSON（这边拼错了，看 logcat）")
-                401 -> throw IllegalStateException("令牌不对：deviceId 与 relay 的 SHARED_KEY 不匹配")
+                401 -> throw IllegalStateException(
+                    "令牌不对：开发版把接口 Key 填成「设备ID.中转假KEY」（如 phone720.xxxxxxxx），" +
+                        "或中转的 AUTH_MODE 改 open"
+                )
                 403 -> throw IllegalStateException("被拒：地址是否指向了管理接口")
                 else -> throw IllegalStateException("HTTP $code：${text.take(80)}")
             }
