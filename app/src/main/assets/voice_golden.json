@@ -28,27 +28,27 @@
       "ooc_dirty": 0
     },
     "小陈同学": {
-      "samples": 66,
-      "len_mean": 13.38,
-      "len_median": 12,
-      "len_p90": 26,
+      "samples": 95,
+      "len_mean": 11.43,
+      "len_median": 9,
+      "len_p90": 24,
       "len_max": 36,
-      "q_pct": 30.3,
-      "mood_per100": 3.51,
-      "emoji_pct": 3.03,
-      "exclaim_pct": 1.52,
+      "q_pct": 29.47,
+      "mood_per100": 3.78,
+      "emoji_pct": 2.11,
+      "exclaim_pct": 1.05,
       "wave_pct": 0.0,
-      "ellipsis_pct": 0.0,
+      "ellipsis_pct": 1.05,
       "period_pct": 0.0,
-      "burst_single_pct": 23.53,
+      "burst_single_pct": 44.12,
       "burst_max_run": 2,
       "moods": {
         "TIRED": 4,
         "ANNOYED": 1,
         "SAD": 1,
-        "HAPPY": 1,
+        "HAPPY": 2,
         "COLD": 1,
-        "NEUTRAL": 28
+        "NEUTRAL": 33
       },
       "ooc_dirty": 0
     }
