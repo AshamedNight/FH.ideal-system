@@ -69,7 +69,10 @@ def strip_comments(s):
     return "\n".join(out)
 
 
-def body_of(src, header, max_len=6000):
+def body_of(src, header, max_len=40000):
+    """`max_len` 只是防失控的上限，**不能当窗口用**：原来 6000，而 `demoDoSend`
+    一直在长，配对没走完就被截断 —— 下半段的判据会静默变成"看不见"，
+    2026-12-13 就因为函数涨了 40 行、`1_200L` 被挤出 6000 而误报"还是 2.5 秒"。"""
     i = src.find(header)
     if i < 0:
         return ""

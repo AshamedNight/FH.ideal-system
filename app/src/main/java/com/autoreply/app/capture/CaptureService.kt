@@ -2538,30 +2538,62 @@ class CaptureService : AccessibilityService() {
             //
             // 只写坐标不够：2026-12-06 两次真机日志都只有「已点发送」，
             // 事后谁也说不清那一下点在了表情键、广告位还是空处。
+            //
+            // 2026-12-13 再加一条「输入法面板顶 y」：输入法自己也是窗口，
+            // 落点落在键盘上时触摸先到输入法、App 收不到，而 dispatchGesture
+            // 照样返回成功 —— 这就是"手势派发成功、日志全绿、平台没反应"。
+            val imeSvc = com.autoreply.app.ime.AutoReplyImeService.instance
+            val imeTop = imeSvc?.panelTopY() ?: -1
             logAuto(
                 "点发送：${target.label}" +
-                    "｜那个位置上是 ${NodeQuery.describeAt(root, target.x, target.y)}"
+                    "｜那个位置上是 ${NodeQuery.describeAt(root, target.x, target.y)}" +
+                    "｜输入法面板顶 y=$imeTop"
             )
-            // 第一轮：坐标手势（走完整触摸分发，自绘控件认）；
-            // 第二轮：ACTION_CLICK（只认点击回调、不认触摸的那种控件认）。
-            // 两种都试比原地重复一次有用 —— 而且这个按钮**没有语义**，
-            // 除了"换一种注入方式"没有别的信息可以改进。
-            val dispatched = if (attempt == 1 && target.node != null) {
-                target.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
-                    com.autoreply.app.platform.TextWriter.tapAt(this, target.x, target.y)
-            } else {
-                com.autoreply.app.platform.TextWriter.tapAt(this, target.x, target.y)
-            }
-            if (!dispatched) {
-                if (attempt < 3) {
-                    logAuto("点发送没派发出去，重试一次")
-                    armDemoSend(attempt + 1)
+            // **这一下会不会打在自己身上。**
+            //
+            // 只有纯坐标落点才可能被键盘挡住：树里那个方块（`target.node != null`）
+            // 走 ACTION_CLICK，根本不经过屏幕，挡不挡都一样。
+            val covered = target.node == null && imeTop > 0 && target.y >= imeTop
+            if (covered) {
+                logAuto("点发送现场：${NodeQuery.sendScene(root, profile)}")
+                logAuto(
+                    "这个落点会被自己的键盘吃掉（y=${target.y.toInt()} ≥ 面板顶 y=$imeTop），不点它 —— " +
+                        "点了也是空点，只会让日志看起来像成功"
+                )
+                if (imeSvc != null && imeSvc.canSendViaEditorAction() && imeSvc.performSendAction()) {
+                    how = "改用输入法的「发送」动作（落点在我们自己的键盘上）"
+                    logAuto("第三次点发送：$how")
                 } else {
-                    stopDemo("演示停下：点了发送，但手势没派发出去（检查无障碍的手势权限）")
+                    demoPendingSend = false
+                    stopDemo(
+                        "演示停下：发送键在 y=${target.y.toInt()}，我们的键盘从 y=$imeTop 起 —— " +
+                            "坐标点不到它，这个框也没声明能用的发送动作（SEND/GO/DONE）。" +
+                            "把上面「点发送」那两行发我，我按这台设备的布局补配置"
+                    )
+                    return
                 }
-                return
+            } else {
+                // 第一轮：坐标手势（走完整触摸分发，自绘控件认）；
+                // 第二轮：ACTION_CLICK（只认点击回调、不认触摸的那种控件认）。
+                // 两种都试比原地重复一次有用 —— 而且这个按钮**没有语义**，
+                // 除了"换一种注入方式"没有别的信息可以改进。
+                val dispatched = if (attempt == 1 && target.node != null) {
+                    target.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
+                        com.autoreply.app.platform.TextWriter.tapAt(this, target.x, target.y)
+                } else {
+                    com.autoreply.app.platform.TextWriter.tapAt(this, target.x, target.y)
+                }
+                if (!dispatched) {
+                    if (attempt < 3) {
+                        logAuto("点发送没派发出去，重试一次")
+                        armDemoSend(attempt + 1)
+                    } else {
+                        stopDemo("演示停下：点了发送，但手势没派发出去（检查无障碍的手势权限）")
+                    }
+                    return
+                }
+                how = "按坐标点（${target.x.toInt()},${target.y.toInt()}）"
             }
-            how = "按坐标点（${target.x.toInt()},${target.y.toInt()}）"
         } else {
             // 最后一轮：让输入法替我们按"键盘上的发送键"。
             //
@@ -2574,9 +2606,14 @@ class CaptureService : AccessibilityService() {
             if (ime == null || !ime.canSendViaEditorAction() || !ime.performSendAction()) {
                 demoPendingSend = false
                 logAuto("点发送现场：${NodeQuery.sendScene(root, profile)}")
+                logAuto(
+                    "输入法面板顶 y=" + (ime?.panelTopY() ?: -1) +
+                        "；这个框的发送动作=" +
+                        (if (ime?.canSendViaEditorAction() == true) "可用" else "没有（SEND/GO/DONE 都不是，或是多行框）")
+                )
                 stopDemo(
                     "演示停下：这个平台的发送键点不动（坐标手势、节点点击都试了，" +
-                        "输入框也没声明「发送」动作）—— 把上面几行发我，我按坐标补配置"
+                        "输入框也没声明能用的发送动作）—— 把上面几行发我，我按坐标补配置"
                 )
                 return
             }

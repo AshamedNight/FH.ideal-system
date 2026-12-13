@@ -80,8 +80,13 @@ def strip_comments(s):
     return "\n".join(out)
 
 
-def body_of(src, header, max_len=4000):
-    """从 `header` 那一行开始，按大括号配对取出整个函数体。"""
+def body_of(src, header, max_len=40000):
+    """从 `header` 那一行开始，按大括号配对取出整个函数体。
+
+    `max_len` 只是防失控的上限，**不能当窗口用**：原来是 4000，而
+    `demoDoSend` 一直在大（2026-12-13 加完"落点被键盘挡住"那一档之后更长），
+    配对没走完就被截断，后半段的判据静默变成"看不见" —— 绿得毫无根据。
+    """
     i = src.find(header)
     if i < 0:
         return ""
@@ -175,15 +180,15 @@ else:
     else:
         bad("几何档被删了 —— 同城的发送键是自绘 FrameLayout，没文案，只有几何能点中")
 
-# ---- 4. 失败出口都把现场写下来（三处）+ 诊断里带 scene ----
-print("== 4. 失败现场：面板日志三处 + 诊断上传一处 ==")
+# ---- 4. 失败出口都把现场写下来（四处）+ 诊断里带 scene ----
+print("== 4. 失败现场：面板日志四处 + 诊断上传一处 ==")
 n_log = len(re.findall(r'logAuto\("点发送现场：\$\{NodeQuery\.sendScene\(root,\s*profile\)\}', cs))
-if n_log == 3:
-    ok("三处失败出口（没派发 / 三档都没清空 / 三次都没上屏）都留了现场")
+if n_log == 4:
+    ok("四处失败出口（没派发 / 三档都没清空 / 三次都没上屏 / 落点被自家键盘挡住）都留了现场")
 elif n_log == 0:
     bad("一处现场都没写")
 else:
-    bad("现场只写了 %d 处，应当 3 处（漏掉的那处就是下次要查的那次）" % n_log)
+    bad("现场只写了 %d 处，应当 4 处（漏掉的那处就是下次要查的那次）" % n_log)
 
 if re.search(r'\.put\("scene",\s*NodeQuery\.sendScene\(root,\s*profile\)\)', cs):
     ok("诊断上传里带 scene（手机不在手边也能看出量错了没有）")

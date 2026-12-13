@@ -1067,14 +1067,23 @@ FrameLayout [0,0,1080,2248]
         # 那句就带着它，把**判据**改成恒真（editorAction >= 0）照样能绿。
         # 也不能用 func_body：canSendViaEditorAction 是表达式体（`= ...`），
         # 那个工具会返回**下一个函数**的函数体，于是这条判据永远绿（刚踩过）。
-        bad("canSendViaEditorAction 的判据不是 IME_ACTION_SEND：判据一放宽，"
-            "多行输入框里那一按就是插一个换行")
-    elif "performEditorAction(EditorInfo.IME_ACTION_SEND)" not in perf:
-        bad("performSendAction 没按 IME_ACTION_SEND 触发")
+        bad("canSendViaEditorAction 的判据连 IME_ACTION_SEND 都不认了")
+    elif "inputMultiline" not in ime:
+        # 2026-12-13 把判据从"只认 SEND"放宽到 SEND/GO/DONE —— 很多聊天 App
+        # 声明的就是 GO 或 DONE，只认 SEND 等于把它们全判成「点不动」。
+        # 放宽的代价是"多行输入框里那一按就是插一个换行"，所以闸必须在：
+        # 不认多行位就没有放宽的资格。
+        bad("编辑器动作没有「多行框一律不发」的闸：放宽到 GO/DONE 之后，"
+            "多行输入框里那一按就是插一个换行，草稿直接改坏")
+    elif "performEditorAction(EditorInfo.IME_ACTION_SEND)" in perf:
+        bad("performSendAction 还硬写 SEND：平台声明的是 GO/DONE 时，"
+            "按下去的那个键和它认的不是同一个")
+    elif "val act = editorAction" not in perf or "performEditorAction(act)" not in perf:
+        bad("performSendAction 没把输入框声明的 action 原样发回去")
     elif "rememberEditorAction(info)" not in ime:
         bad("onStartInputView 没有记住 imeOptions：判据永远读到默认值 IME_ACTION_NONE")
     else:
-        ok("输入法：只有输入框声明了 actionSend 才替它按发送")
+        ok("输入法：按输入框自己声明的动作发（SEND/GO/DONE），多行框一律不碰")
 
     note = fox.get("_note") or ""
     if "sendAnchor" not in note:

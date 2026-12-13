@@ -119,12 +119,15 @@ try:
 
     print()
     print("== 4. 少写一处失败现场 ==")
+    # 2026-12-13：这一处现场前面多了「输入法面板顶 y」那行，原来的片段（紧接 stopDemo）
+    # 已不再连续 —— 改按「现场那行 + 紧随其后的下一行」定位，否则 MISS 会让这条永远不验。
     mutate(
         tmp, REL_CS,
-        'logAuto("点发送现场：${NodeQuery.sendScene(root, profile)}")\n                stopDemo(\n'
-        '                    "演示停下：这个平台的发送键点不动',
-        'stopDemo(\n'
-        '                    "演示停下：这个平台的发送键点不动',
+        'logAuto("点发送现场：${NodeQuery.sendScene(root, profile)}")\n'
+        '                logAuto(\n'
+        '                    "输入法面板顶 y="',
+        'logAuto(\n'
+        '                    "输入法面板顶 y="',
     )
 
     print()

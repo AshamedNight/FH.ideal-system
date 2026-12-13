@@ -1470,26 +1470,112 @@ class AutoReplyImeService : InputMethodService() {
      */
     private var editorAction: Int = EditorInfo.IME_ACTION_NONE
 
+    /**
+     * 输入框是不是多行（`TYPE_TEXT_FLAG_MULTI_LINE`）。
+     *
+     * 多行输入框的回车**是换行**，替他按一下就把草稿改坏了 ——
+     * 所以 [canSendViaEditorAction] 里它是第一道闸，比"声明了哪个动作"优先。
+     */
+    private var inputMultiline: Boolean = false
+
     private fun rememberEditorAction(info: EditorInfo?) {
-        val opts = info?.imeOptions ?: return
-        editorAction = opts and EditorInfo.IME_MASK_ACTION
+        // info 可能为空（有的 App 不给）。那时候**复位**，不保留上一个输入框的设置——
+        // 否则会把上个 App 的"多行"或"GO"带到这个 App 上，判据就成了一句话两套来源。
+        if (info == null) {
+            editorAction = EditorInfo.IME_ACTION_NONE
+            inputMultiline = false
+            return
+        }
+        editorAction = info.imeOptions and EditorInfo.IME_MASK_ACTION
+        inputMultiline =
+            (info.inputType and android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
     }
 
-    /** 这个输入框的发送键是不是标准的 actionSend。 */
-    fun canSendViaEditorAction(): Boolean = editorAction == EditorInfo.IME_ACTION_SEND
+    /**
+     * 这个输入框能不能用"编辑器动作"发送。
+     *
+     * 判据是**它自己声明的动作**，不是我挑一个塞进去：SEND / GO / DONE 三种在聊天 App 里
+     * 都是"发送"（很多平台声明 GO 或 DONE，只认 SEND 等于把一半平台挡在外面——
+     * 2026-12-13 720 那台就是这么停下的：「输入框也没声明『发送』动作」）。
+     * SEARCH / NEXT / PREVIOUS 一律不碰：那些在聊天框里不表示发送。
+     * 多行输入框一个都不碰（见 [inputMultiline]）。
+     */
+    fun canSendViaEditorAction(): Boolean {
+        if (inputMultiline) return false
+        return editorAction == EditorInfo.IME_ACTION_SEND ||
+            editorAction == EditorInfo.IME_ACTION_GO ||
+            editorAction == EditorInfo.IME_ACTION_DONE
+    }
 
     /**
      * 替用户按一下"键盘上的发送"。
      *
-     * 只有 [canSendViaEditorAction] 为真时才有效；否则直接返回 false，
-     * 绝不拿别的动作去凑 —— `performEditorAction(IME_ACTION_SEND)` 对没声明
-     * 它的输入框可能什么也不做，也可能插入一个换行，两种都不该发生。
+     * 只有 [canSendViaEditorAction] 为真时才有效；否则直接返回 false。
+     * **把输入框自己声明的那个 action 原样发回去**（不是硬写 SEND）——
+     * 这才是"按了键盘上那个键"，平台认的也是它。
+     *
+     * 这一条之所以重要：它不经过屏幕坐标、也不经过按钮的触摸逻辑。
+     * 发送键点不动（自绘、被键盘盖住、或者平台只认编辑器动作）时，这是唯一还剩的通道。
      */
     fun performSendAction(): Boolean {
         if (!canSendViaEditorAction()) return false
         val ic = currentInputConnection ?: return false
-        return runCatching { ic.performEditorAction(EditorInfo.IME_ACTION_SEND) }
-            .getOrDefault(false)
+        val act = editorAction
+        return runCatching { ic.performEditorAction(act) }.getOrDefault(false)
+    }
+
+    /**
+     * 输入法面板占着屏幕哪一块（屏幕坐标，y 轴；没测到就是 -1）。
+     *
+     * **为什么留这一个数**：演示点发送走的是 `dispatchGesture` 的屏幕坐标，
+     * 而输入法自己**也是一个窗口** —— 落点只要落在键盘上，触摸先到输入法，
+     * App 一个字节都收不到，而 `dispatchGesture` 照样返回 true。
+     * 症状正是这一年最难查的那种：手势派发成功、日志全绿、平台没反应。
+     * 有了它，点之前可以先问一句"我这一下会不会打在自己身上"，
+     * 而不是空点三次再停（2026-12-13 720 那台：能填字、点三次都不上屏）。
+     */
+    @Volatile
+    private var imePanelTop: Int = -1
+
+    @Volatile
+    private var imePanelBottom: Int = -1
+
+    /** 面板顶边在屏幕上的 y；没测到（键盘没显示/量不出来）返回 -1。 */
+    fun panelTopY(): Int = imePanelTop
+
+    /** 面板底边在屏幕上的 y；没测到返回 -1。 */
+    fun panelBottomY(): Int = imePanelBottom
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        imePanelTop = -1
+        imePanelBottom = -1
+        // 刚 show 的那一帧还没 layout，位置全是 0 —— 等一拍再量。
+        mainHandler.postDelayed({ measurePanel() }, 150L)
+    }
+
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        // 键盘收起来了，这个 y 已经没有意义：留着会让下一次判断拿旧位置当证据。
+        imePanelTop = -1
+        imePanelBottom = -1
+    }
+
+    /**
+     * 量一次面板在屏幕上的位置。
+     *
+     * 取的是输入法窗口的 decorView（包含输入视图的那一层），不是我们自己的
+     * `root` —— root 的高度可能只占半个键盘（折叠态/候选栏），
+     * 而"会被键盘吃掉"的范围是**整个输入法窗口**。
+     */
+    private fun measurePanel() {
+        val v = runCatching { window?.window?.decorView }.getOrNull() ?: return
+        if (!v.isShown || v.height <= 0) return
+        val loc = IntArray(2)
+        runCatching { v.getLocationOnScreen(loc) }.getOrNull() ?: return
+        if (loc[1] <= 0) return
+        imePanelTop = loc[1]
+        imePanelBottom = loc[1] + v.height
     }
 
     /**
