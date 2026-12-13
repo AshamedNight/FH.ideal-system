@@ -15,6 +15,9 @@
   python tools/sync_zsk_personas.py --write                # 编译写入 assets/personas/ 并校验声音基线
   python tools/sync_zsk_personas.py --write --sync-root    # 同时更新根目录 人设-<id>.json 导入副本
   python tools/sync_zsk_personas.py --zsk D:\\zsk --persona 小陈同学 --write
+
+写入守卫（9.4.1 单向铁律）：仓库 JSON 里若存在 md 没写的字段或更多条目，--write 会中止并列出，
+确认要删才加 --allow-drop；--bootstrap 只在新建人设时用一次。
 """
 from __future__ import annotations
 
@@ -408,6 +411,30 @@ def semantic_diff(a: Any, b: Any, path: str = "") -> list[str]:
     return diffs
 
 
+def json_only_paths(compiled: Any, existing: Any, path: str = "") -> list[str]:
+    """只找「仓库 JSON 有、zsk 编译结果没有」的内容 —— 也就是 --write 会静默丢掉的东西。
+
+    与 semantic_diff 的分工：semantic_diff 报「所有差异」（校验用），这里只报
+    「写入会删掉什么」（守卫用）。值不同不算丢失（以 md 为准重写即可），
+    但字段缺失、数组元素变少，都是真的会丢内容，必须拦。
+
+    典型场景：有人直接手改 assets/personas/*.json 加了一条 knowledge 或几段 few_shot，
+    但没同步回 md。此时 --write 会把它覆盖掉，且不会有任何提示。
+    """
+    out: list[str] = []
+    if isinstance(compiled, dict) and isinstance(existing, dict):
+        for k in sorted(set(existing) - set(compiled)):
+            out.append(f"{path}.{k} 字段" if path else f"{k} 字段")
+        for k in sorted(set(existing) & set(compiled)):
+            out.extend(json_only_paths(compiled[k], existing[k], f"{path}.{k}" if path else k))
+    elif isinstance(compiled, list) and isinstance(existing, list):
+        if len(existing) > len(compiled):
+            out.append(f"{path}: 仓库已有 {len(existing)} 项，zsk 只有 {len(compiled)} 项（写入会删掉 {len(existing) - len(compiled)} 项）")
+        for i in range(min(len(compiled), len(existing))):
+            out.extend(json_only_paths(compiled[i], existing[i], f"{path}[{i}]"))
+    return out
+
+
 def esc_cell(s: str) -> str:
     return s.replace("|", r"\|").replace("\n", " ")
 
@@ -775,6 +802,7 @@ def main() -> int:
     ap.add_argument("--persona", action="append", help="只同步指定人设目录名（可多次传入）；默认全部")
     ap.add_argument("--check", action="store_true", help="仅校验 zsk 编译结果与仓库 JSON 是否一致，不写文件")
     ap.add_argument("--write", action="store_true", help="编译并写入 app/src/main/assets/personas/<id>.json")
+    ap.add_argument("--allow-drop", action="store_true", help="配合 --write：允许覆盖仓库 JSON 中 zsk 没有的字段/条目（会真的删内容，默认拦截）")
     ap.add_argument("--sync-root", action="store_true", help="配合 --write，同步更新仓库根目录 人设-<id>.json")
     ap.add_argument("--bootstrap", action="store_true", help="从仓库 assets/personas/*.json 反哺生成 zsk 固定五篇（保留已有已知缺口）")
     ap.add_argument("--no-verify", action="store_true", help="写入后跳过 voice_profile / export_voice_golden")
@@ -838,6 +866,20 @@ def main() -> int:
             else:
                 print(f"  ✓ {pdir.name}: zsk 五篇编译结果与仓库 JSON 100% 一致（knowledge={len(compiled['knowledge'])}, few_shot={len(compiled['few_shot'])}, dialogues={len(compiled['dialogues'])}）")
         if args.write:
+            if dest.exists():
+                existing = json.loads(read_text(dest))
+                dropped = json_only_paths(compiled, existing)
+                if dropped and not args.allow_drop:
+                    print(f"  ✗ {pdir.name}: 仓库 JSON 里有 {len(dropped)} 处内容 zsk 里没有，--write 会把它们删掉：", file=sys.stderr)
+                    for d in dropped[:20]:
+                        print(f"     - {d}", file=sys.stderr)
+                    if len(dropped) > 20:
+                        print(f"     ...（其余 {len(dropped) - 20} 处略）", file=sys.stderr)
+                    print("     处理方式二选一：把这些内容补进 zsk 对应篇；或确认要删后加 --allow-drop 重跑。", file=sys.stderr)
+                    has_diff = True
+                    continue
+                if dropped:
+                    print(f"  ! {pdir.name}: --allow-drop 已放行，将删除 {len(dropped)} 处 zsk 中不存在的内容", file=sys.stderr)
             payload = json.dumps(compiled, ensure_ascii=False, indent=2) + "\n"
             dest.write_text(payload, encoding="utf-8")
             print(f"  ✓ 已编译写入 {dest.relative_to(REPO_ROOT)}")
@@ -845,6 +887,11 @@ def main() -> int:
                 root_copy = REPO_ROOT / f"人设-{pdir.name}.json"
                 root_copy.write_text(payload, encoding="utf-8")
                 print(f"  ✓ 已同步副本 {root_copy.relative_to(REPO_ROOT)}")
+
+    if has_diff:
+        # 有守卫拦截或校验差异：先停，不要基于半更新的 JSON 去覆盖声音基线
+        print("中止：存在未通过的检查，本次不写入、不生成声音基线。", file=sys.stderr)
+        return 1
 
     if args.write and not args.no_verify:
         for cmd in (
@@ -855,8 +902,6 @@ def main() -> int:
             if r.returncode != 0:
                 return r.returncode
 
-    if args.check and has_diff:
-        return 1
     return 0
 
 
