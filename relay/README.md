@@ -209,3 +209,35 @@ sha256sum app-42.apk                              # 和 /v1/update 给的 sha256
 - **versionCode 必须单调递增**：CI 用 `github.run_number`，天然递增。
   手动往 `APK_DIR` 丢包时文件名里那个数字要**比手机上现有的大**，
   否则设备端会判「已是最新」。
+
+## 本机（Windows）跑中转
+
+不用 `KEY=value node relay.js` —— 那是 bash 语法，这台机器是 PS 5.1：
+
+```bat
+cd relay
+copy relay.env.example relay.env
+rem 用记事本或 VS Code 打开 relay.env，填三个值
+start-windows.bat
+```
+
+启动后窗口会把 端口 / APK 目录 / 更新源 全写出来。
+
+**relay.js 更新之后只要重启这个窗口**（Ctrl+C 停，再跑一次）。
+Node 没有热加载；但往 `relay/apk/` 里丢新包**不用重启**，
+`/v1/update` 每次现读目录。
+
+两个坑（都实测过）：
+
+- **不要写 `UPSTREAM_KEY=sk-xxx node relay.js`**：PS 5.1 会把它当成命令名，
+  环境变量一个都不生效 —— relay 起来了却每个请求 500，
+  报错看着像「上游 Key 失效」。
+- **relay.env 必须 CRLF**：LF-only 的文件会让 `for /f` 吞掉第一条数据行，
+  实测的症状是 UPSTREAM_KEY 整行消失。启动脚本会提示这一句，
+  `tools/verify_relay_launcher.py` 守着。
+
+从 Termux 搬到本机的时候，两件东西要单独迁：
+
+1. `relay-data.json`（账本）—— 不搬的话，每台设备今天的用量从 0 重新算。
+2. 穿透 —— 手机填的公网域名是穿透给的，穿透在哪台机器上跑，
+   就指向那台机器的 127.0.0.1:8021。换机器就要换穿透的一端。

@@ -63,3 +63,12 @@ local-shots/
 
 # 本机临时产物（页面快照、relay 控制台日志、dump 复算的中间文件）。
 .tmp/
+
+# ---- relay（中转）的本地运行产物 ----
+# relay.env 里是真 Key 和管理口令，绝不入库；模板 relay.env.example 才入库。
+/relay/relay.env
+# 账本（每台设备今天用了几条）与心跳落盘：跑起来才有，且含设备 ID。
+/relay/relay-data.json
+/relay/data/
+# 下发的安装包（*.apk 已被上面挡掉，这里再挡一次目录本身）
+/relay/apk/
