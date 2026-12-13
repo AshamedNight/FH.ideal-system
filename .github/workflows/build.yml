@@ -246,8 +246,19 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Attach to GitHub Release
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.android.result == 'success'
+    name: Publish release (latest)
+    # 每次都发，不再只认 tag。
+    #
+    # 原来的条件是 `startsWith(ref, 'refs/tags/v')`，于是"推一版 → 手机能升级"
+    # 中间必须多做一步打 tag，而这步总是忘；忘了的症状是 GitHub 上压根没有
+    # Release，`/releases/latest` 一直返回上一版，设备显示"已是最新"。
+    # 现在普通 push 也发，tag 固定成 `latest` 并每次都覆盖 —— 下载地址恒定：
+    #   https://github.com/<owner>/<repo>/releases/latest/download/<asset>.apk
+    # relay 的 GH_REPO 自动同步、以及本地 `tools/fetch-apk.js` 都靠这个地址。
+    # 只认 main 和正式 tag：别的分支（另一个 Agent 的试验分支）推上去也会构建，
+    # 但绝不能把 `latest` 指向那上面的包 —— 那会让所有设备的"检查更新"装到试验版。
+    if: always() && needs.android.result == 'success' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: [android]
     runs-on: ubuntu-latest
     steps:
@@ -262,5 +273,13 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/**/*.apk
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
+          make_latest: true
+          overwrite_files: true
+          # update.json 必须一起挂在 Release 上：本地拉包脚本要拿它校验 sha256
+          # 和 code。只挂 apk 的后果是"下载到了，但不知道是第几版"。
+          files: |
+            dist/**/*.apk
+            dist/**/update.json
           body_path: RELEASE_NOTES.md

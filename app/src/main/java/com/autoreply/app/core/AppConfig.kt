@@ -31,11 +31,34 @@ class AppConfig(context: Context) {
      *   编译器报 `Missing '}'` + 满屏 Unresolved reference。注释里别写那个组合。）
      */
     private val dist: JSONObject? by lazy {
-        try {
-            JSONObject(appContext.assets.open("distribution.json").bufferedReader().use { it.readText() })
+        val text = try {
+            appContext.assets.open("distribution.json").bufferedReader().use { it.readText() }
         } catch (_: Exception) {
-            null
+            return@lazy null
         }
+        val obj = try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            return@lazy null
+        }
+        // 资产里可以只放一段混淆过的 blob（见 DistBlob）：解出来的字段垫进同一个
+        // 对象，下面每个 getter 照旧 optString 取 —— 不必为「内置了但看不见」再分一套分支，
+        // 否则「隐藏版」和「明文版」迟早会有一处漏同步。
+        val blob = obj.optString("blob", "")
+        if (blob.isNotEmpty()) {
+            try {
+                val inner = JSONObject(DistBlob.decode(blob))
+                val names = inner.keys()
+                while (names.hasNext()) {
+                    val key = names.next()
+                    if (!obj.has(key)) obj.put(key, inner.get(key))
+                }
+            } catch (_: Exception) {
+                // blob 坏了就当没有：分发模式自动退回开发版（字段可见可改），
+                // 这比「配置解析失败、连界面都进不去」好。
+            }
+        }
+        obj
     }
 
     /**

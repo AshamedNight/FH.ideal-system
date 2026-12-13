@@ -118,7 +118,14 @@ object UpdateChecker {
     private fun resolveApkUrl(updateUrl: String, given: String): String {
         val raw = given.trim()
         if (raw.startsWith("http://") || raw.startsWith("https://")) return raw
-        val base = if (raw.isEmpty()) "apk" else raw.trimStart('/')
+        // 服务端给的是根路径（relay 的 `/v1/update/apk`）：要拼在**主机**上。
+        // 拼在 updateUrl 的父目录后面会得到 /v1/v1/update/apk —— 门户的路径纠偏
+        // 会把它救回来，中转直连（局域网 / 本机调试）就没有那层，直接 404。
+        if (raw.startsWith("/")) {
+            val host = Regex("^(https?://[^/]+)").find(updateUrl)?.groupValues?.get(1)
+            if (host != null) return host + raw
+        }
+        val base = if (raw.isEmpty()) "apk" else raw
         // updateUrl 形如 https://host/v1/update → 同目录下的 apk
         val dir = updateUrl.substringBeforeLast('/')
         return "$dir/$base"

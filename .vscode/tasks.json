@@ -2,8 +2,24 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "中转：启动 + 打开管理页",
-      "detail": "relay/start-windows.bat —— 读 relay.env、起 8021、端口就位后自动打开带 token 的面板（OPEN_ADMIN）",
+      "label": "一键：门户(8787) + 中转(8021) + 打开后台",
+      "detail": "tools/start-all.bat —— 先起 wb-portal（模型/密钥/额度），再起 relay（设备账本/心跳/更新），最后用 admin-token 打开门户后台。手机只需一个地址 + 一枚凭据。",
+      "type": "process",
+      "command": "cmd",
+      "args": ["/d", "/c", "tools\\start-all.bat"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true,
+        "clear": true
+      },
+      "problemMatcher": [],
+      "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      "label": "中转：启动 + 打开管理页（只起 8021）",
+      "detail": "relay/start-windows.bat —— 不连门户、单独调中转时用这条",
       "type": "process",
       "command": "cmd",
       "args": ["/d", "/c", "relay\\start-windows.bat"],
@@ -14,8 +30,17 @@
         "focus": true,
         "clear": true
       },
-      "problemMatcher": [],
-      "group": { "kind": "build", "isDefault": true }
+      "problemMatcher": []
+    },
+    {
+      "label": "中转：拉最新包到 relay/apk",
+      "detail": "node tools/fetch-apk.js —— 从 GitHub Release(latest) 下载最新 apk + update.json，校验 sha256 后按 app-<code>.apk 落进 relay/apk/，并清掉旧包。中转不用重启。",
+      "type": "process",
+      "command": "node",
+      "args": ["tools/fetch-apk.js"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
+      "problemMatcher": []
     },
     {
       "label": "中转：看设备用量",

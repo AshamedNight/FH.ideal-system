@@ -72,3 +72,5 @@ local-shots/
 /relay/data/
 # 下发的安装包（*.apk 已被上面挡掉，这里再挡一次目录本身）
 /relay/apk/
+# encode_dist.py 记住的「上次用的地址和模型」（不含 key，但会随穿透域名变，不入库）
+/relay/dist-source.json

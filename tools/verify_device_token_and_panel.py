@@ -286,8 +286,10 @@ else:
             ok("有一个默认 build 任务（Ctrl+Shift+B 直接跑）")
             t = build[0]
             joined = " ".join(str(x) for x in (t.get("args") or []))
-            if "start-windows.bat" in joined:
-                ok("默认任务指向 start-windows.bat")
+            if "start-all.bat" in joined:
+                ok("默认任务指向 start-all.bat（门户 + 中转 + 后台一把起）")
+            elif "start-windows.bat" in joined:
+                ok("默认任务指向 start-windows.bat（只起中转）")
             else:
                 bad("默认任务没指向启动脚本（args=%r）" % joined)
             if (t.get("command") or "").lower() in ("cmd", "cmd.exe"):
