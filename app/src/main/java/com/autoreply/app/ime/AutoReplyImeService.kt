@@ -137,6 +137,14 @@ class AutoReplyImeService : InputMethodService() {
      */
     private var phraseSig: String = ""
 
+    /**
+     * 读上下文期间的**临时折叠**（不改用户的展开偏好）。
+     *
+     * 跨线程读写：演示/生成链在无障碍回调线程上问，面板在主线程重建。
+     */
+    @Volatile
+    private var tempCollapsed = false
+
     private fun panelSig(): String {
         val phrases = AppConfig(this).quickPhrases.joinToString("\u241F")
         val feats = com.autoreply.app.core.Feature.values()
@@ -164,7 +172,9 @@ class AutoReplyImeService : InputMethodService() {
      */
     private fun buildPanel(): View {
         val cfg = AppConfig(this)
-        val expanded = cfg.imePanelExpanded
+        // **临时折叠**（见 [collapseForRead]）：读上下文的时候面板要收起来，
+        // 但用户自己选的"展开"没变 —— 读完会立刻恢复，界面上看不出动过。
+        val expanded = cfg.imePanelExpanded && !tempCollapsed
         // 每次重建都重新收集第 2 页的可选项，否则会给已经不在界面上的旧 View 着色
         chips.clear()
         chipOn.clear()
@@ -788,8 +798,58 @@ class AutoReplyImeService : InputMethodService() {
     /** 展开 / 收起。换掉整个 input view —— IME 没有"局部刷新"这种说法。 */
     private fun togglePanel() {
         val cfg = AppConfig(this)
+        // 用户一动手，临时折叠当场作废：面板高度从此由他自己决定，
+        // 不能再被"读完自动恢复"改回去（否则他刚展开就被收掉）。
+        tempCollapsed = false
         cfg.imePanelExpanded = !cfg.imePanelExpanded
         setInputView(buildPanel())
+    }
+
+    /**
+     * 读上下文期间，把面板临时收成一行。
+     *
+     * **为什么这件事必须做**（2026-12-13）：展开态面板占掉半屏 —— 人设行、
+     * 常用短语、草稿预览、多排按钮全摊开时，Android 把聊天页 resize 之后，
+     * 消息区常常只剩一两条。模型看到的就是「上下文 1 条」，
+     * 于是每一条草稿都从破冰重新开始：点「换一句」「生成下一条」「破冰」
+     * 三个入口全都一样，用户以为这三个功能一起坏了。
+     *
+     * 折叠只影响**这一次读取**：`imPanelExpanded` 这个用户偏好一个字都不改，
+     * 读完由 [restoreAfterRead] 还原（收口在 ReplyRunner.finish）。
+     *
+     * @return 真收起来了（调用方据此决定要不要给平台一拍时间重新布局）
+     */
+    fun collapseForRead(): Boolean {
+        if (tempCollapsed) return false
+        if (!AppConfig(this).imePanelExpanded) return false
+        tempCollapsed = true
+        rebuildPanelNow()
+        return true
+    }
+
+    /** 读完了，把面板还原成用户选的高度。没折叠过就什么都不做。 */
+    fun restoreAfterRead() {
+        if (!tempCollapsed) return
+        tempCollapsed = false
+        rebuildPanelNow()
+    }
+
+    /** 面板是否正被临时折叠着（日志/判据用）。 */
+    fun isCollapsedForRead(): Boolean = tempCollapsed
+
+    /**
+     * 立刻按新的展开状态重建面板。
+     *
+     * 主线程直接建 —— `post` 会排在当前这条消息后面，而调用方紧接着
+     * `SystemClock.sleep()` 等布局，主线程一睡，那个 post 就一起等，等于白收。
+     */
+    private fun rebuildPanelNow() {
+        val apply = { runCatching { setInputView(buildPanel()) }; Unit }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            apply()
+        } else {
+            mainHandler.post { apply() }
+        }
     }
 
     private fun draftPreview(): String {

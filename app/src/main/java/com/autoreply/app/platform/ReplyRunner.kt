@@ -68,6 +68,18 @@ class ReplyRunner(
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    companion object {
+        /**
+         * 面板收起来之后，等平台 App 按新高度重新布局的时间。
+         *
+         * 450ms 的依据：现有"读空重读"用的就是 400ms（同一页树的重建量级），
+         * 这里多的是整个窗口的 resize + 列表重排，多给 50ms。
+         * **不能更短**：树还没重排完，读到的还是旧那一条；
+         * **也不必更长**：平台自己的布局线程不受我们 sleep 影响。
+         */
+        private const val READ_AFTER_COLLAPSE_MS = 450L
+    }
+
     /**
      * @param notifyText 通知里带的消息内容。**只在节点树读不到消息时才用** ——
      *   他趣那种整棵树被 `importantForAccessibility=no` 摘掉的平台，
@@ -128,6 +140,47 @@ class ReplyRunner(
         }
 
         var messages = NodeQuery.readMessages(root, profile)
+        // **只读到一两条时，先把输入法面板收起来再读一次。**
+        //
+        // 2026-12-13 新问题：生成了一条要换，面板上写着「上下文 1 条」，
+        // 换出来的是破冰话，之后「换一句」「生成下一条」「破冰」三个入口
+        // 全都一样 —— 看起来像这三个功能一起坏了，其实是**只读到一条**。
+        //
+        // 原因不在选择器：输入法面板展开态占掉半屏（人设行 + 常用短语 +
+        // 草稿预览 + 多排按钮），Android 把聊天页 resize 之后，消息区
+        // 常常只剩一两条还能渲染。同城那套平台的消息列表还做过回收，
+        // 视口一小，读到的一两条就是"回收后仅剩的"。
+        //
+        // **只在读到的少得可疑时才收**：正常会话一读就是 8~12 条，
+        // 为它白等 450ms 是纯亏；而少于等于一条时，多花这 450ms 换回
+        // 一整屏上下文，是这一轮最划算的一笔。
+        // 收起来之后**立刻还原**（收口在 [finish]，所有出口都经过它）。
+        if (messages.size <= 1) {
+            val ime = com.autoreply.app.ime.AutoReplyImeService.instance
+            if (ime != null && ime.collapseForRead()) {
+                // 给平台 App 一拍时间按新高度重新布局。它的 measure/layout 在
+                // 它自己的进程里 —— 我们这个 sleep 只占自己的线程，不挡它。
+                SystemClock.sleep(READ_AFTER_COLLAPSE_MS)
+                root = service.targetRoot() ?: root
+                // **重新滚到底再读**：面板一收，窗口高度变了，平台的列表
+                // 会重新布局 —— 有的会停在原来的锚点上（读到的是中间那几条），
+                // 有的会滚到顶。默认的 scrollToBottom=true 把"最新一屏"拿回来，
+                // 这正是这段代码要的东西（要的是"最近说了什么"，不是"最早说了什么"）。
+                val again = NodeQuery.readMessages(root, profile)
+                if (again.size > messages.size) {
+                    service.logAuto(
+                        "面板展开时只读到 ${messages.size} 条，收起来重读到 ${again.size} 条" +
+                            "（对方 ${again.count { it.fromOther }} 条）"
+                    )
+                } else {
+                    service.logAuto("面板收起来还是只读到 ${again.size} 条：这个会话本来就没几条")
+                    // 收起来也没变多 → 不是面板压的。把现场写下来：
+                    // 是"列表项被回收"、"选择器过时"还是"真的只有一条"，处置完全不同。
+                    service.logAuto("读消息现场：${NodeQuery.readScene(root, profile, again)}")
+                }
+                messages = again
+            }
+        }
         // 如果 targetRoot 读空，先检查同包名的其他窗口（平台浮层/挂件常把焦点窗口抢走）
         if (messages.isEmpty()) {
             for (cand in service.allTargetRoots()) {
@@ -978,6 +1031,12 @@ class ReplyRunner(
         pending: Boolean = false,
         filledText: String = "",
     ) {
+        // **读上下文时收起来的面板，在这里还原。**
+        //
+        // 这是所有出口的唯一收口（读不到 / 去重 / 没消息 / 生成成功 / 各种失败），
+        // 少一处就会让面板一直缩成一行：用户看不到草稿行，会以为输入法坏了。
+        // 没折叠过就是一个空调用。
+        com.autoreply.app.ime.AutoReplyImeService.instance?.restoreAfterRead()
         onDone?.invoke(Result(trace, draft, note, filled, copied, needsIme, pending, filledText))
     }
 }
