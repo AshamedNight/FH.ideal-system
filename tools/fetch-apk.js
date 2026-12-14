@@ -109,6 +109,39 @@ function sha256(file) {
   return h.digest('hex');
 }
 
+/**
+ * 不经 API 的兜底：`releases/latest/download/` 是 GitHub 的静态资产路径。
+ *
+ * 顺序是「先 API、403 再降级」，不是反过来：
+ *   · API 给的信息更全（tag、发布时间、完整资产列表）；
+ *   · 但匿名额度只有 60 次/小时，一次 CI 轮询就能耗掉，而这边是**另一套额度**、
+ *     宽松得多 —— 2026-12-14 实测：API 403 的同时，这条静态路径 200。
+ *
+ * 拼出来的对象和 API 返回同形，后面的下载/校验逻辑一行都不用改。
+ */
+function latestByDownload(repo) {
+  const base = `https://github.com/${repo}/releases/latest/download/`;
+  let meta;
+  try {
+    meta = JSON.parse(httpGet(base + 'update.json', { timeout: 45 }).body);
+  } catch (_) {
+    return null;
+  }
+  const code = Number(meta.code) || 0;
+  if (code <= 0) return null;
+  const asset = String(meta.asset || 'app-release.apk').trim() || 'app-release.apk';
+  return {
+    _viaDownload: true,
+    tag_name: String(meta.name || '').trim() || `code ${code}`,
+    name: String(meta.notes || '').trim(),
+    published_at: new Date(Number(meta.publishedAt) || Date.now()).toISOString(),
+    assets: [
+      { name: asset, size: Number(meta.size) || 0, browser_download_url: base + asset },
+      { name: 'update.json', size: 0, browser_download_url: base + 'update.json' },
+    ],
+  };
+}
+
 function main() {
   if (!CURL) {
     console.error('[x] 找不到 curl。Windows 10+ 自带，或装一个再跑。');
@@ -129,19 +162,28 @@ function main() {
   try {
     rel = JSON.parse(httpGet(api, { headers }).body);
   } catch (err) {
-    console.error(`[x] ${err.message}`);
-    // 404 和「连不上」是两件事：前者要去补 Release，后者才是网络/代理。
-    // 混在一起报，第一反应一定是去查代理，然后发现代理明明是好的。
-    if (/\b(403|429)\b/.test(err.message)) {
-      console.error('    GitHub API 限流（匿名 60 次/小时）。设 GH_TOKEN=<一个只读 token> 再跑，' );
-      console.error('    或者直接打开 release 页面手动下一个。');
-    } else if (/\b404\b/.test(err.message)) {
-      console.error(`    仓库 ${repo} 还没有 Release。CI 的 release job 只在 main / tag 上跑，`);
-      console.error('    先去 Actions 看那次构建，或用 --repo 指定真正出包的仓库。');
+    // 匿名 API 只有 60 次/小时，403 是最常见的一种失败；但它**不等于拿不到包** ——
+    // `releases/latest/download/` 那条静态路径走的是另一套额度。所以先降级、后报错：
+    // 直接甩一句「去建个 token」等于把一件本来能自动完成的事推给人。
+    rel = latestByDownload(repo);
+    if (rel) {
+      console.warn(`[!] API 不通（${String(err.message).slice(0, 80)}…），改走 releases/latest/download/`);
     } else {
-      console.error('    直连和代理都不通：先确认代理开着（Clash 7890），或 --proxy 指定一个。');
+      console.error(`[x] ${err.message}`);
+      // 404 和「连不上」是两件事：前者要去补 Release，后者才是网络/代理。
+      // 混在一起报，第一反应一定是去查代理，然后发现代理明明是好的。
+      if (/\b(403|429)\b/.test(err.message)) {
+        console.error('    API 限流（匿名 60 次/小时），静态下载路径也没拿到 update.json：');
+        console.error('    先确认 release 真的出了（打开 release 页面看一眼），');
+        console.error('    要绕过限流就设 GH_TOKEN=<一个只读 token> 再跑。');
+      } else if (/\b404\b/.test(err.message)) {
+        console.error(`    仓库 ${repo} 还没有 Release。CI 的 release job 只在 main / tag 上跑，`);
+        console.error('    先去 Actions 看那次构建，或用 --repo 指定真正出包的仓库。');
+      } else {
+        console.error('    直连和代理都不通：先确认代理开着（Clash 7890），或 --proxy 指定一个。');
+      }
+      process.exit(1);
     }
-    process.exit(1);
   }
 
   const assets = Array.isArray(rel.assets) ? rel.assets : [];
@@ -185,26 +227,37 @@ function main() {
   }
 
   fs.mkdirSync(APK_DIR, { recursive: true });
-  const part = outFile + '.part';
-  console.log(`[3/4] 下载 → ${outName}`);
-  download(apk.browser_download_url, part);
-
-  const size = fs.statSync(part).size;
-  const hash = sha256(part);
   const wantSize = Number(info && info.size) || Number(apk.size) || 0;
   const wantHash = String((info && info.sha256) || '').toLowerCase();
 
-  if (wantSize && size !== wantSize) {
-    fs.unlinkSync(part);
-    console.error(`[x] 字节数不对：下载 ${size}，声明 ${wantSize}。已删掉半包。`);
-    process.exit(1);
+  // 同一版已经在目录里、哈希也对得上 → 不重复下。
+  // 重跑一次就再拉一遍 1.1MB，最容易得到的感觉是「这条命令没生效」。
+  let size;
+  let hash;
+  if (fs.existsSync(outFile) && wantHash && sha256(outFile) === wantHash) {
+    size = fs.statSync(outFile).size;
+    hash = wantHash;
+    console.log(`[3/4] 已就位：${outName} 与远端同哈希，跳过下载`);
+  } else {
+    const part = outFile + '.part';
+    console.log(`[3/4] 下载 → ${outName}`);
+    download(apk.browser_download_url, part);
+
+    size = fs.statSync(part).size;
+    hash = sha256(part);
+
+    if (wantSize && size !== wantSize) {
+      fs.unlinkSync(part);
+      console.error(`[x] 字节数不对：下载 ${size}，声明 ${wantSize}。已删掉半包。`);
+      process.exit(1);
+    }
+    if (wantHash && hash !== wantHash) {
+      fs.unlinkSync(part);
+      console.error(`[x] sha256 不对：\n    实际 ${hash}\n    声明 ${wantHash}\n    已删掉，没覆盖正式文件名。`);
+      process.exit(1);
+    }
+    fs.renameSync(part, outFile);
   }
-  if (wantHash && hash !== wantHash) {
-    fs.unlinkSync(part);
-    console.error(`[x] sha256 不对：\n    实际 ${hash}\n    声明 ${wantHash}\n    已删掉，没覆盖正式文件名。`);
-    process.exit(1);
-  }
-  fs.renameSync(part, outFile);
 
   const out = {
     code,
