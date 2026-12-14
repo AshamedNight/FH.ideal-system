@@ -72,6 +72,24 @@ CASES = [
      "        if (inputMultiline) return false\n",
      "        if (false) return false\n"),
 
+    # 删掉「收起自己的面板再点一次」这一档 → 退回「编辑器动作不通就停」
+    ("K10 不收面板就停",
+     CS,
+     "                } else if (imeSvc != null && !demoHidImeForSend && imeSvc.hidePanel()) {\n",
+     "                } else if (false) {\n"),
+
+    # 收面板不限次数 → 收→判挡→再收，无限重排，界面永远在转
+    ("K11 收面板不限次（死循环闸被拆）",
+     CS,
+     "                } else if (imeSvc != null && !demoHidImeForSend && imeSvc.hidePanel()) {\n",
+     "                } else if (imeSvc != null && imeSvc.hidePanel()) {\n"),
+
+    # 收起面板后不重排 → 面板收了但没人去点，用户看到的是「停了」
+    ("K12 收了面板却不重排",
+     CS,
+     "                    armDemoSend(attempt, 500L)\n",
+     "                    return\n"),
+
     # 键盘收起后不清位置 → 拿旧 y 当证据，下一次误判成被挡
     ("K9 面板收起后不清位置",
      IME,

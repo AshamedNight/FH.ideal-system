@@ -1606,6 +1606,23 @@ class AutoReplyImeService : InputMethodService() {
     /** 面板底边在屏幕上的 y；没测到返回 -1。 */
     fun panelBottomY(): Int = imePanelBottom
 
+    /**
+     * 把面板收起来。**只给「点发送」用**。
+     *
+     * 有的平台输入行贴在屏幕下半（同城/欢友在 2280 高的机器上是 y≈1750），
+     * 而我们的面板顶在 980 —— 整行连发送键被盖住。坐标点击先落在我们窗口上，
+     * 平台一个字节都收不到，`dispatchGesture` 却照样返回成功。
+     *
+     * **收起 ≠ 失焦**：commit 过的文字属于 App 的输入框，不会跟着消失；
+     * 面板没了，那一格重新露出来，坐标才点得到。
+     *
+     * 返回 false = 面板本来就不在（或收不起来），调用方别指望它。
+     */
+    fun hidePanel(): Boolean {
+        if (imePanelTop <= 0) return false
+        return runCatching { requestHideSelf(0) }.isSuccess
+    }
+
     override fun onWindowShown() {
         super.onWindowShown()
         imePanelTop = -1

@@ -1405,6 +1405,14 @@ class CaptureService : AccessibilityService() {
     private var demoPendingSend = false
 
     /**
+     * 这一轮发送是否已经为了「别被自己的键盘挡住」收过面板。
+     *
+     * 已经试过还挡着就不能再试：收起 → 重排 → 又判被挡 → 再收起，会变成死循环，
+     * 用户看到的是"演示一直在转、什么也没发生"。所以只收一次。
+     */
+    private var demoHidImeForSend = false
+
+    /**
      * 刚填进输入框的那句话 —— 确认"发出去没有"的唯一硬证据。
      *
      * 原来用的是"我方消息条数变多了"。2026-12-06 真机：点到了表情键（不是发送键），
@@ -2484,6 +2492,9 @@ class CaptureService : AccessibilityService() {
      */
     private fun armDemoSend(attempt: Int = 0, delayOverride: Long? = null) {
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
+        // 新的一条消息从 attempt=0 起：上一条为躲键盘收过面板，不能带到这一条来，
+        // 否则同理被盖住的这一条会直接判"试过了"，白丢一次机会。
+        if (attempt == 0) demoHidImeForSend = false
         // 第一次按字数等（"看一眼再发"），重试用短的固定值 —— 重试时界面已经
         // 稳定了，再等几秒只会让用户以为卡住。
         val delay = delayOverride ?: if (attempt == 0) {
@@ -2742,12 +2753,19 @@ class CaptureService : AccessibilityService() {
                 if (imeSvc != null && imeSvc.canSendViaEditorAction() && imeSvc.performSendAction()) {
                     how = "改用输入法的「发送」动作（落点在我们自己的键盘上）"
                     logAuto("第三次点发送：$how")
+                } else if (imeSvc != null && !demoHidImeForSend && imeSvc.hidePanel()) {
+                    // 平台输入行贴在屏幕下半时，唯一挡路的就是**我们自己的面板**。
+                    // 收起来，那一格重新露出来，再按原坐标点一次 —— 这样不用为
+                    // 每台设备的高度补一份配置。收起不会让已填的字消失（焦点没变）。
+                    demoHidImeForSend = true
+                    logAuto("这一格被我们自己的键盘盖着 —— 先收起面板，再点一次（填好的字不会丢）")
+                    armDemoSend(attempt, 500L)
+                    return
                 } else {
                     demoPendingSend = false
                     stopDemo(
-                        "演示停下：发送键在 y=${target.y.toInt()}，我们的键盘从 y=$imeTop 起 —— " +
-                            "坐标点不到它，这个框也没声明能用的发送动作（SEND/GO/DONE）。" +
-                            "把上面「点发送」那两行发我，我按这台设备的布局补配置"
+                        "演示停下：这个平台的发送键在屏幕下半，被键盘盖住了 —— " +
+                            "收起键盘再点也还是点不着。这台机器的布局我还不认识，先用「生成并填入」，发送你自己点一下。"
                     )
                     return
                 }

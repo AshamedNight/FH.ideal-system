@@ -269,6 +269,30 @@ else:
     else:
         bad("covered 分支走不通时没有 stopDemo")
 
+    # 2026-12-14 真机（1080x2280，输入行 y≈1750、我方面板顶 y=980）：
+    # 编辑器动作那条不通时，**挡路的就是我们自己的面板**。收起来那一格就露出来了，
+    # 原坐标再点一次即可 —— 这是唯一不用为每台设备高度补配置的路。
+    if "hidePanel" in cov_body:
+        ok("被挡时先收起自己的面板，再按原坐标点一次")
+    else:
+        bad("covered 分支没有 hidePanel：面板还盖着就停，等于放弃唯一不靠配置的那条路")
+    hi = cov_body.find("hidePanel")
+    ai = cov_body.find("armDemoSend")
+    if hi >= 0 and ai > hi:
+        ok("收起之后重新排一次发送（收到树、重新算落点，而不是拿旧坐标硬点）")
+    elif hi >= 0:
+        bad("收起面板后没有 armDemoSend：收了也不点，用户看到的是「停了」")
+    # 只认「出现在条件里」：那句 `demoHidImeForSend = true` 光有赋值是没有闸的，
+    # 早先按字符串包含判，拆掉闸的反向用例照样绿（K11）。
+    if re.search(r"else\s+if\s*\([^)]*!\s*demoHidImeForSend", cov_body):
+        ok("收面板只做一次（否则 收→挡→收 会转成死循环）")
+    else:
+        bad("covered 分支的条件里没有 !demoHidImeForSend 闸：收面板后仍判被挡就会无限重排")
+    if "补配置" in cov_body:
+        bad("停下文案还是开发者语言（补配置）—— 装 App 的人不知道那是什么")
+    else:
+        ok("停下文案是人话")
+
 print("6) 每一行「点发送」都带着面板顶 y")
 # 只截「那一行」：从字符串起点往后 260 个字符（describeAt 里自带括号，
 # 用正则截到第一个 ')' 会提前断在 describeAt 的右括号上）。
