@@ -9,7 +9,11 @@ enum class FeatureGroup(val label: String, val note: String) {
     REPLY("回复增强", "决定这条回复长什么样"),
     INPUT("输入方式", "决定话用什么形式进到聊天框"),
     TOOL("工具", "平时偶尔翻一下的页面"),
-    BOSS("BOSS 直聘", "只在这一个平台上用的一整套，三项出厂全关"),
+    BOSS(
+        "BOSS 直聘",
+        "只对 `com.hpbr.bosszhipin` 生效的一整套，三项出厂全关。" +
+            "换到别的平台一律不生效 —— 把它的包名填进「目标应用」也一样。",
+    ),
     DEBUG("调试", "出问题时才用"),
 }
 
@@ -196,6 +200,31 @@ enum class Feature(
 
     /** 显示在开关旁边的分组标题用的短名。 */
     val groupLabel: String get() = group.label
+
+    /**
+     * 这一项只在哪些平台包名下算"开着"。`null` = 不限平台。
+     *
+     * 目前只有 [FeatureGroup.BOSS] 受限：那三项做的是"把人引到微信"，
+     * 换到交友、招聘别的平台上是另一套说法，直接用同一批话术会变成骚扰。
+     * 所以它们**绑死在 BOSS 直聘**：不是"默认只对 BOSS 开"，是"别的平台一律不开"。
+     *
+     * 判断一律走 [appliesTo]，不要在调用点自己写 `pkg == "com.hpbr.bosszhipin"` ——
+     * 那种写法散在四处，改一次要全局搜。见 [Features.BOSS_PKGS]。
+     */
+    val scopePkgs: Set<String>?
+        get() = if (group == FeatureGroup.BOSS) Features.BOSS_PKGS else null
+
+    /**
+     * 当前平台算不算这一项的作用域内。
+     *
+     * **包名读不到（空串）时返回 false**，这是故意的：读不到就说明我们不知道
+     * 现在停在哪，那时候"猜它是 BOSS"比"什么都不做"危险得多。
+     */
+    fun appliesTo(pkg: String?): Boolean {
+        val scope = scopePkgs ?: return true
+        if (pkg.isNullOrBlank()) return false
+        return pkg in scope
+    }
 }
 
 /**
@@ -211,6 +240,9 @@ enum class Feature(
  * 用户点过的开关不该被升级覆盖。
  */
 object Features {
+
+    /** 见 [Feature.scopePkgs]。放在这里而不是散在调用点，改一处全局生效。 */
+    val BOSS_PKGS = setOf("com.hpbr.bosszhipin")
 
     private const val SP_NAME = "features"
 

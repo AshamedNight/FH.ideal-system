@@ -12,6 +12,9 @@ B5 把交换这一步从"发完之后"挪走 —— 没发出去的会话也会�
 B6 少了"一个会话只动一次" —— 派发成功但界面没反应时会点第二下，发两份申请
 B7 少了演示闸 —— 平时填草稿也会顺手把微信号换出去
 B8 代码里出现「拒绝」 —— 替人拒绝比替人同意伤人得多
+B9 少了包名硬闸 —— 别的平台上长得一样的「同意」也会被点
+B10 开关改成单参 feature —— 任何平台都算开着，等于整套功能四处生效
+B11 「确认」那一拍不查作用域 —— 1.2 秒内切到别的应用，会去收拾别人的弹窗
 """
 import os
 import shutil
@@ -87,6 +90,27 @@ CASES = [
      CS,
      'logAuto("演示：点了顶部「换微信」，等弹窗出来再点「确认」")',
      'logAuto("演示：点了顶部「拒绝」，等弹窗出来再点「确认」")'),
+
+    # 2026-12-14 晚补：作用域。用户要求"BOSS 这一套只对 BOSS 生效，
+    # 不开限制的话哪怕把包名填进「目标应用」也不可以用"。
+    ("B9 少了包名硬闸（别的平台的「同意」也会被点）",
+     CS,
+     "        if (!Feature.EXCHANGE_ASK.appliesTo(pkg)) return false\n",
+     ""),
+
+    ("B10 开关改成单参 feature（任何平台都算开着）",
+     CS,
+     "        val acceptOn = cfg.featureOn(Feature.EXCHANGE_ACCEPT, pkg)\n"
+     "        val askOn = cfg.featureOn(Feature.EXCHANGE_ASK, pkg)\n",
+     "        val acceptOn = cfg.feature(Feature.EXCHANGE_ACCEPT)\n"
+     "        val askOn = cfg.feature(Feature.EXCHANGE_ASK)\n"),
+
+    ("B11 「确认」那一拍不再查作用域（1.2 秒后可能已在别的应用里）",
+     CS,
+     "        val profile = if (pkg != null && Feature.EXCHANGE_ASK.appliesTo(pkg)) {\n"
+     "            Profiles.forPackage(pkg)\n"
+     "        } else null\n",
+     "        val profile = pkg?.let { Profiles.forPackage(it) }\n"),
 ]
 
 

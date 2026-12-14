@@ -654,6 +654,10 @@ class ReplyRunner(
                     recap = recap,
                     greetingPart = greetingPart,
                     relationStage = relationStage,
+                    // BOSS 那几项（固定回复库）只在一个平台上成立。
+                    // 这里传**真实**的 profile.pkg，不传空 —— 传空会让它们整条让路，
+                    // 表现是"在 BOSS 里开着也不生效"。
+                    pkg = profile.pkg,
                 )
                 // 真的生成了才把它标成"问过"：生成失败（被闸门拦、网络错）时
                 // 不能白白消耗掉一次回访机会。

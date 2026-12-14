@@ -158,6 +158,14 @@ class ReplyEngine(
          * 来自 [com.autoreply.app.core.memory.SessionStore.relationStage]，只放 user 段不破缓存。
          */
         relationStage: String = "",
+        /**
+         * 当前会话所在的平台包名（`com.hpbr.bosszhipin` 之类）。读不到就留空。
+         *
+         * 只用来判断"这一项在不在作用域内"：BOSS 那几项（固定回复库）绑死在
+         * 一个平台上，别的平台即使把开关打开、库也填满，也不走这条路。
+         * 传空 = 不知道在哪 → 一律按"不在作用域内"处理（失败方向是不做）。
+         */
+        pkg: String = "",
     ): Result {
         if (turns.isEmpty()) {
             return Result.Blocked("没有对话消息")
@@ -306,7 +314,12 @@ class ReplyEngine(
         // 开关只有**一个**：插件页的 `Feature.FIXED_REPLY`（出厂关）。
         // 这里不再看 AppConfig 里的任何布尔值 —— 两处各管一次的话，
         // 用户开了插件那项、这一处没开，表现就是"开了没反应"（2026-12-14 收口）。
-        if (config.feature(Feature.FIXED_REPLY)) {
+        //
+        // **必须走 [AppConfig.featureOn] 而不是 [AppConfig.feature]**（2026-12-14 晚）：
+        // 这一项只对 BOSS 直聘成立。用户的要求是"开了限制才可以用，不开的话哪怕
+        // 把 BOSS 的包名填进「目标应用」也不生效"。单参那个只回答"勾打了没有"，
+        // 用它就等于"任何平台都走这批固定话术"—— 交友平台上这是骚扰。
+        if (config.featureOn(Feature.FIXED_REPLY, pkg)) {
             val fixed = config.fixedReplyLines
             if (fixed.isNotEmpty()) {
                 pickFixedReply(fixed, peer, echo)?.let {

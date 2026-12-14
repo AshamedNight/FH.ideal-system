@@ -3094,12 +3094,20 @@ class CaptureService : AccessibilityService() {
     private fun demoExchangeStep(): Boolean {
         if (!demoActive) return false
         val cfg = config ?: return false
-        val acceptOn = cfg.feature(com.autoreply.app.core.Feature.EXCHANGE_ACCEPT)
-        val askOn = cfg.feature(com.autoreply.app.core.Feature.EXCHANGE_ASK)
-        if (!acceptOn && !askOn) return false
         val root = targetRoot() ?: return false
         val pkg = root.packageName?.toString() ?: return false
         val profile = Profiles.forPackage(pkg) ?: return false
+        // **平台作用域**：这两项只对 BOSS 直聘成立。
+        // 用户的要求是"开了限制才可以用；不开、或者不在这个平台上，
+        // 哪怕把 BOSS 的包名填进「目标应用」也不生效"。
+        //
+        // 为什么按包名硬拦、而不是"看 profile 里有没有 exchange 字段"：
+        // 别的平台上同样有「同意」这种字（隐私弹窗、授权页、群邀请），
+        // 一旦认错就是替用户在别处点了同意 —— 这类误点没有撤销入口。
+        if (!Feature.EXCHANGE_ASK.appliesTo(pkg)) return false
+        val acceptOn = cfg.featureOn(Feature.EXCHANGE_ACCEPT, pkg)
+        val askOn = cfg.featureOn(Feature.EXCHANGE_ASK, pkg)
+        if (!acceptOn && !askOn) return false
         // 列表页上也有「同意」这种字（有的平台弹隐私同意），没输入框就不是会话页。
         if (!NodeQuery.hasComposer(root, profile)) return false
 
@@ -3143,7 +3151,13 @@ class CaptureService : AccessibilityService() {
     private fun demoExchangeConfirm() {
         if (!demoActive) return
         val root = targetRoot()
-        val profile = root?.packageName?.toString()?.let { Profiles.forPackage(it) }
+        val pkg = root?.packageName?.toString()
+        // 同一道平台闸门：这一拍是 1.2 秒后跑的，中间用户可能已经切到别的应用。
+        // 那时前台可能也有个「确认」弹窗（授权、登录），标题对不上会走"收掉弹窗"
+        // 那条路 —— 收拾别人的弹窗比不动它危险，所以这里先按作用域拦。
+        val profile = if (pkg != null && Feature.EXCHANGE_ASK.appliesTo(pkg)) {
+            Profiles.forPackage(pkg)
+        } else null
         if (root != null && profile != null) {
             val node = NodeQuery.exchangeConfirmNode(root, profile)
             if (node != null) {

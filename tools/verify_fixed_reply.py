@@ -10,9 +10,17 @@
 
 1. 库、游标**两个键必须各是各的**。复用 `KEY_REJOIN_GREETINGS` 那种写法
    会让两个库互相覆盖，症状是"改了固定库，二次招呼也变了"。
-2. 引擎里这道分支必须**在模型之前**，且条件两半都在：
-   `config.feature(Feature.FIXED_REPLY)`（插件开关，出厂关）+ `isNotEmpty`（空库退回模型）。
-   少后半个 = 库一清空就再也不回话了；少前半个 = 别的平台也被顶上固定话术。
+2. 引擎里这道分支必须**在模型之前**，且条件**三**半都在：
+   `config.featureOn(Feature.FIXED_REPLY, pkg)`（插件开关 **且** 平台在作用域内，出厂关）
+   + `isNotEmpty`（空库退回模型）。
+   少最后一个 = 库一清空就再也不回话了；少作用域那半 = 别的平台也被顶上固定话术。
+
+   **作用域是硬规则**（2026-12-14 晚）：固定回复库只对 BOSS 直聘成立。
+   用户原话是"只要开限制，BOSS 这一部分的功能才可以用，不开的话，
+   哪怕填了 BOSS 的地址也不可以使用"。所以判据要查三处：
+   · `Feature.scopePkgs` / `appliesTo` 真的存在，且包名就是 `com.hpbr.bosszhipin`；
+   · 执行路径用 `featureOn(..., pkg)`，不是单参 `feature(...)`；
+   · `pkg` 从 `profile.pkg` 一路传到 `generate` —— 中途断了等于作用域失效。
 
    **开关只有插件里那一个**（2026-12-14 收口）：AppConfig 里不许再有 `fixedReplyOn`，
    设置页也不许再放一个 check() —— 两处各一个开关管同一件事，
@@ -94,8 +102,9 @@ check(i_pick > 0, "真的调了 pickFixedReply（写了库不加分支 = 摆设�
 check(0 < i_pick < i_burst if i_burst > 0 else False,
       "固定库分支排在模型那一整套之前（排在后面就永远轮不到）")
 head = eng[max(0, i_pick - 800):i_pick]
-check("if (config.feature(Feature.FIXED_REPLY))" in head,
-      "分支条件里有插件开关 Feature.FIXED_REPLY —— 少了它，别的平台也被顶上固定话术")
+check("if (config.featureOn(Feature.FIXED_REPLY, pkg))" in head,
+      "分支条件里是 featureOn(FIXED_REPLY, pkg) —— 单参 feature() 只管勾没勾，"
+      "用它等于「任何平台都走这批话术」")
 check(re.search(r"if \(fixed\.isNotEmpty\(\)\)", head) is not None,
       "分支条件里有库非空 —— 少了它，库一清空就再也不回话了")
 tail = eng[i_pick:i_pick + 200]
@@ -103,6 +112,39 @@ check('source = "固定回复库"' in tail,
       "返回值标了「固定回复库」—— 日志里要能分清这句是库还是模型写的")
 check("single = true" in tail,
       "single = true：库里的每一行是一条完整消息，不能被分条器按逗号拆开")
+
+print("[2b] 作用域：固定回复库只对 BOSS 直聘成立")
+feat = read(path("core", "Features.kt"))
+fr_blk = re.search(r"\n    FIXED_REPLY\(\n(.*?)\n    \),", feat, re.S)
+check(fr_blk is not None and "onByDefault = false" in fr_blk.group(1),
+      "FIXED_REPLY 显式出厂关 —— 默认开等于给所有老用户静默换了个回复引擎，"
+      "而且换完没人知道为什么回复开始千篇一律")
+check('val BOSS_PKGS = setOf("com.hpbr.bosszhipin")' in feat,
+      "Features.BOSS_PKGS 里就是 BOSS 的包名（写错 = 永远不生效，或者生效到别的应用上）")
+scope = seg(feat, "val scopePkgs", 600)
+check("FeatureGroup.BOSS" in scope and "Features.BOSS_PKGS" in scope,
+      "scopePkgs 只把 BOSS 组收窄，别的组不限 —— 写反了会把普通功能一起锁死")
+apl = seg(feat, "fun appliesTo(", 500)
+check("isNullOrBlank()" in apl and "return false" in apl,
+      "包名读不到时返回 false（失败方向是「不做」）—— 读不到就猜，等于在不确定时替你出手")
+
+gen_sig = seg(eng, "fun generate(", 3000)
+check("pkg: String" in gen_sig,
+      "generate 收了 pkg 参数 —— 不收就只能在引擎里猜平台")
+
+fl = read(path("core", "guard", "ReplyFlow.kt"))
+check('pkg: String = ""' in fl and "pkg = pkg" in fl,
+      "ReplyFlow.decide 收 pkg 并原样传给 generate（中途丢掉 = 引擎永远收到空串）")
+check("Feature.FIXED_REPLY.appliesTo(pkg)" in fl,
+      "作用域没命中时写一行日志 —— 否则用户只看到「开了不生效」，只能得出「坏了」")
+
+for rel, name, needle in (
+    ("platform/ReplyRunner.kt", "ReplyRunner（自动/连点/演示）", "pkg = profile.pkg"),
+    ("ui/MainActivity.kt", "首页手动试填", "pkg = pkg"),
+):
+    src = read(path(*rel.split("/")))
+    check(needle in src,
+          f"{name} 把真实包名传进 decide（不传 = BOSS 里开着也不生效）")
 
 print("[3] 游标独立")
 pk = seg(eng, "private fun pickFixedReply")

@@ -4,12 +4,15 @@
 
 在**临时镜像树**里跑，不原地改真文件。每一处都改回"看起来能跑、其实静默退回模型"的写法。
 
-F1 少了开关条件：所有平台都被顶上固定话术（用户以为只改了 BOSS）
+F1 少了作用域：任何平台都走这批固定话术（用户以为只改了 BOSS）
 F2 少了库非空条件：库一清空就再也不回话
 F3 游标串台：发一条固定话术，开场白游标也跟着前进一格
-F4 默认开：老用户升级后静默换了回复引擎
+F4 开关默认开：老用户升级后静默换了回复引擎
 F5 保存不回写：填完保存、重启就没了
 F6 来源标错：日志里分不清这句是库还是模型写的
+F7 pkg 没传进引擎：BOSS 里开着也不生效（作用域永远判定"不在"）
+F8 作用域包名写错：功能整体失效，或落到别的应用上
+F9 包名读不到时放行：不确定停在哪也照做
 """
 import os
 import shutil
@@ -21,18 +24,26 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CFG = "app/src/main/java/com/autoreply/app/core/AppConfig.kt"
 ENG = "app/src/main/java/com/autoreply/app/core/llm/ReplyEngine.kt"
 SET = "app/src/main/java/com/autoreply/app/ui/SettingsActivity.kt"
+FEAT = "app/src/main/java/com/autoreply/app/core/Features.kt"
+FLOW = "app/src/main/java/com/autoreply/app/core/guard/ReplyFlow.kt"
 REL = [
     ("tools/verify_fixed_reply.py", None),
     (CFG, None),
     (ENG, None),
     (SET, None),
+    (FEAT, None),
+    (FLOW, None),
+    # 判据要读这两个文件（"真实包名有没有传下来"），缺一个就是 FileNotFoundError，
+    # 那种"红"看起来像判据咬住了，其实是镜像不全。
+    ("app/src/main/java/com/autoreply/app/platform/ReplyRunner.kt", None),
+    ("app/src/main/java/com/autoreply/app/ui/MainActivity.kt", None),
 ]
 
 CASES = [
-    ("F1 少了开关条件（所有平台都被顶上固定话术）",
+    ("F1 少了作用域（任何平台都走固定话术）",
      ENG,
-     "        if (config.fixedReplyOn) {\n",
-     "        if (true) {\n"),
+     "        if (config.featureOn(Feature.FIXED_REPLY, pkg)) {\n",
+     "        if (config.feature(Feature.FIXED_REPLY)) {\n"),
 
     ("F2 少了库非空条件（库清空就再也不回话）",
      ENG,
@@ -47,9 +58,9 @@ CASES = [
      "            config.greetingCursor = it\n"),
 
     ("F4 开关默认打开（老用户静默换引擎）",
-     CFG,
-     '        get() = sp.getBoolean(KEY_FIXED_REPLY_ON, false)\n',
-     '        get() = sp.getBoolean(KEY_FIXED_REPLY_ON, true)\n'),
+     FEAT,
+     '        "回复交给模型写。库里的句子还在，只是不用。",\n        onByDefault = false,\n',
+     '        "回复交给模型写。库里的句子还在，只是不用。",\n        onByDefault = true,\n'),
 
     ("F5 保存不回写（填完保存、重启就没了）",
      SET,
@@ -61,6 +72,21 @@ CASES = [
      ENG,
      '                    return Result.Draft(it, 1, 0, 0, 0, single = true, source = "固定回复库")\n',
      '                    return Result.Draft(it, 1, 0, 0, 0, single = true, source = "模型")\n'),
+
+    ("F7 pkg 没传进引擎（BOSS 里开着也不生效）",
+     FLOW,
+     "            relationStage = relationStage,\n            pkg = pkg,\n",
+     "            relationStage = relationStage,\n"),
+
+    ("F8 作用域包名写错（功能失效或落到别的应用）",
+     FEAT,
+     '    val BOSS_PKGS = setOf("com.hpbr.bosszhipin")\n',
+     '    val BOSS_PKGS = setOf("com.hpbr.boss")\n'),
+
+    ("F9 包名读不到时放行（不确定也照做）",
+     FEAT,
+     "        if (pkg.isNullOrBlank()) return false\n",
+     "        if (pkg.isNullOrBlank()) return true\n"),
 ]
 
 

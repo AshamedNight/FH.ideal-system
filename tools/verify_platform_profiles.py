@@ -502,6 +502,21 @@ check("if (!demoActive) return false" in step,
       "交换这一步只在演示里跑（它不是「填一句草稿」，是替你出手）")
 check("Feature.EXCHANGE_ACCEPT" in step and "Feature.EXCHANGE_ASK" in step,
       "两项插件开关都在这一步里查了")
+# 平台作用域（2026-12-14 晚）：这两项只对 BOSS 成立。用户的要求是
+# "开了限制才可以用；不开、或者不在这个平台上，哪怕把 BOSS 的包名填进「目标应用」也不生效"。
+# 所以两道都要在：**硬包名闸**（appliesTo）+ **开关按平台算**（featureOn）。
+check("Feature.EXCHANGE_ASK.appliesTo(pkg)" in step,
+      "这一步先按包名拦（appliesTo）—— 别的平台上有长得一样的「同意」（隐私弹窗、授权页），"
+      "认错一次就是替人在别处点了同意")
+check("featureOn(Feature.EXCHANGE_ACCEPT, pkg)" in step
+      and "featureOn(Feature.EXCHANGE_ASK, pkg)" in step,
+      "两个开关都按**当前平台**算（featureOn）—— 单参 feature() 等于任何平台都算开着")
+# 「确认」是 1.2 秒后单独跑的一拍，中间用户可能切走了。作用域要再查一次 ——
+# 前台换成别的应用时，那个「确认」弹窗不是我们点出来的，标题对不上就会走
+# "把弹窗收掉"那条路，收拾别人的弹窗比不动它危险。
+confirm = CS[i_confirm:i_confirm + 1500]
+check("Feature.EXCHANGE_ASK.appliesTo(pkg)" in confirm,
+      "「确认」那一拍再查一次包名作用域（1.2 秒内可能已经切到别的应用）")
 check("exchangeDonePeer == peer" in step and "exchangeDonePeer = peer" in step,
       "同一个会话只动一次（按昵称记账）—— 点两下就是发两份交换申请，撤不回来")
 check("exchangeRequestShown" in step,

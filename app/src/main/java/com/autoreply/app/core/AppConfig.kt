@@ -916,6 +916,23 @@ class AppConfig(context: Context) {
      */
     fun feature(f: Feature): Boolean = Features.isOn(appContext, f)
 
+    /**
+     * 平台作用域下的开关：**执行路径一律用这个**，别用上面那个单参的。
+     *
+     * 单参只回答"插件里这个勾有没有打"，不管现在停在哪。而 BOSS 那几项
+     * （固定回复 / 主动换微信 / 同意交换请求）只在 BOSS 直聘里成立 ——
+     * 同一句话术搬到交友平台就是骚扰，所以真正决定"这一下要不要做"的
+     * 必须是"勾打了 **且** 当前平台在作用域内"。
+     *
+     * [pkg] 传当前会话的平台包名；读不到就传空 —— [Feature.appliesTo] 会把
+     * 空串当成"不在作用域内"，失败方向是"不做"，不是"猜一个然后做"。
+     *
+     * 设置页/插件页显示状态仍然用单参那个：用户要看的是自己勾了什么，
+     * 不是"这一刻在哪能生效"（那会随前台应用跳来跳去，看着像开关自己坏了）。
+     */
+    fun featureOn(f: Feature, pkg: String?): Boolean =
+        Features.isOn(appContext, f) && f.appliesTo(pkg)
+
     companion object {
         const val LEVEL_FILL_ONLY = 0
         const val LEVEL_NOTIFY = 1

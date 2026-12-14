@@ -2,6 +2,7 @@ package com.autoreply.app.core.guard
 
 import android.content.Context
 import com.autoreply.app.core.AppConfig
+import com.autoreply.app.core.Feature
 import com.autoreply.app.core.llm.ReplyEngine
 import com.autoreply.app.core.llm.Turn
 import com.autoreply.app.core.persona.NecessityJudge
@@ -177,6 +178,15 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         greetingPart: Int = -1,
         /** 当前关系阶段（"newbie" / "familiar" / "close" / ""），放 user 段不破前缀缓存。 */
         relationStage: String = "",
+        /**
+         * 当前会话所在的平台包名。**决定 BOSS 那几项在不在作用域内**。
+         *
+         * 调用方必须传真实的那个（`profile.pkg`），不要在这里猜：
+         * 传空等于"不知道现在停在哪"，那时固定回复库会整条让路、走模型 ——
+         * 这是故意的失败方向（宁可多花一次 token，也不把 BOSS 的话术
+         * 发到交友平台上）。
+         */
+        pkg: String = "",
     ): Outcome {
         traceBuffer.clear()
 
@@ -294,6 +304,13 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         }
 
         // ---- 4. 生成（内部已过输入边界与禁忌词） ----
+        // 插件里勾着、但当前平台不在作用域内：**写一行日志**。
+        // 不写的话，用户看到的是"开关开了、库也填了，回复却还是模型写的"，
+        // 只会得出"功能坏了"这一个结论。作用域这件事在界面上看不出来。
+        if (config.feature(Feature.FIXED_REPLY) && !Feature.FIXED_REPLY.appliesTo(pkg)) {
+            step("④ 固定回复库：开关开着，但当前平台不在作用域（只对 BOSS 直聘生效）→ 走模型")
+        }
+
         val result = engine.generate(
             turns = turns,
             peer = peer,
@@ -305,6 +322,7 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
             recap = recap,
             greetingPart = greetingPart,
             relationStage = relationStage,
+            pkg = pkg,
         )
         val draftRes = when (result) {
             is ReplyEngine.Result.Blocked -> {

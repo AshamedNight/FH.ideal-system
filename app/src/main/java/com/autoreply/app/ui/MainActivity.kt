@@ -572,6 +572,10 @@ class MainActivity : Activity() {
                 detail = detail?.text.orEmpty(),
                 recap = recap,
                 relationStage = relationStage,
+                // 和 ReplyRunner 对齐：首页手动试填也要带上当前平台包名，
+                // 否则 BOSS 的固定回复库在试填里永远不生效（而演示里生效），
+                // 用户会以为是两个毛病。
+                pkg = pkg,
             )
             // 真生成了才标"问过"，否则一次闸门拦截就把这机会用光了
             if (outcome is ReplyFlow.Outcome.Fill && dueFollowup != null) {
