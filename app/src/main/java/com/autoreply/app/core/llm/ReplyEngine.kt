@@ -296,6 +296,21 @@ class ReplyEngine(
             }
         }
 
+        // 固定回复库：开关开着且库里有话，就用库、**完全不调模型**。
+        //
+        // 放在模型之前，是因为这套库的用法是"这段时间只说这几句"——
+        // BOSS 上「打招呼 → 引到微信」就全靠一两句固定话，模型每次换着写反而更难跟。
+        // 上面开场白/二次招呼已经各自走过自己的库，走到这里的都是"已经聊起来"的回复。
+        // 库为空时即使开关开着也不拦（清空库的意思是"别再说那句"，不是"别回了"）。
+        if (config.fixedReplyOn) {
+            val fixed = config.fixedReplyLines
+            if (fixed.isNotEmpty()) {
+                pickFixedReply(fixed, peer, echo)?.let {
+                    return Result.Draft(it, 1, 0, 0, 0, single = true, source = "固定回复库")
+                }
+            }
+        }
+
         // 长度跟着对方走：对方说了一大段，回一句 15 字会显得敷衍；
         // 对方就几个字，回 70 字又像在写小作文。
         // 这是真人最自然的节奏，也是"接不上话"和"啰嗦"两个毛病的同一个解。
@@ -992,6 +1007,11 @@ class ReplyEngine(
     private fun pickRejoinGreeting(lines: List<String>, peer: String, echo: String): String? =
         pickRotatingLine(lines, config.rejoinGreetingCursor, peer, echo) {
             config.rejoinGreetingCursor = it
+        }
+
+    private fun pickFixedReply(lines: List<String>, peer: String, echo: String): String? =
+        pickRotatingLine(lines, config.fixedReplyCursor, peer, echo) {
+            config.fixedReplyCursor = it
         }
 
     private fun pickRotatingLine(

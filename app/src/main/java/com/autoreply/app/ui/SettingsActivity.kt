@@ -858,6 +858,37 @@ class SettingsActivity : Activity() {
             ).show()
         })
 
+        // ---- 固定回复（不调模型）----
+        //
+        // 和上面两个库不是一类：开场白管"第一句"、二次招呼管"又打招呼"，
+        // 这个管的是**已经聊起来之后的每一句回复**。BOSS 上「打招呼 → 引到微信」
+        // 就靠它：只在需要说固定话的那段时间打开，切回别的平台再关掉。
+        // 挨着话术库放，是因为用户脑子里的分组是"我准备好的话"，不是"开场/回复"两套。
+        root.addView(section("固定回复（不调模型）"))
+        root.addView(
+            note(
+                "打开开关、下面又填了话，回复就**只从这一格里取**，一次也不问模型 —— " +
+                    "模型地址空着也能跑。\n" +
+                    "按顺序轮换，一句一条；留空则退回模型。同样支持 {昵称} {原话} {时段}。"
+            )
+        )
+        root.addView(
+            check("固定回复库优先（关掉就走模型）", config.fixedReplyOn) {
+                config.fixedReplyOn = it
+            }
+        )
+        root.addView(
+            field(
+                "fixedReplyLines", "固定回复库（一行一条，留空走模型）",
+                config.fixedReplyLines.joinToString("\n"),
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+                singleLine = false,
+            )
+        )
+        root.addView(action("全屏编辑固定回复") {
+            fullScreenEdit("fixedReplyLines", "固定回复库 · 一行一条")
+        })
+
         // 人设整份挪进「话术管理」了（2026-11-26）。
         //
         // 原来这里有两个大输入框：一段自由文本 + 一个 JSON 框。它们和话术管理页改的
@@ -1219,6 +1250,8 @@ class SettingsActivity : Activity() {
         config.greetingMultiLines =
             (1..AppConfig.GREETING_MULTI_SLOTS).map { textOf("greetingM$it") }
         config.rejoinGreetingLines = inputs["rejoinGreetingLines"]?.text?.toString().orEmpty()
+            .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        config.fixedReplyLines = inputs["fixedReplyLines"]?.text?.toString().orEmpty()
             .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
         // 分发模式下这三个 field 根本没建，textOf 会返回空串。
         // 写进去虽不影响 getter（它优先返回内置值），但会污染 sp ——
@@ -1832,6 +1865,13 @@ class SettingsActivity : Activity() {
         } else {
             "${config.rejoinGreetingLines.size} 条轮换"
         }
+        // 这一行必须三态写清：开关关着 / 开着但库空 / 真的在用。
+        // 只写「N 条」的话，开关关着时用户会以为在跑固定话术（同「开场白」那行的老毛病）。
+        val fixedReply = when {
+            !config.fixedReplyOn -> "关着（走模型）"
+            config.fixedReplyLines.isEmpty() -> "开着但库空（走模型）"
+            else -> "${config.fixedReplyLines.size} 条轮换"
+        }
         // 插件这一行是"为什么某些设置看起来没生效"的索引：
         // 一次看到关着哪几项，不用两页对照。
         val offFeatures = Feature.values().filter { !config.feature(it) }
@@ -1848,6 +1888,7 @@ class SettingsActivity : Activity() {
             "当前人设" to "$preset（${p.fewShot.size} 样例 / ${p.rules.size} 准则）",
             "开场白" to greet,
             "二次招呼" to rejoinGreet,
+            "固定回复" to fixedReply,
             "插件" to plugins,
         )
     }

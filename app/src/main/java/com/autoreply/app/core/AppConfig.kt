@@ -395,6 +395,38 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putInt(KEY_REJOIN_GREETING_CURSOR, value).apply()
 
     /**
+     * 固定回复库开关：**开着且库里有话**时，回复走库、完全不走模型。
+     *
+     * 为什么单给一个开关，而不是"填了就生效"：
+     * 这个库的用法是**一段时间内只干一件事**（比如这周在 BOSS 上只做"打招呼 → 引到微信"），
+     * 同一台机器上还挂着别的平台、别的场景在用模型。若按"填了就生效"，
+     * 那就得每次换场景都清空一次库、回来再重填一遍 —— 手一抖就是一个平台全在用固定话术。
+     */
+    var fixedReplyOn: Boolean
+        get() = sp.getBoolean(KEY_FIXED_REPLY_ON, false)
+        set(value) = sp.edit().putBoolean(KEY_FIXED_REPLY_ON, value).apply()
+
+    /**
+     * 固定回复库（一行一句）：**填了就按顺序轮换，一句一条，不消耗 token**。
+     *
+     * 走的是和开场白库同一套槽位规则（{昵称} {原话} {时段}），填不上的那条跳过。
+     * 留空 → 即使开关开着也退回模型（绝不让人对着一个空库卡死）。
+     */
+    var fixedReplyLines: List<String>
+        get() = (sp.getString(KEY_FIXED_REPLY, "") ?: "")
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        set(value) = sp.edit()
+            .putString(KEY_FIXED_REPLY, value.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n"))
+            .apply()
+
+    /** 固定回复库的独立轮换游标：和开场白、二次招呼两个游标互不干扰。 */
+    var fixedReplyCursor: Int
+        get() = sp.getInt(KEY_FIXED_REPLY_CURSOR, 0)
+        set(value) = sp.edit().putInt(KEY_FIXED_REPLY_CURSOR, value).apply()
+
+    /**
      * 偶尔分条发：这次生成有多大比例会拆成 2~3 条短消息（0~100）。
      *
      * 真人聊天不是每句一回合 —— 想到一句发一句、补一句解释都很常见。
@@ -936,6 +968,11 @@ class AppConfig(context: Context) {
         const val GREETING_MULTI_SLOTS = 5
         private const val KEY_REJOIN_GREETINGS = "rejoin_greeting_lines"
         private const val KEY_REJOIN_GREETING_CURSOR = "rejoin_greeting_cursor"
+
+        /** 固定回复库：开了就轮换用库里的句子，**不调模型**（BOSS 这类"把人引到微信"的场景）。 */
+        private const val KEY_FIXED_REPLY_ON = "fixed_reply_on"
+        private const val KEY_FIXED_REPLY = "fixed_reply_lines"
+        private const val KEY_FIXED_REPLY_CURSOR = "fixed_reply_cursor"
         private const val KEY_BURST_CHANCE = "burst_chance"
         private const val KEY_BURST_MAX = "burst_max"
         private const val KEY_BURST_GAP = "burst_gap_seconds"

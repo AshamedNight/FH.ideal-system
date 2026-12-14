@@ -322,6 +322,35 @@ else:
                    and not any(n.vid == "tv_content_text" for n in V6.all_nodes(V6.parse_dump(str(ROOT / p))[0]))]
     check(not no_msg_hits, f"聊天页 dump 里一条 #tv_content_text 都没有：{no_msg_hits}")
 
+    # ---- 双向会话：方向判定在 BOSS 上到底成不成立（2026-12-14 实测） ----
+    # 之前三份 dump 全是「HR 先开口」，没有一份是我方已经回过话的会话，
+    # 于是「谁说的」这一环一直是**推算**。这份补上之后盯两件事：
+    #   · 三条消息的左界必须 156 / 156 / 537（最后一条是我方，气泡右移）；
+    #   · 「已读 / 送达」只挂在我方那两条里面，对方那条没有 —— 结构线索就是这个。
+    fb = ROOT / "dumps/boss聊天页-双向.txt"
+    if not fb.exists():
+        print("  skip dumps/boss聊天页-双向.txt 不在本机（方向判据只在有 dump 时跑）")
+    else:
+        ns = V6.parse_dump(str(fb))
+        root = ns[0]
+        msgs = sorted([n for n in V6.all_nodes(root) if n.vid == "tv_content_text"],
+                      key=lambda n: n.box[1])
+        lefts = [n.box[0] for n in msgs]
+        check(lefts == [156, 156, 537],
+              f"双向会话三条消息左界 {lefts}：期望 [156, 156, 537] —— 我方那条右移 381px，"
+              f"这就是「我方/对方」在这台上的可见差别")
+        status = sorted([n for n in V6.all_nodes(root) if n.vid == "mMsgTvStatus"],
+                        key=lambda n: n.box[1])
+        stext = [n.text for n in status]
+        check(stext == ["已读", "送达"],
+              f"行内状态标记 {stext}：期望 ['已读', '送达'] —— 它们只出现在**我方**消息里，"
+              f"对方那条没有。换成别的平台照抄这条会红")
+        if len(msgs) == 3 and stext == ["已读", "送达"]:
+            mine = [msgs[0], msgs[2]]
+            check(all(any(m.box[1] <= s.box[1] <= m.box[3] + 60 for s in status) for m in mine),
+                  "「已读/送达」必须落在我方那两条消息的纵向范围里（±60px）—— "
+                  "挂到对方那条下面说明线索用反了，会把对方的话读成自己的")
+
 # 接线判据：字段写在 JSON 里没用，得真的被解析、真的被 inputText 用到。
 SEL_SRC = (ROOT / "app/src/main/java/com/autoreply/app/platform/Selector.kt").read_text(encoding="utf-8")
 NQ_SRC = (ROOT / "app/src/main/java/com/autoreply/app/platform/NodeQuery.kt").read_text(encoding="utf-8")
