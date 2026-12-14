@@ -395,22 +395,15 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putInt(KEY_REJOIN_GREETING_CURSOR, value).apply()
 
     /**
-     * 固定回复库开关：**开着且库里有话**时，回复走库、完全不走模型。
-     *
-     * 为什么单给一个开关，而不是"填了就生效"：
-     * 这个库的用法是**一段时间内只干一件事**（比如这周在 BOSS 上只做"打招呼 → 引到微信"），
-     * 同一台机器上还挂着别的平台、别的场景在用模型。若按"填了就生效"，
-     * 那就得每次换场景都清空一次库、回来再重填一遍 —— 手一抖就是一个平台全在用固定话术。
-     */
-    var fixedReplyOn: Boolean
-        get() = sp.getBoolean(KEY_FIXED_REPLY_ON, false)
-        set(value) = sp.edit().putBoolean(KEY_FIXED_REPLY_ON, value).apply()
-
-    /**
      * 固定回复库（一行一句）：**填了就按顺序轮换，一句一条，不消耗 token**。
      *
      * 走的是和开场白库同一套槽位规则（{昵称} {原话} {时段}），填不上的那条跳过。
-     * 留空 → 即使开关开着也退回模型（绝不让人对着一个空库卡死）。
+     * 留空 → 即使开着也退回模型（绝不让人对着一个空库卡死）。
+     *
+     * **开关不在这里，在插件页的 `Feature.FIXED_REPLY`（出厂关）。**
+     * 原来这里有一个 `fixedReplyOn`，和插件项两处各管一次 —— 那正是
+     * 这个项目反复吃过亏的"两个开关管一件事"：用户开了插件页那个、没开这个，
+     * 表现是"开了没反应"，反过来也一样。现在只留插件里那一个。
      */
     var fixedReplyLines: List<String>
         get() = (sp.getString(KEY_FIXED_REPLY, "") ?: "")
@@ -970,7 +963,6 @@ class AppConfig(context: Context) {
         private const val KEY_REJOIN_GREETING_CURSOR = "rejoin_greeting_cursor"
 
         /** 固定回复库：开了就轮换用库里的句子，**不调模型**（BOSS 这类"把人引到微信"的场景）。 */
-        private const val KEY_FIXED_REPLY_ON = "fixed_reply_on"
         private const val KEY_FIXED_REPLY = "fixed_reply_lines"
         private const val KEY_FIXED_REPLY_CURSOR = "fixed_reply_cursor"
         private const val KEY_BURST_CHANCE = "burst_chance"

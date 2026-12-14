@@ -9,6 +9,7 @@ enum class FeatureGroup(val label: String, val note: String) {
     REPLY("回复增强", "决定这条回复长什么样"),
     INPUT("输入方式", "决定话用什么形式进到聊天框"),
     TOOL("工具", "平时偶尔翻一下的页面"),
+    BOSS("BOSS 直聘", "只在这一个平台上用的一整套，三项出厂全关"),
     DEBUG("调试", "出问题时才用"),
 }
 
@@ -28,6 +29,10 @@ enum class FeatureGroup(val label: String, val note: String) {
  *
  * [needs] 用来表达"关了 A，B 就无从谈起"。界面上会把 B 一起灰掉，
  * 而不是留一个开着却没反应的开关 —— 后者比没有开关更让人困惑。
+ *
+ * [actsForYou] 标记"这一项会替你对外做一个动作"（发消息、发起/同意换微信）。
+ * 这类项的**三档预设一律不打开它**：预设是"我要把所有能力打开"，
+ * 不是"我同意让这个 App 替我说话、替我交微信号"。只能单独点开。
  */
 enum class Feature(
     /** 存在 SharedPreferences 里的 key。**一旦发布就不能改**，改了等于所有用户的设置被重置。 */
@@ -40,6 +45,8 @@ enum class Feature(
     val offNote: String,
     val onByDefault: Boolean = true,
     val needs: Feature? = null,
+    /** 会替用户对外做一个动作。见类头的说明。 */
+    val actsForYou: Boolean = false,
 ) {
     // ---- 回复增强 ----
 
@@ -119,6 +126,40 @@ enum class Feature(
         "设置页不显示人设入口。当前生效的那份照常工作。",
     ),
 
+    // ---- BOSS 直聘 ----
+    //
+    // 三项是一套，但**各自独立**：固定回复库决定"说什么"，
+    // 后两项决定"替你把微信号换过来"。可以只开第一项（只看它回话不出手），
+    // 也可以只开后两项（让它自己换微信）。
+    //
+    // 为什么整组出厂全关：这一组的后果都比"填一句草稿"重一档 ——
+    // 固定回复意味着从此不看对方说了什么，换微信意味着把微信号给出去。
+    // 默认关，用户自己决定什么时候打开；开也别指望"三档预设"顺手带上（见 [actsForYou]）。
+
+    FIXED_REPLY(
+        "fixed_reply", FeatureGroup.BOSS,
+        "固定回复库",
+        "回复只从设置里填好那几句轮换取，一次也不问模型 —— 模型地址空着也能跑。",
+        "回复交给模型写。库里的句子还在，只是不用。",
+        onByDefault = false,
+    ),
+    EXCHANGE_ASK(
+        "exchange_ask", FeatureGroup.BOSS,
+        "主动换微信",
+        "**演示**发完一条后，点聊天页顶部「换微信」，再在弹窗里点「确认」。对方先发过请求时不点它。",
+        "不替你发起。要换微信你自己点，或者用下面那项同意对方的请求。",
+        onByDefault = false,
+        actsForYou = true,
+    ),
+    EXCHANGE_ACCEPT(
+        "exchange_accept", FeatureGroup.BOSS,
+        "同意交换请求",
+        "**演示**看到对方发来的「交换微信」卡片时点「同意」。只点同意，永远不点拒绝。",
+        "卡片留给你自己处理。拒绝和同意都只能你自己点。",
+        onByDefault = false,
+        actsForYou = true,
+    ),
+
     // ---- 调试 ----
 
     DRILL(
@@ -143,6 +184,7 @@ enum class Feature(
         // 漏掉这一行等于"装完就是开着的" —— 一个会替你发消息的开关，
         // 出厂默认开，这比没有这个功能糟糕得多。
         onByDefault = false,
+        actsForYou = true,
     ),
     DUMP(
         "dump", FeatureGroup.DEBUG,
@@ -238,17 +280,23 @@ object Features {
      */
     enum class Preset(val label: String, val note: String) {
         MINIMAL("基础", "只留三样：开场白、主动提问、语音转文字。够回话，不打扰。"),
-        DAILY("日常", "默认那一套。工具和调试收起来，回复相关的都开着。"),
-        ALL("全开", "调参、试新功能时用。**「全自动演示」不会被一起打开** —— 它替你发消息，只能单独开。"),
+        DAILY("日常", "默认那一套。工具、调试和「会替你做动作」的项都收起来。"),
+        ALL(
+            "全开",
+            "调参、试新功能时用。**会替你做动作的那几项不会被一起打开** —— " +
+                "它们替你发消息、替你交微信号，只能单独开。",
+        ),
     }
 
     fun presetOn(p: Preset, f: Feature): Boolean = when (p) {
         Preset.MINIMAL -> f == Feature.GREETING || f == Feature.ASK || f == Feature.VOICE_TEXT
-        Preset.DAILY -> f.group != FeatureGroup.DEBUG
+        // 「日常」= 出厂默认那一套。写成 `group != DEBUG` 会把 BOSS 那三项也打开：
+        // 它们出厂是关的，用户点一次预设就多了一个替他交微信的开关。
+        Preset.DAILY -> f.group != FeatureGroup.DEBUG && f.onByDefault && !f.actsForYou
         // 「全部开启」是"我要把所有能力打开"，不是"我同意让这个 App 替我说话"。
         // 把它一起开掉，用户点一次预设就多了一个会自己发消息的开关 ——
         // 这种"顺手打开的危险项"是所有事故里最常见的一种。
-        Preset.ALL -> f != Feature.DEMO
+        Preset.ALL -> !f.actsForYou
     }
 
     fun applyPreset(ctx: Context, p: Preset) {

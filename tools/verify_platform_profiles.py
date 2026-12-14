@@ -359,6 +359,164 @@ check('inputPlaceholder = o.strings("inputPlaceholder")' in SEL_SRC,
 check("profile.inputPlaceholder.any { it == t }" in NQ_SRC,
       "inputText 真的用了它（解析了不判 = 占位照样漏成一版草稿）")
 
+
+# ---------------------------------------------------------------------------
+print("[7] 交换微信：三个落点各有判据，且都来自真机 dump")
+# ---------------------------------------------------------------------------
+# 这三下是全项目**唯一会动到用户社交账户**的点击（其余最重的是"发一句话"）。
+# 点错一下 = 把微信号交给不相干的人，而且平台侧**没有撤销入口**。
+# 所以这一节不查"字段在不在"，查的是"每一道判据都真的能挡住误点"：
+#   · 确认弹窗必须先对得上标题（「确认」这两个字在 BOSS 里到处都有）；
+#   · 同意按钮只按 id 找，且必须落在对方那张卡片里（卡片里还有「拒绝」）；
+#   · 代码里**一次都不许出现「拒绝」** —— 替人拒绝比替人同意伤人得多。
+BOSS_PKG = "com.hpbr.bosszhipin"
+boss = plats.get(BOSS_PKG) or {}
+EX_FIELDS = ("exchangeAsk", "exchangeConfirm", "exchangeConfirmHint",
+             "exchangeAccept", "exchangeAcceptHint")
+missing = [k for k in EX_FIELDS if not boss.get(k)]
+check(not missing,
+      "BOSS 登记了交换微信的五个字段" if not missing
+      else f"BOSS 缺交换微信字段：{missing} —— 缺任何一个，演示里这两下都不该动")
+
+
+def raw_lines(rel):
+    f = ROOT / rel
+    return f.read_text(encoding="utf-8", errors="replace").splitlines() if f.exists() else []
+
+
+def indent_of(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def clickable_ancestor(rel, needle):
+    """在 dump 里找含 needle 的那一行，往上找到第一个缩进更浅、带 click 的行。"""
+    lines = raw_lines(rel)
+    idx = [i for i, l in enumerate(lines) if needle in l]
+    if not idx:
+        return None
+    i = idx[0]
+    depth = indent_of(lines[i])
+    for j in range(i - 1, -1, -1):
+        if indent_of(lines[j]) < depth:
+            if "click" in lines[j]:
+                return lines[j].strip()
+            depth = indent_of(lines[j])
+    return None
+
+
+# ---- 落点 1：顶部「换微信」（自己不可点，父容器才是 click 节点）----
+ask_sel = boss.get("exchangeAsk") or []
+check(any(sel.get("by") == "text" and sel.get("value") == "换微信" for sel in ask_sel),
+      "exchangeAsk 按文案「换微信」找（这四个入口没有 id，只有 #mTextView）")
+parent = clickable_ancestor("dumps/boss交换微信-对方请求卡片.txt", '"换微信"')
+check(parent is not None,
+      f"「换微信」的父容器才是 click 节点（dump 里往上找到：{parent}）"
+      if parent else "「换微信」往上找不到带 click 的祖先 —— 直接点文案节点什么都不会发生")
+
+# ---- 落点 2：弹窗「确认」----
+lines = raw_lines("dumps/boss交换微信-确认弹窗.txt")
+confirm_lines = [l.strip() for l in lines if '"确认"' in l]
+check(len(confirm_lines) == 1 and "click" in confirm_lines[0],
+      f"弹窗里「确认」是一个可点裸 TextView：{confirm_lines}"
+      if confirm_lines else "确认弹窗 dump 里找不到「确认」按钮")
+check(all("#" not in l.split(' [')[0] for l in confirm_lines),
+      "「确认」没有 viewId —— 所以只能按文案找，必须靠标题兜住（exchangeConfirmHint）")
+check(any("确定与对方交换微信吗" in l for l in lines),
+      "确认弹窗的标题「确定与对方交换微信吗」就在 dump 里 —— 这就是 exchangeConfirmHint 的依据")
+check(any("取消" in l for l in lines),
+      "弹窗里同时有「取消」—— 代码里靠它确认「这是个要不要做的确认框」")
+# 我们自己的选择器在这一页上只能命中一个「确认」：多命中一个就可能按到别的确认框
+hits_confirm = [l for l in lines
+                if any(sel.get("by") == "text" and '"%s"' % sel.get("value") in l
+                       for sel in (boss.get("exchangeConfirm") or []))]
+check(len(hits_confirm) == 1,
+      f"按 exchangeConfirm 在弹窗页上只命中 1 个（实际 {len(hits_confirm)} 个）")
+
+# ---- 落点 3：对方请求卡片上的「同意」----
+card_rel = "dumps/boss交换微信-对方请求卡片.txt"
+ns = V6.parse_dump(str(ROOT / card_rel))
+root = ns[0]
+nodes = V6.all_nodes(root)
+agree = [n for n in nodes if n.vid == "tv_dialog_btn_right"]
+refuse = [n for n in nodes if n.vid == "tv_dialog_btn_left"]
+check(len(agree) == 1 and agree[0].text == "同意",
+      f"#tv_dialog_btn_right 在请求卡片页上唯一且文案是「同意」："
+      f"{[(n.vid, n.text) for n in agree]}")
+check(len(refuse) == 1 and refuse[0].text == "拒绝",
+      "同一张卡片里还有 #tv_dialog_btn_left「拒绝」—— 两个只差一个 id，"
+      "所以 exchangeAccept **绝不能**用文案选择器")
+acc_sel = boss.get("exchangeAccept") or []
+check(bool(acc_sel) and all(sel.get("by") == "viewId" for sel in acc_sel),
+      "exchangeAccept 只用 viewId（用 text=同意 会命中别处，用 text 碰运气还会点到拒绝）")
+check(all(sel.get("value") != "tv_dialog_btn_left" for sel in acc_sel),
+      "exchangeAccept 没有指向「拒绝」那个 id")
+
+if agree:
+    # 卡片文案必须在「同意」上方 6 层之内（dump 里是 #ll_card_view > #ll_content > #tv_text）
+    box = agree[0].box
+    hint = (boss.get("exchangeAcceptHint") or [""])[0]
+    holders = [n for n in nodes if hint and hint in (n.text or "")]
+    ok = any(h.box[1] <= box[1] and h.box[0] <= box[0] and h.box[2] >= box[2] for h in holders)
+    check(bool(holders) and ok,
+          f"「同意」上方有卡片文案「{hint}」—— 子树的绝对位置夹得住它，"
+          f"这就是 ancestorContains 那道闸的 dump 依据")
+
+# ---- 接线：字段被解析、NodeQuery 真的用了判断 ----
+for key, fn in (("exchangeAsk", "exchangeAsk = o.selectors(\"exchangeAsk\")"),
+                ("exchangeConfirm", "exchangeConfirm = o.selectors(\"exchangeConfirm\")"),
+                ("exchangeConfirmHint", "exchangeConfirmHint = o.strings(\"exchangeConfirmHint\")"),
+                ("exchangeAccept", "exchangeAccept = o.selectors(\"exchangeAccept\")"),
+                ("exchangeAcceptHint", "exchangeAcceptHint = o.strings(\"exchangeAcceptHint\")")):
+    check(fn in SEL_SRC, f"PlatformProfile 解析了 {key}（写了字段不解析 = 摆设）")
+
+
+def func_body(name):
+    i = NQ_SRC.find("fun " + name)
+    if i < 0:
+        return ""
+    j = NQ_SRC.find("\n    }", i)
+    return NQ_SRC[i:j if j > 0 else i + 2000]
+
+
+ask_body = func_body("exchangeAskNode")
+conf_body = func_body("exchangeConfirmNode")
+acc_body = func_body("exchangeAcceptNode")
+check(bool(ask_body) and "clickableAnchor" in ask_body,
+      "exchangeAskNode 往上找可点祖先（BOSS 的 TextView 自己不收点击）")
+check(bool(conf_body) and "exchangeConfirmHint" in conf_body,
+      "exchangeConfirmNode 先核对弹窗标题 —— 少了它，「确认」可能按到投递/改简历的确认框")
+check(bool(conf_body) and '"取消"' in conf_body or "取消" in conf_body,
+      "exchangeConfirmNode 还要求同屏有「取消」（有取消才是要不要做的确认框）")
+check(bool(acc_body) and "exchangeAcceptHint" in acc_body,
+      "exchangeAcceptNode 要求卡片文案对得上 —— 少了它别处的「同意」也会被点")
+check("uniqueMatch" in ask_body and "uniqueMatch" in acc_body,
+      "两处都用 uniqueMatch：命中多个就返回 null（分不清是哪个时不点）")
+
+# ---- 接线：演示里真的调了，而且有闸 ----
+CS = (ROOT / "app/src/main/java/com/autoreply/app/capture/CaptureService.kt").read_text(encoding="utf-8")
+i_step = CS.find("private fun demoExchangeStep")
+i_confirm = CS.find("private fun demoExchangeConfirm")
+step = CS[i_step:i_confirm] if i_step > 0 < i_confirm else ""
+check(i_step > 0 and i_confirm > i_step, "CaptureService 里有 demoExchangeStep / demoExchangeConfirm")
+check("if (!demoActive) return false" in step,
+      "交换这一步只在演示里跑（它不是「填一句草稿」，是替你出手）")
+check("Feature.EXCHANGE_ACCEPT" in step and "Feature.EXCHANGE_ASK" in step,
+      "两项插件开关都在这一步里查了")
+check("exchangeDonePeer == peer" in step and "exchangeDonePeer = peer" in step,
+      "同一个会话只动一次（按昵称记账）—— 点两下就是发两份交换申请，撤不回来")
+check("exchangeRequestShown" in step,
+      "对方已经发来请求时不再自己发起（重复申请会被平台拒，也算骚扰）")
+call = CS.find("if (demoExchangeStep()) return")
+i_confirm_sent = CS.find("private fun demoConfirmSent")
+check(i_confirm_sent > 0 and call > i_confirm_sent,
+      "demoExchangeStep 挂在「这条确认发出之后」那一拍上（排在别处就会在没发出去的会话上换微信）")
+
+# **一次都不许出现「拒绝」**：替人拒绝比替人同意伤人得多，而且同样撤不回来。
+cs_no_comment = re.sub(r"//[^\n]*|/\*.*?\*/", "", CS, flags=re.S)
+check("拒绝" not in cs_no_comment,
+      "CaptureService 里一次都没提「拒绝」（只会点同意/确认，绝不替人拒绝）")
+
+
 print()
 if fails:
     print(f"{len(fails)} 项不通过。")

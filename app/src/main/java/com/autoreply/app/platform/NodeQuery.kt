@@ -2730,4 +2730,145 @@ object NodeQuery {
         }
         return false
     }
+
+    // ---- 交换微信：三个落点 + 各自的"这是那个按钮吗" ----
+    //
+    // 这三下是这个项目里**唯一会动到用户社交账户东西**的点击（其余最重的是"发一句话"）。
+    // 所以每个函数都是"先核对、再返回节点"，核对不过就返回 null ——
+    // 调用方拿到 null 只会写一行日志，绝不会乱点。
+    //
+    // 落点全部来自 2026-12-14 两份真机 dump（`dumps/boss交换微信*.txt`）：
+    //   · 顶部那一排   `#mTextView "换微信"` [351,371,459,420]（**自己不可点，父容器可点**）
+    //   · 弹窗确认     `TextView "确认"` [564,1439,927,1571] click（**没有 id**）
+    //   · 对方请求卡片 `#tv_dialog_btn_right "同意"` [558,1890,888,2001] click
+
+    /**
+     * 点「换微信」要按的那个节点：命中 [PlatformProfile.exchangeAsk] 的节点
+     * **或它最近的可点祖先**（BOSS 那个 TextView 自己不收点击）。
+     *
+     * 只有一个候选时直接返回；命中多个（列表里滚动露出来的重复条目）返回 null ——
+     * 分不清是哪一个的时候，宁可不点。
+     */
+    fun exchangeAskNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        val hit = uniqueMatch(root, profile.exchangeAsk) ?: return null
+        return clickableAnchor(hit)
+    }
+
+    /**
+     * 弹窗里那个「确认」。
+     *
+     * 三道核对，缺一不点：
+     *   1. 全窗口里出现 [PlatformProfile.exchangeConfirmHint]（「确定与对方交换微信吗」）——
+     *      BOSS 里「确认」这个文案到处都有，光按文案找会点到改简历/投递的确认框；
+     *   2. 弹窗里同时还有一个「取消」（有取消才是一个"要不要做"的确认框，
+     *      而不是"知道了"的单按钮提示）；
+     *   3. 命中的「确认」唯一。
+     *
+     * 第 2 条按文案现找，不写进配置：取消按钮在每个平台的写法只会更乱，
+     * 而"确认框一定有取消"这件事本身是稳的。
+     */
+    fun exchangeConfirmNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.exchangeConfirm.isEmpty()) return null
+        if (!containsAnyText(root, profile.exchangeConfirmHint)) return null
+        if (!containsExactText(root, "取消")) return null
+        val hit = uniqueMatch(root, profile.exchangeConfirm) ?: return null
+        return clickableAnchor(hit)
+    }
+
+    /**
+     * 对方请求卡片上的「同意」。
+     *
+     * 同卡片里还有「拒绝」，两个只差 id 和文案 —— 所以：
+     *   · 只用 id 选择器命中（配置里 [PlatformProfile.exchangeAccept] 写的是 `tv_dialog_btn_right`）；
+     *   · 从命中节点往上找 6 层，**必须有一个容器里含 [PlatformProfile.exchangeAcceptHint]**
+     *     （「我想要和您交换微信」）—— 这一条把"别处的同意按钮"全挡在外面；
+     *   · 唯一致命的一点：容器里同时有「拒绝」时也算对（那正是那张卡片）。
+     */
+    fun exchangeAcceptNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.exchangeAccept.isEmpty()) return null
+        val hit = uniqueMatch(root, profile.exchangeAccept) ?: return null
+        if (!ancestorContains(hit, profile.exchangeAcceptHint)) return null
+        return clickableAnchor(hit)
+    }
+
+    /** 这一屏上有没有那张卡片（只用于日志：说清"看见了但没点"）。 */
+    fun exchangeRequestShown(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        if (profile.exchangeAccept.isEmpty()) return false
+        return collect(root) { n -> profile.exchangeAccept.any { it.matches(n) } }.isNotEmpty()
+    }
+
+    /**
+     * 弹窗里的「取消」。
+     *
+     * 用途只有一个：**我们自己把弹窗点出来了，却没认出「确认」**——
+     * 那时屏幕上留着一个盖住一切的模态框，后面的每一步都会在它下面空转。
+     * 点掉它比让它挂在那儿安全（不点它 = 演示从此卡死，而用户以为是程序死了）。
+     *
+     * 只认**唯一**且文案**整句等于**「取消」的可点节点；多一个都不点。
+     */
+    fun exchangeCancelNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val hits = collect(root) { n -> n.text?.toString()?.trim() == "取消" }
+        return hits.singleOrNull()?.let { clickableAnchor(it) }
+    }
+
+    /** 命中多个 = 分不清点哪个 = 不点。返回 null 让调用方写日志。 */
+    private fun uniqueMatch(
+        root: AccessibilityNodeInfo,
+        selectors: List<Selector>,
+    ): AccessibilityNodeInfo? {
+        if (selectors.isEmpty()) return null
+        val all = collect(root) { n -> selectors.any { it.matches(n) } }
+        return all.singleOrNull()
+    }
+
+    /**
+     * 最近的、**尺寸正常的**可点祖先。节点自己可点就返回自己。
+     *
+     * 为什么要挑尺寸：BOSS 顶部那一排外面还套着一层 `#fl_tip`，它 hidden、高度 0，
+     * 点它等于什么都没发生（`performAction` 照样返回 true）。
+     * 一个尺寸正常的祖先都没有时退回原节点 —— 调用方会改用按坐标点它的中心。
+     */
+    private fun clickableAnchor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var cur: AccessibilityNodeInfo? = node
+        var depth = 0
+        var anyClickable: AccessibilityNodeInfo? = null
+        while (cur != null && depth < 5) {
+            if (cur.isClickable) {
+                val box = r(cur)
+                if (box.width() > 0 && box.height() > 0) return cur
+                if (anyClickable == null) anyClickable = cur
+            }
+            cur = cur.parent
+            depth++
+        }
+        return anyClickable ?: node
+    }
+
+    private fun containsAnyText(root: AccessibilityNodeInfo, needles: List<String>): Boolean {
+        if (needles.isEmpty()) return true
+        return collect(root) { n ->
+            val t = n.text?.toString().orEmpty()
+            t.isNotEmpty() && needles.any { t.contains(it) }
+        }.isNotEmpty()
+    }
+
+    private fun containsExactText(root: AccessibilityNodeInfo, text: String): Boolean =
+        collect(root) { n -> n.text?.toString()?.trim() == text }.isNotEmpty()
+
+    /** 从节点往上 6 层，任何一层子树里含这些字就算。卡片和按钮常差两三层。 */
+    private fun ancestorContains(node: AccessibilityNodeInfo, needles: List<String>): Boolean {
+        if (needles.isEmpty()) return false
+        var cur: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (cur != null && depth < 6) {
+            val found = collect(cur) { n ->
+                val t = n.text?.toString().orEmpty()
+                t.isNotEmpty() && needles.any { t.contains(it) }
+            }
+            if (found.isNotEmpty()) return true
+            cur = cur.parent
+            depth++
+        }
+        return false
+    }
 }

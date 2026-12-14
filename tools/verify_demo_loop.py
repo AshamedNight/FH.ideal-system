@@ -271,8 +271,17 @@ def check_seams():
     need("onByDefault = false" in demo_enum,
          "全自动演示显式写了 onByDefault = false"
          "（默认值是 true，漏了就等于装完就是开的）")
-    need("Preset.ALL -> f != Feature.DEMO" in feats,
-         "「全部开启」把演示排除在外 —— 点一次预设不该顺手打开一个会替你发消息的开关")
+    # 两种写法都算对（2026-12-14）：点名排除 DEMO，或按 actsForYou 把
+    # 「会替你做动作的项」整类豁免（演示、换微信都属于这一类）。
+    # 第二种写法多一条要求：DEMO 自己必须标了 actsForYou = true，
+    # 否则条件对它是假的 —— 那等于「全开」真的会打开演示。
+    if "Preset.ALL -> !f.actsForYou" in feats:
+        need("actsForYou = true" in demo_enum,
+             "DEMO 标了 actsForYou = true（「全开」按这一类豁免，漏标就等于全开会打开演示）")
+        need(True, "「全部开启」按 actsForYou 豁免（演示、换微信都不会被顺手打开）")
+    else:
+        need("Preset.ALL -> f != Feature.DEMO" in feats,
+             "「全部开启」把演示排除在外 —— 点一次预设不该顺手打开一个会替你发消息的开关")
 
     print("\n== 3. 演示的两道闸 ==")
     need("demoMaxSends" in cfg and "demoMaxMinutes" in cfg,

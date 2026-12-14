@@ -293,6 +293,50 @@ data class PlatformProfile(
      * 不配 = 老平台行为完全不变。
      */
     val mineMinLeftRatio: Float = 0f,
+
+    /**
+     * 聊天页顶部那一排里的「换微信」入口（BOSS：`#mTextView "换微信"`）。
+     *
+     * **只有演示会点它**，而且点之前还要过三道：插件项
+     * `Feature.EXCHANGE_ASK` 开着、弹窗标题对得上 [exchangeConfirmHint]、
+     * 弹窗里同时有「取消」和「确认」两个可点节点。
+     *
+     * 为什么必须有这道：点错一下 = 把微信号交给一个不相干的人，
+     * 而且**没有撤销**（平台只让你在管理页里换号，不会撤回已经发出的请求）。
+     * 留空 = 这个平台没有这个能力，演示压根不会去找。
+     */
+    val exchangeAsk: List<Selector> = emptyList(),
+
+    /**
+     * 点了 [exchangeAsk] 之后弹出来的那个「确认」按钮（BOSS：裸 `TextView "确认"`，
+     * **没有 id** —— 所以只能按文案找，靠 [exchangeConfirmHint] 和「取消」双保险）。
+     */
+    val exchangeConfirm: List<Selector> = emptyList(),
+
+    /**
+     * 弹窗标题里必须出现的字（BOSS：「确定与对方交换微信吗？」）。
+     *
+     * **这不是装饰。** 「确认」两个字在 BOSS 里到处都有（改简历、投递、付款确认），
+     * 只按文案找会点到别处去。标题对不上就一个都不点 —— 宁可这次不换，
+     * 也不要在一个不认识的弹窗上替用户按下"确认"。
+     */
+    val exchangeConfirmHint: List<String> = emptyList(),
+
+    /**
+     * 对方发来的「交换微信」卡片里的「同意」（BOSS：`#tv_dialog_btn_right "同意"`）。
+     *
+     * 同卡片里还有「拒绝」，两者长得一样、只差一个 id 和文案，
+     * 所以这一项**只按 id 找**，不用 text 选择器碰运气 —— 点错就是替人拒绝。
+     */
+    val exchangeAccept: List<Selector> = emptyList(),
+
+    /**
+     * 那张卡片上必须出现的字（BOSS：「我想要和您交换微信，您是否同意」）。
+     *
+     * 判据是"从同意按钮往上找到的那个卡片容器里含这几个字"。
+     * 少了它，「同意」这种通用文案会命中别处的按钮。
+     */
+    val exchangeAcceptHint: List<String> = emptyList(),
 ) {
     val isConfigured: Boolean
         get() = input.isNotEmpty() || message.isNotEmpty() || clipboardPreferred || readFallback
@@ -359,6 +403,11 @@ object Profiles {
                     areaBottom = o.selectors("areaBottom"),
                     mineMinLeftRatio = o.optDouble("mineMinLeftRatio", 0.0)
                         .toFloat().coerceIn(0f, 0.9f),
+                    exchangeAsk = o.selectors("exchangeAsk"),
+                    exchangeConfirm = o.selectors("exchangeConfirm"),
+                    exchangeConfirmHint = o.strings("exchangeConfirmHint"),
+                    exchangeAccept = o.selectors("exchangeAccept"),
+                    exchangeAcceptHint = o.strings("exchangeAcceptHint"),
                 )
             }
         } catch (e: Exception) {

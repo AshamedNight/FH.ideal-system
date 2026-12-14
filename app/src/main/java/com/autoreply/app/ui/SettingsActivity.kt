@@ -862,19 +862,28 @@ class SettingsActivity : Activity() {
         //
         // 和上面两个库不是一类：开场白管"第一句"、二次招呼管"又打招呼"，
         // 这个管的是**已经聊起来之后的每一句回复**。BOSS 上「打招呼 → 引到微信」
-        // 就靠它：只在需要说固定话的那段时间打开，切回别的平台再关掉。
-        // 挨着话术库放，是因为用户脑子里的分组是"我准备好的话"，不是"开场/回复"两套。
+        // 就靠它。
+        //
+        // **这一页没有开关**（2026-12-14 收口）：开不开在插件页的「固定回复库」，
+        // 出厂关。两处各一个开关管同一件事，用户永远搞不清哪个生效 ——
+        // 项目里为这个吃过亏，所以这里只放内容 + 一句指路。
         root.addView(section("固定回复（不调模型）"))
         root.addView(
             note(
-                "打开开关、下面又填了话，回复就**只从这一格里取**，一次也不问模型 —— " +
-                    "模型地址空着也能跑。\n" +
+                "插件页开启「固定回复库」后，下面填了话，回复就**只从这一格里取**，" +
+                    "一次也不问模型 —— 模型地址空着也能跑。\n" +
                     "按顺序轮换，一句一条；留空则退回模型。同样支持 {昵称} {原话} {时段}。"
             )
         )
         root.addView(
-            check("固定回复库优先（关掉就走模型）", config.fixedReplyOn) {
-                config.fixedReplyOn = it
+            liveStatus {
+                when {
+                    !config.feature(Feature.FIXED_REPLY) ->
+                        "插件页里「固定回复库」关着（出厂默认）：这里填的话**现在不生效**，回复仍由模型写。" to true
+                    config.fixedReplyLines.isEmpty() ->
+                        "「固定回复库」开着，但下面一条话都没填 —— 仍走模型。" to true
+                    else -> null
+                }
             }
         )
         root.addView(
@@ -1868,8 +1877,8 @@ class SettingsActivity : Activity() {
         // 这一行必须三态写清：开关关着 / 开着但库空 / 真的在用。
         // 只写「N 条」的话，开关关着时用户会以为在跑固定话术（同「开场白」那行的老毛病）。
         val fixedReply = when {
-            !config.fixedReplyOn -> "关着（走模型）"
-            config.fixedReplyLines.isEmpty() -> "开着但库空（走模型）"
+            !config.feature(Feature.FIXED_REPLY) -> "插件里关着（走模型）"
+            config.fixedReplyLines.isEmpty() -> "插件里开着但库空（走模型）"
             else -> "${config.fixedReplyLines.size} 条轮换"
         }
         // 插件这一行是"为什么某些设置看起来没生效"的索引：

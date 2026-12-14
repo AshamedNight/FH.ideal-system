@@ -1413,6 +1413,17 @@ class CaptureService : AccessibilityService() {
     private var demoHidImeForSend = false
 
     /**
+     * 这个昵称的会话已经换过微信了（同意过、或发起过）。
+     *
+     * 为什么要记账：`dispatchGesture` 派发成功但界面没反应这种事在这个项目里出现过两次，
+     * 而"再点一次"在这里的代价是**再发一份交换申请** —— 平台侧没有撤销入口。
+     * 所以一个会话只动一次，宁可漏掉一次也不重复点。
+     *
+     * 按昵称（读不到昵称时不记账）—— 演示一个会话只回一条，正常情况下不会绕过它。
+     */
+    private var exchangeDonePeer = ""
+
+    /**
      * 刚填进输入框的那句话 —— 确认"发出去没有"的唯一硬证据。
      *
      * 原来用的是"我方消息条数变多了"。2026-12-06 真机：点到了表情键（不是发送键），
@@ -2022,6 +2033,8 @@ class CaptureService : AccessibilityService() {
         demoPendingSend = false
         demoEmptyRetry = 0
         demoDraftText = ""
+        // 上一场的「谁换过微信」必须清：不清的话，第二场遇到同一个人会整段跳过。
+        exchangeDonePeer = ""
         cancelPasteWait()
         demoPolls = 0
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
@@ -2090,6 +2103,8 @@ class CaptureService : AccessibilityService() {
         releaseDemoWakeLock()
         demoPendingSend = false
         demoDraftText = ""
+        // 换微信记账按**场**算：留着的话下一场对这个人的交换会被整段跳过。
+        exchangeDonePeer = ""
         // 重放预算 / 收件人 / 已救标记都是**这条草稿**的状态。演示结束不清的话，
         // 下一次开始演示的第一条草稿会带着上一场的预算和收件人 ——
         // 那会让"重放"越过换会话检查（demoDraftPeer 还是上一个人的名字）。
@@ -3015,6 +3030,22 @@ class CaptureService : AccessibilityService() {
             scheduleNextSegment(DEMO_SEGMENT_AFTER_SEND_MS)
             return
         }
+        // 交换微信：只在这条**真的发出去之后**看一眼（对方请求优先，其次才是我们主动发起）。
+        // 两项出厂全关、都只在演示里跑；它点完会自己排下一轮，所以这里必须 return ——
+        // 否则同一拍里还会再排一个 batchStep，两个循环抢同一棵节点树。
+        if (demoExchangeStep()) return
+        scheduleNextDemoRound()
+    }
+
+    /**
+     * 排下一轮演示。
+     *
+     * 从 [demoConfirmSent] 里抽出来的，因为"发完这条还有一件事要做"（[demoExchangeStep]、[demoExchangeConfirm]）
+     * 也要能走到同一条尾巴上 —— 抄一遍就会有两份间隔逻辑，
+     * 迟早出现"一条路径 4 秒、另一条 40 秒"这种没人解释得清的现象。
+     */
+    private fun scheduleNextDemoRound() {
+        if (!demoActive) return
         // 跨会话的主间隔：4~10 秒内随机（[demoGapMs]）。原来是设置里最短间隔的
         // 31.5~81 秒，切一个人要等一分多钟，演示看不下去（2026-12-09 用户要求）。
         //
@@ -3035,6 +3066,126 @@ class CaptureService : AccessibilityService() {
         }
         demoRestTask = rest
         mainHandler.postDelayed(rest, gap)
+    }
+
+    /**
+     * 发完一条之后，替用户把"换微信"这一步走完。
+     *
+     * 返回 true = 这一拍已经有动作，调用方别再排下一轮（[scheduleNextDemoRound] 由它自己排）。
+     *
+     * ## 顺序为什么是"先同意、后发起"
+     *
+     * 对方已经把请求发过来了，再点「换微信」等于重复申请（平台会拒、也可能算骚扰）。
+     * 所以只要屏幕上有对方的请求卡片，就只走「同意」那条路。
+     *
+     * ## 两道过不去的坎，都选择"什么都不做"
+     *
+     * 1. **认不出就停手**：`exchangeConfirmHint`（「确定与对方交换微信吗？」）对不上，
+     *    说明这不是我们认识的那个弹窗 —— 那一下「确认」按下去可能是改简历、投递、付款。
+     * 2. **同一个会话只动一次**：按昵称记账。点两下的后果是发两份交换请求，
+     *    而平台侧**没有撤销入口**。
+     *
+     * ## 只在演示里
+     *
+     * 这两个动作都比"发一句话"重 —— 发错一句还能解释，微信号给出去了就收不回来。
+     * 所以它们挂在 [demoActive] 下，和 `Feature.DEMO` 是同一道闸：
+     * 插件页把「全自动演示」关掉，这两项即使开着也不会动。
+     */
+    private fun demoExchangeStep(): Boolean {
+        if (!demoActive) return false
+        val cfg = config ?: return false
+        val acceptOn = cfg.feature(com.autoreply.app.core.Feature.EXCHANGE_ACCEPT)
+        val askOn = cfg.feature(com.autoreply.app.core.Feature.EXCHANGE_ASK)
+        if (!acceptOn && !askOn) return false
+        val root = targetRoot() ?: return false
+        val pkg = root.packageName?.toString() ?: return false
+        val profile = Profiles.forPackage(pkg) ?: return false
+        // 列表页上也有「同意」这种字（有的平台弹隐私同意），没输入框就不是会话页。
+        if (!NodeQuery.hasComposer(root, profile)) return false
+
+        val peer = NodeQuery.peerName(root, profile)
+        if (peer.isNotEmpty() && exchangeDonePeer == peer) return false
+
+        if (acceptOn) {
+            val node = NodeQuery.exchangeAcceptNode(root, profile)
+            if (node != null) {
+                if (!tapNode(node, "交换请求卡片上的「同意」")) return false
+                exchangeDonePeer = peer
+                logAuto("演示：对方发来交换微信 —— 已点「同意」。微信号两边都看得见了")
+                mainHandler.postDelayed({ if (demoActive) scheduleNextDemoRound() }, 1_500L)
+                return true
+            }
+        }
+
+        if (!askOn) return false
+        val ask = NodeQuery.exchangeAskNode(root, profile) ?: return false
+        // 卡片在、只是「同意」没认出来：这次的形态和 dump 不一样，既不同意也不发起。
+        if (NodeQuery.exchangeRequestShown(root, profile)) {
+            logAuto(
+                "演示：这一屏有对方的交换请求，但没认出「同意」按钮 —— 不发起新的交换。" +
+                    "把这一屏「抓取界面」存一份，我按它补选择器"
+            )
+            return false
+        }
+        if (!tapNode(ask, "顶部的「换微信」")) return false
+        exchangeDonePeer = peer
+        logAuto("演示：点了顶部「换微信」，等弹窗出来再点「确认」")
+        mainHandler.postDelayed({ demoExchangeConfirm() }, 1_200L)
+        return true
+    }
+
+    /**
+     * 弹窗里按「确认」。**只有标题对得上才按。**
+     *
+     * 点不到（弹窗没出来 / 标题不一样）时做两件事：写清是哪一种，然后**把弹窗收掉** ——
+     * 我们点出来的模态框留在这儿的话，后面每一步都在它下面空转，用户看到的是"演示卡死"。
+     */
+    private fun demoExchangeConfirm() {
+        if (!demoActive) return
+        val root = targetRoot()
+        val profile = root?.packageName?.toString()?.let { Profiles.forPackage(it) }
+        if (root != null && profile != null) {
+            val node = NodeQuery.exchangeConfirmNode(root, profile)
+            if (node != null) {
+                val ok = tapNode(node, "弹窗里的「确认」")
+                logAuto(
+                    if (ok) "演示：弹窗里点了「确认」—— 交换请求已发出，等对方同意"
+                    else "演示：弹窗里的「确认」点了但没派发出去（手势权限？）—— 这一条先跳过"
+                )
+                mainHandler.postDelayed({ if (demoActive) scheduleNextDemoRound() }, 1_500L)
+                return
+            }
+            // 走到了这里：要么弹窗没出来，要么出来的是别的弹窗（标题对不上）。
+            logAuto(
+                "演示：点了「换微信」，但没等到「确定与对方交换微信吗」那个弹窗 —— " +
+                    "不按「确认」（怕按到别处），这一段跳过"
+            )
+            NodeQuery.exchangeCancelNode(root)?.let {
+                if (tapNode(it, "弹窗里的「取消」")) logAuto("演示：把这个弹窗关掉了，接着走")
+            }
+        } else {
+            logAuto("演示：点完「换微信」后目标界面不在了 —— 这一段跳过")
+        }
+        mainHandler.postDelayed({ if (demoActive) scheduleNextDemoRound() }, 1_200L)
+    }
+
+    /**
+     * 点一个节点：先 `ACTION_CLICK`，派发失败再按它的中心来一记真实触摸。
+     *
+     * 顺序和 [NodeQuery.clickNextUnread] 相反，是**故意的**：那里点的是自绘悬浮球
+     * （`performAction` 返回 true 却不生效），这里点的是普通 TextView/LinearLayout ——
+     * 走无障碍点击不经过屏幕，别人的面板（我们自己的输入法）盖在上面也照样生效。
+     */
+    private fun tapNode(node: AccessibilityNodeInfo, what: String): Boolean {
+        val box = Rect().also { node.getBoundsInScreen(it) }
+        val label = "${node.viewIdResourceName?.substringAfterLast('/') ?: node.className}" +
+            "「${node.text?.toString()?.take(12).orEmpty()}」[${box.left},${box.top},${box.right},${box.bottom}]"
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
+            com.autoreply.app.platform.TextWriter.tapAt(
+                this, box.exactCenterX(), box.exactCenterY(),
+            )
+        logAuto("点「$what」：$label → ${if (ok) "已派发" else "没派发出去"}")
+        return ok
     }
 
     /**

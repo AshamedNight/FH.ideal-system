@@ -117,9 +117,15 @@ check(daily and "DEBUG" in daily.group(1),
 # 「全开」原来的判据是"表达式以 true 开头"。加演示模式之后这条不成立了：
 # 演示会**替你点发送**，点一次"全部开启"顺手打开它，等于用一个便利按钮
 # 换掉一个会自己发消息的开关。所以允许豁免，但豁免必须满足三条：
-#   1. 白名单里的（目前只有 DEMO）；
+#   1. 白名单里的（DEMO / 会替你对外做动作的那些）；
 #   2. 枚举里真的写了 onByDefault = false；
 #   3. 不是"顺手"写错 —— 表达式里出现 `!= Feature.X` 就必须真在枚举里声明关。
+#
+# 2026-12-14：光写"白名单"不够用。BOSS 那组（固定回复 / 主动换微信 / 同意交换）
+# 都是 `actsForYou` —— 它们替你交微信号，比"替你发一条消息"更重。
+# 于是加第二种写法：`!f.actsForYou`。它必须同时满足
+#   a. 枚举里至少有一项标了 actsForYou = true（否则这个条件恒为真，等于全开）；
+#   b. **每一项** actsForYou 都显式写了 onByDefault = false。
 ALLOW_EXEMPT = {"DEMO"}
 
 
@@ -131,6 +137,16 @@ def enum_block(name):
 all_expr = allp.group(1).strip() if allp else ""
 if all_expr.startswith("true"):
     check(True, "「全开」档真的是全开")
+elif re.search(r"!\s*f\.actsForYou", all_expr):
+    # 第二种写法：按 actsForYou 豁免。见 ALLOW_EXEMPT 上面的说明。
+    acts = [n for n in names if "actsForYou = true" in enum_block(n)]
+    not_off = [n for n in acts if "onByDefault = false" not in enum_block(n)]
+    check(bool(acts),
+          "「全开」按 actsForYou 豁免：会替你出手的项一个都没被打开" if acts
+          else "「全开」按 actsForYou 豁免，但没有任何一项标了 actsForYou = true（条件恒真 = 全开）")
+    check(not not_off,
+          f"会替你做动作的项都必须显式 onByDefault = false（漏了：{not_off}）" if not_off
+          else "会替你做动作的项（" + "、".join(sorted(acts)) + "）都显式关着，且不被「全开」打开")
 else:
     exempt = re.findall(r"!=\s*Feature\.([A-Z_]+)", all_expr)
     unknown = [e for e in exempt if e not in ALLOW_EXEMPT]
