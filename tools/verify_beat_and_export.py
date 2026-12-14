@@ -150,7 +150,7 @@ print("== 4. 设置页能导出运行日志（面板只有 4 行） ==")
 for token, why in (
     ("REQ_EXPORT_RUNLOG = 4002", "独立请求码"),
     ("RunLog.tail(this, 6000)", "真的读 RunLog 的完整日志"),
-    ('action("导出运行日志', "界面上有入口"),
+    ('"导出运行日志") { exportRunLog() }', "界面上有入口（且确实接着 exportRunLog）"),
     ("AutoReply-runlog-", "导出的文件名能认出来"),
 ):
     if token in sa:

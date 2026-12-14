@@ -14,6 +14,7 @@ import android.app.AlertDialog
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import android.view.View
 import com.autoreply.app.BuildConfig
 import com.autoreply.app.R
 import com.autoreply.app.capture.CaptureService
@@ -50,7 +51,12 @@ class MainActivity : Activity() {
     private lateinit var config: AppConfig
     private lateinit var statusService: TextView
     private lateinit var statusNotify: TextView
-    private lateinit var statusLevel: TextView
+
+    /** 01 块的四件套：结论 / 元信息 / 一条证据 / 剩下几条。 */
+    private lateinit var statusVerdict: TextView
+    private lateinit var statusMeta: TextView
+    private lateinit var statusLogLatest: TextView
+    private lateinit var statusLogSame: TextView
     private lateinit var output: TextView
 
     /** 麦克风权限的请求码（只有「说一句」用得上）。 */
@@ -143,8 +149,14 @@ class MainActivity : Activity() {
 
         statusService = findViewById(R.id.status_service)
         statusNotify = findViewById(R.id.status_notify)
-        statusLevel = findViewById(R.id.status_level)
+        statusVerdict = findViewById(R.id.status_verdict)
+        statusMeta = findViewById(R.id.status_meta)
+        statusLogLatest = findViewById(R.id.status_log_latest)
+        statusLogSame = findViewById(R.id.status_log_same)
         output = findViewById(R.id.output)
+
+        // 日志只画最新一条，历史记录收进弹窗（完整按天日志仍在设置页导出）。
+        findViewById<Button>(R.id.btn_log_all).setOnClickListener { showAllNotes() }
 
         // **长按状态块 = 复制落盘的运行日志。**
         //
@@ -154,7 +166,9 @@ class MainActivity : Activity() {
         // 长按复制是唯一不需要电脑的出口。
         //
         // 读盘会阻塞（几百 KB），放到后台线程，回来再写剪贴板。
-        statusLevel.setOnLongClickListener {
+        // 改：长按结论行（原长按整个状态块）。结论行一直看得见、长度也稳定，
+        // 比一个随日志条数变高的块更好按。
+        statusVerdict.setOnLongClickListener {
             toast("正在读取运行日志…")
             Thread {
                 val lines = runCatching {
@@ -1417,92 +1431,151 @@ class MainActivity : Activity() {
         // 首次使用清单：每次回到首页都重算一次（用户可能刚去开了某个权限）
         buildSetupChecklist()
 
-        statusLevel.text = when (config.level) {
-            AppConfig.LEVEL_FILL_ONLY -> getString(R.string.level_0)
-            AppConfig.LEVEL_POLL -> getString(R.string.level_2)
-            else -> getString(R.string.level_1)
-        }
-
-        // 自动处理的记录写在服务里（它跑在后台，界面上没人看），
-        // 回到首页时带出最近几条 —— 只留一条时用户反复说"卡住了"，
-        // 而界面上只有最后那句，看不出它停在哪一步。留 4 条就能看出来。
+        // 自动处理的记录写在服务里（它跑在后台，界面上没人看），回到首页时带出最近几条。
         val notes = CaptureService.instance?.recentNotes().orEmpty()
-        val imeLine = if (TextWriter.isOurImeSelected(this)) {
-            "输入法：AutoReply（可写入被隐藏的输入框）"
-        } else {
-            "输入法：未切换（输入框不可见的平台会填不进去）"
-        }
+
         // 只统计"对方真收到"的条数：生成和填字都不算，
         // 否则反复调人设试十次就把额度用光了，而对方一条都没收到。
         val ps = PacerGuard(this, config).status()
-        val sendLine = "已发 ${ps.usedThisHour}/${ps.hourlyCap} 条 · 连续 ${ps.burstCount}/${ps.burstLimit}"
-        // 熔断状态必须在首页看得到。
-        // 演示遇到「操作频繁」会熔断 30 分钟并停下，此时用户点「演示」会被
-        // 平台闸门直接拒绝 —— 状态行不写清楚，那个"点了没反应"就会被当成按钮坏了。
-        // 停止原因的文案里承诺了"首页能看到剩余时间"，这一行就是兑现。
-        val haltLine = if (ps.haltedUntil > System.currentTimeMillis()) {
-            val left = ((ps.haltedUntil - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
-            val why = PacerGuard(this, config).haltReason()
-            "已熔断 · 还剩约 $left 分钟" +
-                (if (why.isNotEmpty()) " · $why" else "") +
-                "（设置 → 节奏护栏 里可解除，确认平台恢复正常后再点）"
-        } else {
-            ""
-        }
+        val nowMs = System.currentTimeMillis()
+        val halted = ps.haltedUntil > nowMs
+        val imeReady = TextWriter.isOurImeSelected(this)
 
         // 连点/演示按钮的文字要跟着服务里的状态走 —— 用户切回来看时得知道还在不在跑。
         // 演示期间 batchActive 也是 true（共用同一个心跳），所以要先判演示，
         // 否则两个按钮同时显示"停止"，分不清按下去停的是哪个。
         val demoActive = CaptureService.instance?.demoActive == true
+        val batchActive = CaptureService.instance?.batchActive == true && !demoActive
         val demoBtn = findViewById<Button>(R.id.btn_demo)
         demoBtn.text = if (demoActive) {
             getString(R.string.btn_demo_stop)
         } else {
             getString(R.string.btn_demo)
         }
-        val batchActive = CaptureService.instance?.batchActive == true && !demoActive
         findViewById<Button>(R.id.btn_batch).text = if (batchActive) {
             getString(R.string.btn_batch_stop)
         } else {
             getString(R.string.btn_batch, config.batchSize)
         }
 
-        // 版本号必须露出来：用户报问题时，"装的是哪一版"是第一个要确认的。
-        // dev.N 里的 N 是 CI 的 run_number，两版对比直接看数字大小。
+        // ---- 01 结论行 ----
         //
-        // 用 packageManager 读而不是 BuildConfig：AGP 8 默认关掉 buildConfig 特性，
-        // 直接引 BuildConfig 会让 CI 编译失败（还得额外开 buildFeatures）。
-        // 读 PackageInfo 反而更贴排查场景 —— 它反映的是"真正装上的那一版"。
-        val versionLine = runCatching {
+        // 原来这六件事（档位/输入法/已发/版本/演练/最近处理×4）是同一段文字，
+        // 找"到底在不在跑"必须读完全部。现在结论单独一行，其余降到 11sp 元信息里。
+        val levelWord = when (config.level) {
+            AppConfig.LEVEL_FILL_ONLY -> "只填不发"
+            AppConfig.LEVEL_POLL -> "列表轮询"
+            else -> "通知驱动"
+        }
+        // 熔断状态必须最先看到：演示遇到「操作频繁」会停 30 分钟并熔断，
+        // 此时点「演示」会被闸门直接拒绝 —— 不写清楚，那个"点了没反应"就成了按钮坏了。
+        val haltLine = if (halted) {
+            val left = ((ps.haltedUntil - nowMs) / 60_000L).coerceAtLeast(1L)
+            val why = PacerGuard(this, config).haltReason()
+            "已熔断 · 还剩约 $left 分钟" + (if (why.isNotEmpty()) " · $why" else "")
+        } else {
+            ""
+        }
+        val head = when {
+            halted -> haltLine
+            demoActive -> "演示中 · $levelWord"
+            batchActive -> "连点中 · $levelWord"
+            // 白名单里有、服务实例为空：覆盖安装和"刚打开开关就跑回来"都落在这里。
+            // 说得准一点，用户才知道该"关一下再打开"，而不是重装。
+            !accessibilityOn && serviceListed -> "读屏开着，服务没连上（关一下再打开）"
+            !accessibilityOn -> "未运行 · 读屏没开"
+            else -> "运行中 · $levelWord"
+        }
+        // 输入法没切换 = 一半平台填不进去；演练模式 = 回复是假的。
+        // 这两件都会让人把"程序的问题"看成"平台的问题"，所以挂在结论后面而不是藏进第三行。
+        val tail = buildString {
+            if (!imeReady) append(" · 输入法未切换")
+            if (config.drillMode) append(" · 演练模式（回复是假的）")
+        }
+        statusVerdict.text = head + tail
+        // 演练模式的提示留在文字里，但不给整行染色：那时程序其实跑得好好的，
+        // 整行变橙会让人以为出了故障，于是先去排查一个不存在的问题。
+        statusVerdict.setTextColor(
+            getColor(if (halted || !accessibilityOn || !imeReady) R.color.warn else R.color.ink)
+        )
+
+        // ---- 01 元信息：压成一行等宽小字 ----
+        //
+        // 用 packageManager 读版本而不是 BuildConfig：AGP 8 默认关掉 buildConfig 特性，
+        // 直接引 BuildConfig 会让 CI 编译失败。读 PackageInfo 反而更贴排查场景 ——
+        // 它反映的是"真正装上的那一版"。
+        val code = runCatching {
             val pi = packageManager.getPackageInfo(packageName, 0)
             @Suppress("DEPRECATION")
-            val code = if (android.os.Build.VERSION.SDK_INT >= 28) {
-                pi.longVersionCode
+            if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
+        }.getOrNull()
+        statusMeta.text = buildString {
+            append('#').append(code ?: "?")
+            append(" · 已发 ").append(ps.usedThisHour).append('/').append(ps.hourlyCap)
+            append(" · 连续 ").append(ps.burstCount).append('/').append(ps.burstLimit)
+            if (batchActive) append(" · 剩 ").append(CaptureService.instance?.batchLeft ?: 0).append(" 个")
+        }
+
+        // ---- 01 日志：只留最新一条，重复的折成"同上 ×N" ----
+        //
+        // 一条卡住会连报三次，每次一百多字，四条画出来就把真因挤出屏幕了。
+        findViewById<View>(R.id.status_log_box).visibility =
+            if (notes.isEmpty()) View.GONE else View.VISIBLE
+        findViewById<Button>(R.id.btn_log_all).visibility =
+            if (notes.size > 1) View.VISIBLE else View.GONE
+        if (notes.isNotEmpty()) {
+            val rows = notes.map { splitNote(it) }
+            val newest = rows.first()
+            statusLogLatest.text =
+                if (newest.first.isEmpty()) newest.second else "${newest.first}　${newest.second}"
+            val same = rows.drop(1).filter { it.second == newest.second }
+            if (same.isEmpty()) {
+                statusLogSame.visibility = View.GONE
             } else {
-                pi.versionCode.toLong()
-            }
-            "版本：${pi.versionName}（#$code）"
-        }.getOrNull() ?: "版本：未知"
-        statusLevel.text = buildString {
-            append(statusLevel.text)
-            append('\n').append(imeLine)
-            append('\n').append(sendLine)
-            if (haltLine.isNotEmpty()) append('\n').append(haltLine)
-            if (batchActive) {
-                append(" · 连点剩 ")
-                append(CaptureService.instance?.batchLeft ?: 0)
-                append(" 个")
-            }
-            append('\n').append(versionLine)
-            if (config.drillMode) {
-                // 必须显眼：否则用户会以为这些回复是模型写的
-                append("\n[演练模式] 不调模型、不限速 —— 回复按你的问答样例拼，发送仍由你点")
-            }
-            if (notes.isNotEmpty()) {
-                append("\n最近处理：")
-                notes.forEach { append("\n  ").append(it) }
+                statusLogSame.visibility = View.VISIBLE
+                statusLogSame.text = "同上 ×" + same.size + " · " + same.joinToString(" / ") { it.first }
             }
         }
+
+        // 停止键只在真跑着时出现：点它等于点下面那两个按钮（同一套停下逻辑，不另写一份）。
+        val stopBtn = findViewById<Button>(R.id.btn_status_stop)
+        if (demoActive || batchActive) {
+            stopBtn.visibility = View.VISIBLE
+            stopBtn.setOnClickListener {
+                if (demoActive) demoBtn.performClick() else findViewById<Button>(R.id.btn_batch).performClick()
+            }
+        } else {
+            stopBtn.visibility = View.GONE
+        }
+    }
+
+    /**
+     * "[11:09:07] 演示：……" → (时间, 正文)。
+     *
+     * 折"同上"靠的是**正文完全相同**，所以时间戳必须先剥掉 —— 不剥的话每条都不一样，
+     * 重复计数永远是 1，日志仍会一行行铺满。
+     */
+    private fun splitNote(raw: String): Pair<String, String> {
+        val m = Regex("^\\[(\\d{1,2}:\\d{2}(?::\\d{2})?)\\]\\s*").find(raw)
+            ?: return "" to raw.trim()
+        return m.groupValues[1] to raw.substring(m.range.last + 1).trim()
+    }
+
+    /** 「查看全部处理记录」：把服务里留的那几条摊开。完整按天日志在设置页导出。 */
+    private fun showAllNotes() {
+        val notes = CaptureService.instance?.recentNotes().orEmpty()
+        if (notes.isEmpty()) {
+            toast("还没有处理记录")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("最近处理记录")
+            .setMessage(notes.joinToString("\n\n"))
+            .setPositiveButton("知道了", null)
+            .setNeutralButton("去导出完整日志") { _, _ ->
+                startActivity(Intent(this, SettingsActivity::class.java))
+            }
+            .show()
     }
 
     /**

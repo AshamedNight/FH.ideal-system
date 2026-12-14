@@ -264,7 +264,7 @@ def main():
         ok("relay 面板翻译了 TARGET_LOST")
 
     print("== 6. 设备上取得出（长按复制，且不阻塞主线程） ==")
-    lg = block_after(mn, "statusLevel.setOnLongClickListener")
+    lg = block_after(mn, "statusVerdict.setOnLongClickListener")
     if lg is None:
         bad("状态块没有长按复制：日志落了盘却取不出来（设备没 root），等于没做")
     elif "RunLog.tail(" not in lg:

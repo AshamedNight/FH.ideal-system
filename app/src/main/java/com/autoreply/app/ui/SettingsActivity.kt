@@ -303,31 +303,53 @@ class SettingsActivity : Activity() {
                 "开着它时不会切输入法、不会连点换会话；发送永远是你自己点。"
         ))
 
-        root.addView(section("聊天记录"))
+        root.addView(section("本机记录"))
         root.addView(
-            check("把读到的对话记在本机（默认关）", config.chatLogEnabled) {
+            check("把读到的对话记在本机", config.chatLogEnabled) {
                 config.chatLogEnabled = it
             }
         )
-        root.addView(note(
-            "只记「程序真正读到过」的内容：你打开过、并触发了读取的会话。" +
-                "没打开过的会话没有；语音/图片/表情没有文字节点，记不到；" +
-                "时间戳是「程序首次读到」的时间，不是消息真实发送时间。\n\n" +
-                "存成明文放在 App 私有目录（filesDir/chatlog/日期.txt），保留 30 天自动清理。" +
-                "导出由你点下面的按钮、自己选保存位置，不需要存储权限。"
+        root.addView(body(
+            "只记程序真正读到过的内容：你打开过、并触发过读取的会话。"
+        ))
+        root.addView(body(
+            "语音、图片、表情没有文字，记不到；时间戳是程序第一次读到的时间，不是你发出消息的时间。"
         ))
         val logFiles = ChatLogStore.files(this)
         val logSize = ChatLogStore.sizeBytes(this)
         if (logFiles.isEmpty()) {
             root.addView(note("本机还没有记录。"))
         } else {
-            root.addView(note("本机已有 ${logFiles.size} 个文件，共 ${logSize / 1024} KB（${logFiles.first().name.removeSuffix(".txt")} 起）。"))
+            // 用户真正关心的只有"有多少、占多大"。filesDir 路径、文件名这些是实现细节，
+            // 已经在上一段的说明和导出对话框里，放在这里只会挤掉这一行结论。
+            root.addView(note(
+                "本机已存 ${logFiles.size} 个文件，约 ${logSize / 1024} KB · 30 天后自动清理"
+            ))
             root.addView(action("导出为 txt（选择保存位置）") { exportChatLog() })
-            root.addView(action("清空本机记录") {
-                ChatLogStore.clear(this)
-                Toast.makeText(this, "已清空聊天记录", Toast.LENGTH_SHORT).show()
-                recreate()
+            // 14dp 隔开：导出和清空原来紧挨着、长得又一样，误触一次就没了。
+            root.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(14)
+                )
             })
+            root.addView(actionGhost("清空本机记录", danger = true) {
+                // 原来点了直接清 + Toast，没有回头路。数据在本机、没备份，
+                // 这一步必须多问一句 —— 确认框里连"会删几个文件"一起说清。
+                AlertDialog.Builder(this)
+                    .setTitle("清空本机记录？")
+                    .setMessage(
+                        "本机存的 ${logFiles.size} 个文件（约 ${logSize / 1024} KB）会全部删除，删了找不回来。\n" +
+                            "会话记忆、人设、配置都不受影响。"
+                    )
+                    .setNegativeButton("不清", null)
+                    .setPositiveButton("清空") { _, _ ->
+                        ChatLogStore.clear(this)
+                        Toast.makeText(this, "已清空聊天记录", Toast.LENGTH_SHORT).show()
+                        recreate()
+                    }
+                    .show()
+            })
+            root.addView(hint("清空前会让你再确认一次。"))
         }
 
         // ---- 版本更新（应用内更新）----
@@ -341,7 +363,15 @@ class SettingsActivity : Activity() {
         // 合成同一个前提，少一个变量。中转那台机器（Termux / 电脑）连一次就够，
         // 或者你手动把 APK 丢进它的 apk 目录。
         val updateStatus = status(
-            "当前版本 ${UpdateChecker.installedName}（#${UpdateChecker.installedCode}）", false
+            if (config.updateUrl.isNotBlank()) {
+                "当前版本 ${UpdateChecker.installedName}（#${UpdateChecker.installedCode}）"
+            } else {
+                // 原来这里写的是「分发版要填 relayUrl，开发版在下面填…」——
+                // 那是给写代码的人看的。拿到手机上的人既不知道 relayUrl 是什么，
+                // 也没有那个框，他唯一能做的事就是"找给他装 App 的人"。
+                "暂时没有可用的更新地址。\n请联系给你装这个 App 的人。"
+            },
+            config.updateUrl.isBlank(),
         )
         root.addView(section("版本更新"))
         root.addView(updateStatus)
@@ -362,16 +392,13 @@ class SettingsActivity : Activity() {
                 if (typed.isNotEmpty()) config.updateUrlOverride = typed
             }
             if (config.updateUrl.isBlank()) {
-                showUpdate(
-                    "没有更新源：分发版要填 relayUrl，开发版在下面填「更新地址」或「上报地址」",
-                    true,
-                )
+                showUpdate("暂时没有可用的更新地址 —— 请让给你装这个 App 的人处理。", true)
                 return
             }
             if (!UpdateChecker.canInstall(this)) {
-                showUpdate("还没允许「安装未知应用」——先点「去授权」，系统那一步必须你自己开", true)
+                showUpdate("还差一步：系统还没允许「安装未知应用」。点下面的「去授权」，开完再回来。", true)
             } else {
-                showUpdate("正在问中转有没有新版本…", false)
+                showUpdate("正在问服务器有没有新版本…", false)
             }
             val ctx = this
             Thread {
@@ -385,19 +412,19 @@ class SettingsActivity : Activity() {
                 val l = latest.getOrNull() ?: return@Thread
                 if (!l.isNewerThan(UpdateChecker.installedCode)) {
                     runOnUiThread {
-                        showUpdate("已是最新（中转上是 ${l.name} / code ${l.code}）", false)
+                        showUpdate("已是最新（服务器上是 ${l.name} · #${l.code}）", false)
                     }
                     return@Thread
                 }
                 runOnUiThread {
-                    showUpdate("有新版本 ${l.name}（code ${l.code}，${l.size / 1024} KB），正在下载…", true)
+                    showUpdate("有新版本 ${l.name}（#${l.code} · ${l.size / 1024} KB），正在下载…", true)
                 }
                 val got = UpdateChecker.download(ctx, config, l) { pct ->
                     // 每 10% 刷一次：太密会在主线程排队，反而看着像卡住
                     if (pct % 10 == 0) {
                         runOnUiThread {
                             showUpdate(
-                                "下载中新版本 ${l.name}（code ${l.code}）：$pct%（${l.size / 1024} KB）",
+                                "正在下载 ${l.name}（#${l.code}）：$pct%（${l.size / 1024} KB）",
                                 true,
                             )
                         }
@@ -432,33 +459,16 @@ class SettingsActivity : Activity() {
             }.apply { name = "update-ui"; isDaemon = true }.start()
         }
 
-        root.addView(action("检查并下载新版本") {
+        // 主操作：一条路就够。原来「检查并下载」和「检查、下载并让系统安装」
+        // 并排放在一起且长得一样 —— 用户每次都要先想"这俩差在哪"。
+        // 顺序：主操作 → 没授权就先给授权入口 → 其它安装方式（折叠）。
+        // 之前折叠块夹在按钮和授权提示中间，读起来像「授权提示属于更多安装方式」。
+        root.addView(actionPrimary("检查并下载新版本") {
             fetchThenInstall(autoInstall = false)
         })
-        root.addView(action("检查、下载并让系统安装") {
-            fetchThenInstall(autoInstall = true)
-        })
-
-        // 已经下好但没装成的包：重启/杀进程之后还留在 filesDir/update 里。
-        // 没有这个入口的话，用户只能再走一遍"检查（人家已经是最新）→ 没有新版本"，
-        // 然后陷入「明明下过了，装不了」。
-        UpdateChecker.pendingApk(this)?.let { apk ->
-            root.addView(note("本机已有一个下载好的包：${apk.name}（${apk.length() / 1024} KB）。"))
-            root.addView(action("装上这个已经下好的包") {
-                val r = UpdateChecker.install(this, apk)
-                Toast.makeText(
-                    this,
-                    r.getOrElse { "装不了：${it.message.orEmpty()}" },
-                    Toast.LENGTH_LONG,
-                ).show()
-            })
-        }
 
         if (!UpdateChecker.canInstall(this)) {
-            root.addView(note(
-                "系统还没允许本应用「安装未知应用」。这是 Android 8 起的硬要求，" +
-                    "没有它连安装界面都打不开 —— 点下面的按钮去开，开完回来再点「检查并下载」。"
-            ))
+            root.addView(body("系统还没允许「安装未知应用」"))
             root.addView(action("去授权「安装未知应用」") {
                 if (!UpdateChecker.openInstallPermission(this)) {
                     Toast.makeText(
@@ -468,39 +478,65 @@ class SettingsActivity : Activity() {
                     ).show()
                 }
             })
+            root.addView(hint("这是 Android 8 起的硬要求，没有它连安装界面都打不开。开完回来再点上面的「检查并下载」。"))
         }
+
+        root.addView(fold("更多安装方式") {
+            LinearLayout(this@SettingsActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(action("检查、下载并让系统安装") {
+                    fetchThenInstall(autoInstall = true)
+                })
+                addView(hint("由读屏替你点系统安装界面那一下，签名校验和权限列表照旧。"))
+
+                // 已经下好但没装成的包：重启/杀进程之后还留在 filesDir/update 里。
+                // 没有这个入口的话，用户只能再走一遍"检查（人家已经是最新）→ 没有新版本"，
+                // 然后陷入「明明下过了，装不了」。
+                UpdateChecker.pendingApk(this@SettingsActivity)?.let { apk ->
+                    addView(note("本机已有一个下载好的包：${apk.name}（${apk.length() / 1024} KB）。"))
+                    addView(action("装上这个已经下好的包") {
+                        val r = UpdateChecker.install(this@SettingsActivity, apk)
+                        Toast.makeText(
+                            this@SettingsActivity,
+                            r.getOrElse { "装不了：${it.message.orEmpty()}" },
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    })
+                }
+            }
+        })
 
         root.addView(
             check("自动检查更新（每 6 小时最多一次）", config.updateAutoCheck) {
                 config.updateAutoCheck = it
             }
         )
+        // 默认关：那毕竟是别人的界面，点错地方我们控制不了。这句要留在按钮旁边。
         root.addView(
             check("装的时候自动点「安装」（读屏代点系统界面）", config.updateAutoInstall) {
                 config.updateAutoInstall = it
             }
         )
-        root.addView(note(
-            "自动检查只查不下：查到新版会在首页/日志里说一句，等你点上面那两个按钮。" +
-                "这样「什么时候装新版本」仍由你决定 —— 正在跑演示的时候被顶掉是最烦的。\n\n" +
-                "「自动点安装」是读屏去点**系统安装界面**上的「安装」。签名校验、权限列表、" +
-                "系统扫描一样都不少，它只是替你按那一下。默认关：那毕竟是别人的界面，点错地方" +
-                "我们控制不了。\n\n" +
-                "下载的包放在 App 私有目录（filesDir/update），装完可以删；" +
-                "校验用的是中转给的 SHA-256，对不上就不装。"
-        ))
+        root.addView(
+            hint("自动检查只查不下：查到新版会在首页/日志里说一句，什么时候装仍由你决定 —— 正在跑演示的时候被顶掉是最烦的。")
+        )
+
         if (!config.distributionEnabled) {
-            root.addView(field(
-                "updateUrl",
-                "更新地址（完整 URL，指向 /v1/update；留空则从「上报地址」推）",
-                config.updateUrlOverride,
-                InputType.TYPE_TEXT_VARIATION_URI,
-            ))
-            root.addView(note(
-                "开发版专用。分发版忽略这个框 —— 成员设备不该能把更新源改到别处，" +
-                    "和模型地址同一个道理。\n" +
-                    "现在实际用的是：${config.updateUrl.ifBlank { "（没有）" }}"
-            ))
+            // 更新地址是给"发这个包的人"填的，普通使用者不该在第一层看到它。
+            // 但输入框必须**建好再藏**：save() 从 inputs 读，没建过就会被写成空。
+            root.addView(fold("高级设置（分发者填写）") {
+                LinearLayout(this@SettingsActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(field(
+                        "updateUrl",
+                        "更新地址（留空则从「上报地址」推）",
+                        config.updateUrlOverride,
+                        InputType.TYPE_TEXT_VARIATION_URI,
+                    ))
+                    addView(hint("完整 URL，指向 /v1/update。分发版忽略这个框 —— 成员设备不该能把更新源改到别处。"))
+                    addView(note("现在实际用的是：${config.updateUrl.ifBlank { "（没有）" }}"))
+                }
+            })
         }
 
         // ---- 排查：运行日志 ----
@@ -512,18 +548,17 @@ class SettingsActivity : Activity() {
         val runLogs = RunLog.files(this)
         val runSize = runLogs.sumOf { it.length() }
         root.addView(section("排查：运行日志"))
-        root.addView(note(
-            "面板上那 4 条只是最近几行，完整日志按天存在本机（filesDir/log/run-日期.log），" +
-                "保留最近几天的量。\n" +
-                "演示/连点出问题时，把这里的日志导出成 txt 发过来 —— 里面有每一步的" +
-                "「点发送坐标」「那个位置压着什么」「心跳间隔」，比截图 4 行能说明的事多得多。\n" +
-                "日志里有你发给对方的话，导出前自己看一眼要不要发。"
+        root.addView(body("完整日志按天存在本机，保留最近几天。"))
+        root.addView(body(
+            "演示或连点出问题时，把导出的 txt 发过来 —— 里面有每一步的点发送坐标、" +
+                "那个位置压着什么、心跳间隔，比截图 4 行能说明的事多得多。"
         ))
         if (runLogs.isEmpty()) {
             root.addView(note("本机还没有运行日志（读过屏或用过演示才会写）。"))
         } else {
             root.addView(note("本机有 ${runLogs.size} 个日志文件，共 ${runSize / 1024} KB。"))
-            root.addView(action("导出运行日志（选择保存位置）") { exportRunLog() })
+            root.addView(actionGhost("导出运行日志") { exportRunLog() })
+            root.addView(hint("导出前看一眼：日志里有你发给对方的话。"))
         }
 
         // ---- 会话记忆（谁是谁）----
@@ -538,7 +573,7 @@ class SettingsActivity : Activity() {
                 "从对话里抽出的事实：年龄、城市、职业、婚育、诉求、雷区。\n" +
                     "它解决的是「从会话 A 切到 B、再切回 A，消息还在但模型像没见过」——" +
                     "事实不随窗口滚动消失，也不随重启丢失。\n" +
-                    "**只存事实，不存聊天原文**；读不到昵称的平台不记（宁可不记，不能串人）。"
+                    "「只存事实，不存聊天原文」；读不到昵称的平台不记（宁可不记，不能串人）。"
             )
         )
         root.addView(note(if (memCount == 0) "目前还没有记录。" else "目前记了 $memCount 个会话。"))
@@ -1387,10 +1422,12 @@ class SettingsActivity : Activity() {
 
     private fun note(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 12f
+        // 12sp 承担的是 80~150 字的整段说明，在 1080 的屏上读起来像法律条文。
+        // 13sp + 1.6 倍行高，是「一段话能连读」的下限；再大就会让整页变得很散。
+        textSize = 13f
         setTextColor(getColor(R.color.ink_soft))
-        setLineSpacing(dp(3).toFloat(), 1f)
-        setPadding(0, dp(2), 0, dp(8))
+        setLineSpacing(0f, 1.6f)
+        setPadding(0, dp(2), 0, dp(12))
     }
 
     /**
@@ -1538,6 +1575,110 @@ class SettingsActivity : Activity() {
             ).apply { topMargin = dp(10) }
             setOnClickListener { onClick() }
         }
+
+    /**
+     * 实心按钮（段内唯一的主操作）。
+     *
+     * 原来全页只有页脚的「保存」是实心，于是「检查并下载新版本」和「清空本机记录」
+     * 长得一模一样 —— 一个是每天要点的，一个是删数据的。实心只给"这一段你该点的那一下"。
+     */
+    private fun actionPrimary(text: String, onClick: () -> Unit): Button =
+        Button(this, null, 0, R.style.PrimaryButton).apply {
+            this.text = text
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
+            ).apply { topMargin = dp(12) }
+            setOnClickListener { onClick() }
+        }
+
+    /** 文字链：不该和日常操作抢注意力的（导出、清空、更多方式）都降到这一档。 */
+    private fun actionGhost(text: String, danger: Boolean = false, onClick: () -> Unit): Button =
+        Button(this, null, 0, R.style.GhostButton).apply {
+            this.text = text
+            if (danger) setTextColor(getColor(R.color.danger))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(40)
+            ).apply { topMargin = dp(4) }
+            setOnClickListener { onClick() }
+        }
+
+    /** 正文：13sp + 1.6 行高。说明段落用 12sp 会让手机上每行挤 30 个字。 */
+    private fun body(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(getColor(R.color.ink))
+        setLineSpacing(dp(5).toFloat(), 1f)
+        setPadding(0, dp(4), 0, dp(4))
+    }
+
+    /** 脚注：11sp 淡色，一行就说完的提醒（"导出前看一眼"这一类）。 */
+    private fun hint(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 11f
+        setTextColor(getColor(R.color.ink_faint))
+        setLineSpacing(dp(3).toFloat(), 1f)
+        setPadding(0, dp(4), 0, 0)
+    }
+
+    /**
+     * 折叠块：一行可点的标题 + 内容。
+     *
+     * 内容**建好再隐藏**，不是展开时才建 —— `save()` 是从 [inputs] 读的，
+     * 没建过的输入框读不到值，保存一次就会把「更新地址」写成空。
+     * 隐藏不影响取值，只是看不见。
+     */
+    private fun fold(title: String, content: () -> ViewGroup): ViewGroup {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        val label = TextView(this).apply {
+            text = title
+            textSize = 13f
+            setTextColor(getColor(R.color.ink_soft))
+        }
+        // 不用「▸ / ▾」：这两个字形在部分中文系统字体里会缩成一个小点，
+        // 用户看不出「这一行能点」。直接写「展开 / 收起」—— 任何字体都不会画错，
+        // 也不用猜那个三角朝哪边。
+        val state = TextView(this).apply {
+            text = "展开"
+            textSize = 12f
+            setTextColor(getColor(R.color.ink_faint))
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(10))
+            isClickable = true
+            addView(label)
+            addView(View(this@SettingsActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+            })
+            addView(state)
+        }
+        // 先取出来再塞进去：这个 lambda 参数如果直接内联在 addView 的括号里，
+        // check_local_calls 会把它当成「本文件里没定义的私有构造函数」—— 那条判据
+        // 必须保守（改了函数名漏改调用处是 CI 白跑的头号原因），为一个 lambda
+        // 参数给它开白名单等于把判据废掉，所以在调用侧绕过。
+        val inner = content()
+        val host = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            // 展开后紧贴下一个复选框的话，那几项会被读成「折叠里的内容」。
+            setPadding(0, 0, 0, dp(6))
+            addView(inner)
+        }
+        head.setOnClickListener {
+            val open = host.visibility != View.VISIBLE
+            host.visibility = if (open) View.VISIBLE else View.GONE
+            state.text = if (open) "收起" else "展开"
+        }
+        box.addView(head)
+        box.addView(host)
+        return box
+    }
 
     /**
      * 语音输入诊断。

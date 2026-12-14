@@ -115,7 +115,7 @@ try:
 
     print()
     print("== 6. 导出入口没了（RunLog.files 又变成没人调） ==")
-    mutate(tmp, REL_SA, 'root.addView(action("导出运行日志（选择保存位置）") { exportRunLog() })', "")
+    mutate(tmp, REL_SA, 'root.addView(actionGhost("导出运行日志") { exportRunLog() })', "")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

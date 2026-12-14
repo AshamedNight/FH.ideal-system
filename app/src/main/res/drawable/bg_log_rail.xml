@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 日志块的左侧竖线：纸底 + 2dp 品牌色导轨。
+     原来用的是 bg_panel（浅米色卡片）—— 全页唯一带底色的块，看起来像"出错了"的告警牌，
+     而它装的其实是日常处理记录。去掉底色、只留一道竖线，层级还在，警报味没有了。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="2dp" android:gravity="start">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/brand_dark" />
+        </shape>
+    </item>
+</layer-list>

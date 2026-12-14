@@ -594,7 +594,7 @@ class HelpActivity : Activity() {
                 { it.clipboardOnly }, { c, v -> c.clipboardOnly = v },
             ),
             boolKnob(
-                "chatLogEnabled", "记录聊天日志", "留着才能复盘和调人设。", "聊天记录",
+                "chatLogEnabled", "记录聊天日志", "留着才能复盘和调人设。", "本机记录",
                 { it.chatLogEnabled }, { c, v -> c.chatLogEnabled = v },
             ),
         )
