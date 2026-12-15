@@ -173,7 +173,8 @@ check("recyclerview_filter_new" not in vals("jobList")
       and "recyclerView_lable_filter" not in vals("jobList"),
       "jobList 没混进筛选条那两个 RecyclerView")
 check("boss_job_card_view" in vals("jobCard"), "jobCard 是卡片锚点 #boss_job_card_view")
-check("tv_position_name" in vals("jobTitle"), "jobTitle 是 #tv_position_name")
+check("tv_position_name" in vals("jobTitle") and "tvJobNameIcon" in vals("jobTitle"),
+      "jobTitle 认 #tv_position_name（旧）和 #tvJobNameIcon（2026-12-15 搜索结果页 dump）")
 check("tv_company_name" in vals("jobCompany"), "jobCompany 是 #tv_company_name")
 check("btn_chat" in vals("jobChatButton"),
       "jobChatButton 是详情页底部 #btn_chat（「立即沟通/继续沟通」）")
