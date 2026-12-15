@@ -802,11 +802,15 @@
     "exchangeAcceptHint": [
       "我想要和您交换微信"
     ],
-    "_searchNote": "**BOSS 搜索并打招呼**（2026-11-13 搜索结果页 dump.txt / 职位详情页 dump-detail.txt，1080x2373，分屏在右半屏 +857）：\n- 结果页顶部搜索条：#fl_search_input_container > #clShowNormal > #constraintLayout_search_input（可点）> #tv_search_hint（当前关键词）；点它进搜索输入页。\n- 结果列表：#recyclerView_list，卡片是它的直接子 LinearLayout（可点），卡片里有 #boss_job_card_view / #view_job_card / #tv_position_name / #tv_company_name / #iv_improper（举报，绝不能点到）。半截卡片要点之前按「底边不超过列表底边」过滤。\n- 详情页：#btn_chat 一个 id 两种文案——含「立即」= 没打过招呼，点它；含「继续」= 已沟通过，跳过并返回。\n- 底部导航（消息列表 dump）：#cl_tab_1「职位」/ #cl_tab_2「发现」/ #cl_tab_3「消息」/ #cl_tab_4「我的」——从消息页切回职位页用。\n- **搜索输入页没有 dump**：searchInput / searchSubmit 留空，走通用判据（可编辑节点，排除 #editText_with_scrollbar 聊天框与「搜索联系人/聊天记录」的消息搜索框；提交按文案「搜索」或键盘搜索键）。哪天真机抓一份搜索输入页，按它补齐这两项即可。\n- 筛选条 #recyclerview_filter_new / #recyclerView_lable_filter 也是 RecyclerView，但**不是岗位列表**（认准 #recyclerView_list）。\n- **2026-12-15 真机截图复核**：职位页右上角是放大镜图标（没有搜索框），searchEntry 除了结果页搜索条，还要认描述/文案含「搜索」或 viewId 含 search 的图标，NodeQuery.searchEntryNode 最后还有一条右上角图标形状兜底。结果页列表与详情页底部按钮布局不变；详情页点完「立即沟通」不等回复直接点左上返回，消息页每 30 个招呼去查一次回复。",
+    "_searchNote": "**BOSS 搜索并打招呼**（2026-11-13 搜索结果页 dump.txt / 职位详情页 dump-detail.txt，1080x2373，分屏在右半屏 +857；2026-12-15 真机 dump：Transfer Dock 职位页 / 搜索页面1 联想页 / 搜索页面2 搜索发现页，1080x2412）：\n- 职位页（2026-12-15）：顶栏 #main_toolbar > #ly_menu 里两颗可点 RelativeLayout（都只含 ImageView #img_icon）：左边是「+」，**右边 x=930~1050 那颗才是放大镜搜索入口**；searchEntry 配 #ly_menu 后由 searchEntryNode 取最右可点子节点。岗位列表在 #rv_list（新）或 #recyclerView_list（旧），卡片仍是 #boss_job_card_view / #tv_position_name / #tv_company_name。\n- 搜索输入页（2026-12-15）：#fl_search_input_container 内换成 #clAi：#iv_back_ai（返回）、#et_search（EditText，可编辑，写关键词）、#iv_clear、#iv_ai_icon、#tv_search「搜索」（提交）；searchInput=#et_search、searchSubmit=#tv_search、jobBack 补 #iv_back_ai。\n- 搜索输入页下方有两种内容，**都不是岗位结果**：#recyclerView_list 里 #constraintLayout_1 > #tv_filtered_name（联想词），或 #constraintLayout_root > #rv_list 里的 搜索发现/职位热词/搜索热词。之前 jobList 命中 #recyclerView_list + 联想页的 #et_search 拿焦点被 hasComposer 当成会话页，就会出现「一直上滑不点卡片」/「找不到返回按钮」。所以 bossSearchStep 先看「有可编辑搜索框且没有岗位卡片」→ 走提交搜索，再看好结果页；hasComposer 也要排除搜索输入框。\n- 结果页（旧 dump 仍有效）：#fl_search_input_container > #clShowNormal > #constraintLayout_search_input（可点）> #tv_search_hint（当前关键词）；点它进搜索输入页。#recyclerView_list / #rv_list 里卡片是直接子 LinearLayout（可点），含 #boss_job_card_view / #view_job_card / #tv_position_name / #tv_company_name / #iv_improper（举报，绝不能点到）；半截卡片按「底边不超过列表底边」过滤。\n- 详情页：#btn_chat 一个 id 两种文案——含「立即」= 没打过招呼，点它；含「继续」= 已沟通过，跳过并返回。点完「立即沟通」不等回复直接点左上返回，消息页每 30 个招呼去查一次回复。\n- 底部导航（消息列表 dump）：#cl_tab_1「职位」/ #cl_tab_2「发现」/ #cl_tab_3「消息」/ #cl_tab_4「我的」——从消息页切回职位页用。\n- 筛选条 #recyclerview_filter_new / #recyclerView_lable_filter 也是 RecyclerView，但**不是岗位列表**（认准 #recyclerView_list / #rv_list）。",
     "searchEntry": [
       {
         "by": "viewId",
         "value": "constraintLayout_search_input"
+      },
+      {
+        "by": "viewId",
+        "value": "ly_menu"
       },
       {
         "by": "viewId",
@@ -841,6 +845,10 @@
       {
         "by": "viewId",
         "value": "recyclerView_list"
+      },
+      {
+        "by": "viewId",
+        "value": "rv_list"
       }
     ],
     "jobCard": [
@@ -871,6 +879,10 @@
       {
         "by": "viewId",
         "value": "iv_back"
+      },
+      {
+        "by": "viewId",
+        "value": "iv_back_ai"
       }
     ],
     "send": [],
@@ -896,6 +908,18 @@
       {
         "by": "viewId",
         "value": "iv_msg_status"
+      }
+    ],
+    "searchInput": [
+      {
+        "by": "viewId",
+        "value": "et_search"
+      }
+    ],
+    "searchSubmit": [
+      {
+        "by": "viewId",
+        "value": "tv_search"
       }
     ]
   }

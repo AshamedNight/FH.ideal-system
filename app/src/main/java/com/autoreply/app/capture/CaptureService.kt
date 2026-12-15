@@ -3452,19 +3452,21 @@ class CaptureService : AccessibilityService() {
             return
         }
 
-        // 3) 搜索结果页：有列表容器（或至少能看到职位卡片）
+        // 3) 搜索输入页 / 联想页：顶栏有可编辑搜索框（BOSS #et_search），且这一屏没有岗位卡片。
+        //    **必须排在结果列表之前**：2026-12-15 真机 dump 的联想页下面就是 #recyclerView_list，
+        //    先认列表会把它当结果页，卡片又是空的 → 表现是一直上滑但从不点岗位。
+        val input = NodeQuery.searchInputNode(root, profile)
         val list = NodeQuery.jobList(root, profile)
         val cards = if (list != null) NodeQuery.jobCards(root, profile) else emptyList()
-        if (list != null || cards.isNotEmpty()) {
-            bossSearchOnResults(root, profile, keyword, cards)
+        if (input != null && cards.isEmpty()) {
+            bossSearchEntryTries = 0
+            bossSearchOnInput(root, profile, input, keyword)
             return
         }
 
-        // 4) 搜索输入页：顶栏有可编辑节点（不是聊天框、也不是消息页的「搜索联系人」框）
-        val input = NodeQuery.searchInputNode(root, profile)
-        if (input != null) {
-            bossSearchEntryTries = 0
-            bossSearchOnInput(root, profile, input, keyword)
+        // 4) 搜索结果页 / 职位页：有列表容器（或至少能看到职位卡片）
+        if (list != null || cards.isNotEmpty()) {
+            bossSearchOnResults(root, profile, keyword, cards)
             return
         }
 
@@ -3574,8 +3576,8 @@ class CaptureService : AccessibilityService() {
                 )
                 return
             }
-            logAuto("演示：BOSS 搜索 —— 点结果页顶部搜索框，准备搜「$keyword」")
-            if (!tapNode(entry, "结果页顶部搜索框")) {
+            logAuto("演示：BOSS 搜索 —— 点当前页的搜索入口（职位页右上角放大镜 / 结果页搜索条），准备搜「$keyword」")
+            if (!tapNode(entry, "BOSS 搜索入口")) {
                 stopDemo("演示停下：结果页搜索框点不动（检查无障碍手势权限）")
                 return
             }

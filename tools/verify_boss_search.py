@@ -167,8 +167,8 @@ check("tv_search_hint" in vals("searchHint"),
       "searchHint 是 #tv_search_hint（结果页上显示的当前关键词）")
 check("cl_tab_1" in vals("searchTab"),
       "searchTab 是底部「职位」tab #cl_tab_1（boss消息列表.txt）")
-check(vals("jobList") == ["recyclerView_list"],
-      "jobList 只认 #recyclerView_list —— 筛选条 #recyclerview_filter_new 不是岗位列表")
+check(vals("jobList") == ["recyclerView_list", "rv_list"],
+      "jobList 认 #recyclerView_list（旧结果页）和 #rv_list（2026-12-15 职位页 dump），不混筛选条")
 check("recyclerview_filter_new" not in vals("jobList")
       and "recyclerView_lable_filter" not in vals("jobList"),
       "jobList 没混进筛选条那两个 RecyclerView")
@@ -177,8 +177,12 @@ check("tv_position_name" in vals("jobTitle"), "jobTitle 是 #tv_position_name")
 check("tv_company_name" in vals("jobCompany"), "jobCompany 是 #tv_company_name")
 check("btn_chat" in vals("jobChatButton"),
       "jobChatButton 是详情页底部 #btn_chat（「立即沟通/继续沟通」）")
-check("iv_back" in vals("jobBack"),
-      "jobBack 是详情页/会话页自己的 #iv_back（返回不用系统全局返回键）")
+check("iv_back" in vals("jobBack") and "iv_back_ai" in vals("jobBack"),
+      "jobBack 认详情页/会话页 #iv_back 和搜索页 #iv_back_ai（返回不用系统全局返回键）")
+check("et_search" in vals("searchInput") and "tv_search" in vals("searchSubmit"),
+      "searchInput=#et_search、searchSubmit=#tv_search（2026-12-15 搜索页面 dump）")
+check("ly_menu" in vals("searchEntry"),
+      "searchEntry 认职位页顶栏图标组 #ly_menu（再由 NodeQuery 取最右那颗放大镜）")
 check("搜索联系人" in (boss.get("searchInputIgnore") or [])
       and "聊天记录" in (boss.get("searchInputIgnore") or []),
       "searchInputIgnore 排掉消息页那个「搜索联系人、公司、聊天记录」的框")
@@ -215,14 +219,22 @@ jbk = fn_body(nq, "jobBackNode")
 check("profile.jobBack.any { it.matches(n) }" in jbk and "clickableAnchor(hit)" in jbk,
       "jobBackNode 按配置找可见的 #iv_back")
 sen = fn_body(nq, "searchEntryNode")
-check("profile.searchEntry.any { it.matches(n) }" in sen
-      and "looksLikeContactSearch(n, profile)" in sen,
-      "searchEntryNode 先走配置，且排掉消息页的聊天搜索框")
+check("for (sel in profile.searchEntry)" in sen
+      and "looksLikeContactSearch(n, profile)" in sen
+      and "searchEntryAnchor(hit)" in sen,
+      "searchEntryNode 按声明顺序试配置（更具体的在前），且排掉消息页的聊天搜索框")
+sea = fn_body(nq, "searchEntryAnchor")
+check("hit.isClickable" in sea and "maxByOrNull { r(it).left }" in sea,
+      "命中图标组容器（#ly_menu）时取最右那颗可点图标（右边是放大镜，左边是「+」）")
 check("topRightSearchIcon(root, profile)" in sen,
       "searchEntryNode 配置都命中不到时，兜底找右上角放大镜图标")
 tri = fn_body(nq, "topRightSearchIcon")
-check("isClickable" in tri and "ImageView" in tri and "rightStart" in tri and "topLimit" in tri,
-      "topRightSearchIcon 按「顶栏右上角、近似正方形、可点 ImageView」的形状找放大镜")
+check("clickableAnchor(n)" in tri and "maxByOrNull { r(it).right }" in tri
+      and "rightStart" in tri and "topLimit" in tri,
+      "topRightSearchIcon 兼容不可点 ImageView（点父容器），按顶栏右上角筛后取最右那颗")
+hc = fn_body(nq, "hasComposer")
+check("searchInputNode(root, profile) != null" in hc,
+      "hasComposer 排除搜索输入页（#et_search 拿焦点时不能被当成聊天输入框）")
 mtn = fn_body(nq, "messageTabNode")
 check("profile.messageTab.any { it.matches(n) }" in mtn and "clickableAnchor(hit)" in mtn,
       "messageTabNode 按配置找底部「消息」tab")
@@ -334,6 +346,10 @@ check("NodeQuery.jobChatButton" in bs and "NodeQuery.hasComposer" in bs
       and "NodeQuery.jobList" in bs and "NodeQuery.searchInputNode" in bs
       and "NodeQuery.searchEntryNode" in bs and "NodeQuery.searchTabNode" in bs,
       "搜索主循环的每一屏判据都接上了")
+i_in = bs.find("NodeQuery.searchInputNode(root, profile)")
+i_jl = bs.find("NodeQuery.jobList(root, profile)")
+check("input != null && cards.isEmpty()" in bs and 0 <= i_in < i_jl,
+      "搜索输入页判据排在结果列表之前（联想页下面也有 #recyclerView_list，不能当结果页一直上滑）")
 check("tapNode(" in bs and "logAuto(" in bs, "所有点击走 tapNode、每一步写 logAuto")
 check("bossSearchEntryTries > BOSS_SEARCH_ENTRY_MAX" in bs
       and "BOSS_SEARCH_ENTRY_MAX = 4" in cap,

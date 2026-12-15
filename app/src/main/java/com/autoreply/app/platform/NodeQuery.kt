@@ -158,6 +158,9 @@ object NodeQuery {
     fun hasComposer(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
         if (profile.input.isEmpty()) return true
         if (firstMatch(root, profile.input) != null) return true
+        // 搜索输入页（BOSS `#et_search` 等）：EditText 正拿着输入焦点，但不是聊天输入框 ——
+        // 不分清的话它会被当成会话页，随后又因找不到 `#iv_back` 而停成「离开会话页回结果列表」。
+        if (searchInputNode(root, profile) != null) return false
         if (firstEditable(root, profile.input) != null) return true
         // 第二道（结构）：树里有会话列表行 → 列表页。**必须排在 pageHint 之前** ——
         // 同城的 pageHint 含 `recyclerview`，那份声明在列表页同样命中，
@@ -3004,10 +3007,15 @@ object NodeQuery {
      */
     fun searchEntryNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
         if (profile.searchEntry.isNotEmpty()) {
-            val hit = collect(root) { n ->
-                n.isVisibleToUser && profile.searchEntry.any { it.matches(n) }
-            }.firstOrNull { !looksLikeContactSearch(it, profile) }
-            if (hit != null) return clickableAnchor(hit)
+            // 按选择器声明顺序逐个试：同一块屏上可能命中多个容器（搜索条 / 顶栏图标组），
+            // 先声明的更具体（dump 2026-12-15：职位页顶栏 `#ly_menu` 右边那颗才是放大镜）。
+            for (sel in profile.searchEntry) {
+                val hits = collect(root) { n ->
+                    n.isVisibleToUser && sel.matches(n) && !looksLikeContactSearch(n, profile)
+                }
+                val hit = hits.firstOrNull() ?: continue
+                return searchEntryAnchor(hit)
+            }
         }
         val hit = collect(root) { n ->
             if (!n.isVisibleToUser || looksLikeContactSearch(n, profile)) return@collect false
@@ -3015,6 +3023,24 @@ object NodeQuery {
             t.contains("搜索")
         }.minByOrNull { r(it).top } ?: return topRightSearchIcon(root, profile)
         return clickableAnchor(hit)
+    }
+
+    /**
+     * 搜索入口的可点锚点：命中的若是「一排可点图标的容器」（BOSS 职位页 `#ly_menu`
+     * 左边「+」、右边放大镜，两个都是无 id 的 RelativeLayout），取**最右**那颗 ——
+     * 搜索图标在右边，左边的「+」是发布岗位。
+     */
+    private fun searchEntryAnchor(hit: AccessibilityNodeInfo): AccessibilityNodeInfo {
+        if (!hit.isClickable) {
+            val kids = collect(hit, maxDepth = 3) { n ->
+                n.isVisibleToUser && n.isClickable && r(n).width() > 0 && r(n).height() > 0
+            }
+            if (kids.isNotEmpty()) {
+                val right = kids.maxByOrNull { r(it).left }
+                if (right != null) return clickableAnchor(right) ?: right
+            }
+        }
+        return clickableAnchor(hit) ?: hit
     }
 
     /**
@@ -3033,24 +3059,27 @@ object NodeQuery {
         val screen = r(root)
         if (screen.width() <= 0 || screen.height() <= 0) return null
         val topLimit = screen.top + screen.height() * 12 / 100
-        val rightStart = screen.left + screen.width() * 70 / 100
-        val maxSize = screen.width() * 14 / 100
-        val hit = collect(root) { n ->
-            if (!n.isVisibleToUser || !n.isClickable) return@collect false
-            if (looksLikeContactSearch(n, profile)) return@collect false
+        val rightStart = screen.left + screen.width() * 65 / 100
+        val maxSize = screen.width() * 16 / 100
+        // 节点本身可能是不可点的 ImageView（点击落在父 RelativeLayout 上，2026-12-15 dump），
+        // 所以先取 clickableAnchor，再按「近似正方形 + 顶栏右上角」筛，最后取最右那颗。
+        val hits = collect(root) { n ->
+            if (!n.isVisibleToUser || looksLikeContactSearch(n, profile)) return@collect false
             if (profile.jobBack.any { it.matches(n) }) return@collect false
             if (profile.input.any { it.matches(n) }) return@collect false
-            val cls = n.className?.toString().orEmpty()
-            if (!cls.endsWith("ImageView") && !cls.endsWith("ImageButton")) return@collect false
             val b = r(n)
             if (b.width() <= 0 || b.height() <= 0) return@collect false
+            if (b.top > topLimit || b.left < rightStart) return@collect false
             if (b.width() > maxSize || b.height() > maxSize) return@collect false
-            val w = b.width().toFloat()
-            val h = b.height().toFloat()
-            val square = kotlin.math.abs(w - h) <= kotlin.math.max(w, h) * 0.35f
-            square && b.top <= topLimit && b.left >= rightStart
-        }.minByOrNull { r(it).left }
-        return hit
+            val anchor = clickableAnchor(n) ?: return@collect false
+            val ab = r(anchor)
+            if (ab.width() <= 0 || ab.height() <= 0) return@collect false
+            if (ab.width() > maxSize * 2 || ab.height() > maxSize * 2) return@collect false
+            val w = ab.width().toFloat()
+            val h = ab.height().toFloat()
+            kotlin.math.abs(w - h) <= kotlin.math.max(w, h) * 0.35f
+        }.mapNotNull { clickableAnchor(it) }
+        return hits.maxByOrNull { r(it).right }
     }
 
     /**

@@ -31,6 +31,10 @@ R23 会话不核对最后一条是不是对方发的：我方刚发的招呼也�
 R24 换微信不等「确定与对方交换微信吗」弹窗就按确认：可能按到别处
 R25 消息列表不按岗位名匹配：把历史无关会话全点开
 R26 放大镜入口形状兜底没接上：职位页右上角纯图标进不了搜索
+R27 hasComposer 不排除搜索输入框：#et_search 拿焦点被当成会话页，报「找不到返回按钮」
+R28 搜索输入页判据排在结果列表之后：联想页被当结果页，一直上滑不点岗位
+R29 图标组容器取最左而不是最右：点到顶栏「+」发布岗位，不是放大镜
+R30 右上角兜底取最左：点到「+」而不是最右的放大镜
 """
 import os
 import shutil
@@ -195,6 +199,26 @@ CASES = [
      NQ,
      "        }.minByOrNull { r(it).top } ?: return topRightSearchIcon(root, profile)",
      "        }.minByOrNull { r(it).top } ?: return null"),
+
+    ("R27 hasComposer 不排除搜索输入框（#et_search 被当会话页）",
+     NQ,
+     "        if (searchInputNode(root, profile) != null) return false\n",
+     ""),
+
+    ("R28 搜索输入页判据排在结果列表之后（联想页一直上滑）",
+     CAP,
+     "        if (input != null && cards.isEmpty()) {",
+     "        if (false) {"),
+
+    ("R29 图标组容器取最左（点到「+」不是放大镜）",
+     NQ,
+     "                val right = kids.maxByOrNull { r(it).left }",
+     "                val right = kids.minByOrNull { r(it).left }"),
+
+    ("R30 右上角兜底取最左（点到「+」不是放大镜）",
+     NQ,
+     "        return hits.maxByOrNull { r(it).right }",
+     "        return hits.minByOrNull { r(it).left }"),
 ]
 
 
