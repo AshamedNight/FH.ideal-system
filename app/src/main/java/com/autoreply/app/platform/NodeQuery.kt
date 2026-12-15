@@ -2936,15 +2936,18 @@ object NodeQuery {
         titleNode: AccessibilityNodeInfo,
         profile: PlatformProfile,
     ): AccessibilityNodeInfo? {
-        var cur: AccessibilityNodeInfo? = titleNode
+        var cur: AccessibilityNodeInfo = titleNode
         var anchor: AccessibilityNodeInfo? = null
         var depth = 0
-        while (cur != null && depth <= 8) {
+        while (true) {
+            // 用非空 val 进 lambda：`cur` 是可变局部变量，Kotlin 不允许在闭包里 smart cast。
             if (profile.jobCard.any { it.matches(cur) }) {
                 anchor = cur
                 break
             }
-            cur = cur.parent
+            if (depth >= 8) break
+            val up = cur.parent ?: break
+            cur = up
             depth++
         }
         var from: AccessibilityNodeInfo? = anchor ?: titleNode
