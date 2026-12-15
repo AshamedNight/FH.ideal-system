@@ -3367,6 +3367,19 @@ class CaptureService : AccessibilityService() {
         bossSearchPendingKey = ""
     }
 
+    /**
+     * 运行日志里的搜索进度：已打招呼几个、还差几个回消息页查一次回复。
+     *
+     * 首页只显示最近 4 条，光在「已打满 30 个」那一刻喊一声，用户看不到当前进度、
+     * 也不知道聊到哪一步才会回去看消息 —— 所以每次等待/点卡片/进会话都把这段带上。
+     */
+    private fun bossSearchProgressNote(): String {
+        val every = BOSS_SEARCH_REPLY_EVERY
+        val left = every - bossSearchGreeted % every
+        return "已打招呼 $bossSearchGreeted/$demoLimit 个" +
+            "（每满 $every 个回消息页查一次回复，还差 $left 个）"
+    }
+
     private fun bossSearchAdvanceKeyword() {
         bossSearchIdx++
         bossSearchActiveKeyword = ""
@@ -3465,7 +3478,10 @@ class CaptureService : AccessibilityService() {
                 val title = bossSearchPendingTitle.ifEmpty { "这个岗位" }
                 bossSearchAwaitingGreet = false
                 bossSearchMarkDone()
-                logAuto("演示：BOSS 搜索 —— 已进入「$title」的会话页（平台招呼已发出），不等回复直接返回")
+                logAuto(
+                    "演示：BOSS 搜索 —— 已进入「$title」的会话页（平台招呼已发出），不等回复直接返回｜ " +
+                        bossSearchProgressNote()
+                )
             }
             bossSearchGoBack(root, profile, "离开会话页回结果列表")
             return
@@ -3600,7 +3616,8 @@ class CaptureService : AccessibilityService() {
                 logAuto(
                     "演示：BOSS 搜索 —— 结果页已经是对「$keyword」的搜索" +
                         (if (hintMatches) "" else "（读不到顶部关键词，按刚提交处理）") +
-                        "，开始逐个看岗位（不按 JD / 标题是否含关键词筛岗位）"
+                        "，开始逐个看岗位（不按 JD / 标题是否含关键词筛岗位）｜ " +
+                        bossSearchProgressNote()
                 )
                 scheduleBossSearch(1_000L)
                 return
@@ -3651,7 +3668,8 @@ class CaptureService : AccessibilityService() {
             if (left > 0) {
                 logAuto(
                     "演示：BOSS 搜索 —— 下一个岗位约 ${(left / 1000).coerceAtLeast(1)} 秒后" +
-                        "（${BOSS_SEARCH_GAP_MIN_MS / 1000}~${BOSS_SEARCH_GAP_MAX_MS / 1000} 秒内随机）"
+                        "（${BOSS_SEARCH_GAP_MIN_MS / 1000}~${BOSS_SEARCH_GAP_MAX_MS / 1000} 秒内随机）｜ " +
+                        bossSearchProgressNote()
                 )
                 scheduleBossSearch(left)
                 return
@@ -3666,7 +3684,7 @@ class CaptureService : AccessibilityService() {
                 stopDemo("演示停下：点不开岗位卡片「${card.title}」（检查无障碍手势权限）")
                 return
             }
-            logAuto("演示：BOSS 搜索 —— 点开「$label」")
+            logAuto("演示：BOSS 搜索 —— 点开「$label」｜ " + bossSearchProgressNote())
             scheduleBossSearch(2_200L)
             return
         }
@@ -3689,7 +3707,8 @@ class CaptureService : AccessibilityService() {
             com.autoreply.app.platform.TextWriter.swipeUpIn(this, target)
         logAuto(
             "演示：BOSS 搜索 —— 这一屏没有新岗位，上滑第 $bossSearchSwipeStreak 屏" +
-                if (ok) "" else "（滑不动）"
+                (if (ok) "" else "（滑不动）") +
+                "｜ ${bossSearchProgressNote()}"
         )
         scheduleBossSearch(2_200L)
     }
@@ -3775,7 +3794,7 @@ class CaptureService : AccessibilityService() {
                     // 刚点完「立即沟通」：平台已经把招呼发出去了 —— 不等界面跳转、
                     // 更不等对方回复，看到还停在详情页就直接点返回回结果列表。
                     bossSearchAwaitingGreet = false
-                    logAuto("演示：BOSS 搜索 —— 已点「立即沟通」，不等回复直接返回结果列表")
+                    logAuto("演示：BOSS 搜索 —— 已点「立即沟通」，不等回复直接返回结果列表｜ " + bossSearchProgressNote())
                     bossSearchGoBack(root, profile, "打完招呼直接回结果列表")
                     return
                 }
@@ -3792,8 +3811,14 @@ class CaptureService : AccessibilityService() {
                 bossSearchNextGreetAt = now + BOSS_SEARCH_GAP_MIN_MS +
                     kotlin.random.Random.nextLong(BOSS_SEARCH_GAP_MAX_MS - BOSS_SEARCH_GAP_MIN_MS + 1)
                 logAuto(
-                    "演示：BOSS 搜索 —— 已点「立即沟通」：「$title」" +
-                        "（本场已打招呼 $bossSearchGreeted/$demoLimit 个岗位）"
+                    "演示：BOSS 搜索 —— 已点「立即沟通」：「$title」｜ " +
+                        "已打招呼 $bossSearchGreeted/$demoLimit 个，" +
+                        if (bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0) {
+                            "已满 $BOSS_SEARCH_REPLY_EVERY 个，马上回消息页查回复"
+                        } else {
+                            "还差 ${BOSS_SEARCH_REPLY_EVERY - bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY} 个" +
+                                "回消息页查回复（每满 $BOSS_SEARCH_REPLY_EVERY 个查一次）"
+                        }
                 )
                 // 每打满 30 个招呼：先记下待查回复，下一拍先点返回退出搜索页，再去消息页。
                 if (bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0) {

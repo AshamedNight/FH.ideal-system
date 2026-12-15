@@ -426,6 +426,13 @@ check('bossSearchSkipKeys.add(bossSearchPendingKey)' in else_blk
       "按钮文案不认识只在本次跳过，不写进永久去重账本（否则该岗位以后永远不再打）")
 check("bossSearchNextGreetAt = now + BOSS_SEARCH_GAP_MIN_MS" in det,
       "每个岗位之间排 60~150 秒随机间隔")
+prog = fn_body(cap, "bossSearchProgressNote", 700)
+check("bossSearchGreeted" in prog and "BOSS_SEARCH_REPLY_EVERY" in prog
+      and "还差" in prog,
+      "进度文案带「已打招呼 X/Y 个 / 每满 30 个回消息页查一次 / 还差几个」")
+check("bossSearchProgressNote()" in imm
+      and cap.count("bossSearchProgressNote()") >= 5,
+      "点立即沟通、等间隔、点开卡片、上滑翻页的日志都带进度（首页只露 4 条也能看到）")
 
 print("\n[6b] 查回复三件事：退出搜索→消息页→固定一句→换微信")
 rep = fn_body(cap, "bossSearchReplyStep", 1200)
