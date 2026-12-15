@@ -2780,7 +2780,7 @@ class CaptureService : AccessibilityService() {
                     demoPendingSend = false
                     stopDemo(
                         "演示停下：这个平台的发送键在屏幕下半，被键盘盖住了 —— " +
-                            "收起键盘再点也还是点不着。这台机器的布局我还不认识，先用「生成并填入」，发送你自己点一下。"
+                            "收起键盘再点也还是点不着。这台机器的布局我还不认识，发送你自己点一下。"
                     )
                     return
                 }

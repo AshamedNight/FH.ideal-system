@@ -225,7 +225,7 @@ class SettingsActivity : Activity() {
         adv.addView(field("demoMaxSends", "演示最多发几条（≤200）", config.demoMaxSends.toString(), InputType.TYPE_CLASS_NUMBER))
         adv.addView(field("demoMaxMinutes", "演示最长跑几分钟（≤480）", config.demoMaxMinutes.toString(), InputType.TYPE_CLASS_NUMBER))
         adv.addView(note("「演示」会替你点发送，所以有这两道闸。按发出去了几条算，不是按填了几次草稿 —— 失败几次不会把额度耗光。\n条数管「发了多少」，时长管「卡住了多久」：卡住时条数永远不涨，只有时长能收场。\n任何一步做不到（找不到发送按钮、输入框是空的、填不进去）都会立刻停下，原因写在首页的日志里。"))
-        adv.addView(note("实际间隔会在最短值上乘 0.7~1.8 的随机系数，不要设成整齐数字。\n这几个值只在「自动触发」时起作用；手动点「生成并填入」只受每小时上限约束，不会被冷却或精力拦住。\n平台报警后的熔断（30 分钟）任何时候都生效，那才是真正需要等的东西。"))
+        adv.addView(note("实际间隔会在最短值上乘 0.7~1.8 的随机系数，不要设成整齐数字。\n这几个值只在「自动触发」时起作用；手动操作只受每小时上限约束，不会被冷却或精力拦住。\n平台报警后的熔断（30 分钟）任何时候都生效，那才是真正需要等的东西。"))
         root.addView(section("演练模式"))
         // 插件「演练模式」只决定输入法面板上有没有那个 chip，**不决定这里生不生效**。
         // 于是有一个很坑的组合：插件关掉后，面板上看不到"演练中"，而这里还勾着，
@@ -867,29 +867,34 @@ class SettingsActivity : Activity() {
         // **这一页没有开关**（2026-12-14 收口）：开不开在插件页的「固定回复库」，
         // 出厂关。两处各一个开关管同一件事，用户永远搞不清哪个生效 ——
         // 项目里为这个吃过亏，所以这里只放内容 + 一句指路。
-        root.addView(section("固定回复（不调模型）"))
-        root.addView(
+        //
+        // 没在插件页开 BOSS 那组的「固定回复库」时，**整段不出现**：
+        // 那组出厂全关，不给一个填了也不生效的格子占屏。
+        val fixedBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "skipWhenGone"
+        }
+        fixedBox.addView(section("固定回复（不调模型）"))
+        fixedBox.addView(
             note(
-                "插件页开启「固定回复库」后，下面填了话，回复就**只从这一格里取**，" +
+                "插件页开启「固定回复库」后，下面填了话，回复就只从这一格里取，" +
                     "一次也不问模型 —— 模型地址空着也能跑。\n" +
                     "按顺序轮换，一句一条；留空则退回模型。同样支持 {昵称} {原话} {时段}。\n" +
-                    "**只对 BOSS 直聘（com.hpbr.bosszhipin）生效**：在其他平台上，" +
+                    "只对 BOSS 直聘（com.hpbr.bosszhipin）生效：在其他平台上，" +
                     "开关开着、这里也填满了，回复仍然交给模型 —— " +
                     "同一批话术搬到别的平台就是群发广告。"
             )
         )
-        root.addView(
+        fixedBox.addView(
             liveStatus {
-                when {
-                    !config.feature(Feature.FIXED_REPLY) ->
-                        "插件页里「固定回复库」关着（出厂默认）：这里填的话**现在不生效**，回复仍由模型写。" to true
-                    config.fixedReplyLines.isEmpty() ->
-                        "「固定回复库」开着，但下面一条话都没填 —— 仍走模型。" to true
-                    else -> null
+                if (config.fixedReplyLines.isEmpty()) {
+                    "「固定回复库」开着，但下面一条话都没填 —— 仍走模型。" to true
+                } else {
+                    null
                 }
             }
         )
-        root.addView(
+        fixedBox.addView(
             field(
                 "fixedReplyLines", "固定回复库（一行一条，留空走模型）",
                 config.fixedReplyLines.joinToString("\n"),
@@ -897,9 +902,13 @@ class SettingsActivity : Activity() {
                 singleLine = false,
             )
         )
-        root.addView(action("全屏编辑固定回复") {
+        fixedBox.addView(action("全屏编辑固定回复") {
             fullScreenEdit("fixedReplyLines", "固定回复库 · 一行一条")
         })
+        root.addView(fixedBox)
+        refreshers.add {
+            fixedBox.visibility = if (config.feature(Feature.FIXED_REPLY)) View.VISIBLE else View.GONE
+        }
 
         // 人设整份挪进「话术管理」了（2026-11-26）。
         //
@@ -1102,7 +1111,7 @@ class SettingsActivity : Activity() {
             com.autoreply.app.core.guard.Energy(this@SettingsActivity).reset()
             Toast.makeText(this@SettingsActivity, "精力已回满", Toast.LENGTH_SHORT).show()
         })
-        root.addView(note("精力只影响「自动」回复的节奏：越低越拖，低到 0.30 以下就完全不自动动。连续测几次会掉到 0.28，那时自动触发会被压住 —— 点这个按钮相当于「我休息好了」。\n手动点「生成并填入」不受精力影响。"))
+        root.addView(note("精力只影响「自动」回复的节奏：越低越拖，低到 0.30 以下就完全不自动动。连续测几次会掉到 0.28，那时自动触发会被压住 —— 点这个按钮相当于「我休息好了」。\n手动操作不受精力影响。"))
 
         // 高级调参（时段 / 说话风格 / 精力 / 节奏护栏 都在这里面，默认收起）
         //
@@ -1170,6 +1179,9 @@ class SettingsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshers.forEach { it() }
+        // 按屏幕上真看得到的段重排编号：插件关着时 BOSS 那段整块隐藏，
+        // 不重排就会从 11 直接跳到 13。
+        (pageScroll?.getChildAt(0) as? ViewGroup)?.let { renumberSections(it) }
     }
 
     /** 顶部那排分区跳转。 */
@@ -1447,6 +1459,9 @@ class SettingsActivity : Activity() {
                     n++
                     (c.getChildAt(0) as? TextView)?.text = "%02d".format(n)
                 } else if (c is ViewGroup) {
+                    // 只有标了 skipWhenGone 的收纳盒才按显隐跳过；高级区虽然默认
+                    // 收起，编号仍要算上（展开后不能和别的段重号）。
+                    if (c.tag == "skipWhenGone" && c.visibility != View.VISIBLE) continue
                     walk(c)
                 }
             }

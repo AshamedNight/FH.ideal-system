@@ -65,7 +65,6 @@ def main() -> int:
     chk("关系阶段挂在 buildUser 里", "relationStageHint(relationStage)" in usr_body and "# 当前关系分寸" in usr_body)
     chk("ReplyFlow.decide 透传 relationStage", "relationStage: String = \"\"" in f_src and "relationStage = relationStage" in f_src)
     chk("ReplyRunner 调用 SessionStore.relationStage 并透传", "SessionStore.relationStage(" in r_src and "relationStage = relationStage" in r_src)
-    chk("MainActivity 调用 SessionStore.relationStage 并透传", ".relationStage(" in m_src and "relationStage = relationStage" in m_src)
     chk("SessionStore.observe 保留历史最大 msg_count 防重启倒退", "maxOf(prev.second, turns.size)" in s_src)
 
     # 3. 关系阶段分档逻辑自检

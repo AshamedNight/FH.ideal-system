@@ -138,13 +138,9 @@ check('pkg: String = ""' in fl and "pkg = pkg" in fl,
 check("Feature.FIXED_REPLY.appliesTo(pkg)" in fl,
       "作用域没命中时写一行日志 —— 否则用户只看到「开了不生效」，只能得出「坏了」")
 
-for rel, name, needle in (
-    ("platform/ReplyRunner.kt", "ReplyRunner（自动/连点/演示）", "pkg = profile.pkg"),
-    ("ui/MainActivity.kt", "首页手动试填", "pkg = pkg"),
-):
-    src = read(path(*rel.split("/")))
-    check(needle in src,
-          f"{name} 把真实包名传进 decide（不传 = BOSS 里开着也不生效）")
+src = read(path("platform", "ReplyRunner.kt"))
+check("pkg = profile.pkg" in src,
+      "ReplyRunner（自动/连点/演示）把真实包名传进 decide（不传 = BOSS 里开着也不生效）")
 
 print("[3] 游标独立")
 pk = seg(eng, "private fun pickFixedReply")
@@ -160,6 +156,8 @@ check('"fixedReplyLines"' in set_src,
       "设置页建了 fixedReplyLines 输入框")
 check(re.search(r'config\.fixedReplyLines\s*=\s*inputs\["fixedReplyLines"\]', set_src) is not None,
       "save() 从 inputs 写回 config（不写回 = 填完保存、重启就没了）")
+check("fixedBox.visibility = if (config.feature(Feature.FIXED_REPLY))" in set_src,
+      "插件里没开 BOSS 的固定回复库时，这一段整块隐藏（不给填了也不生效的格子）")
 
 print("[5] 摘要那一行是三态")
 check("!config.feature(Feature.FIXED_REPLY)" in set_src

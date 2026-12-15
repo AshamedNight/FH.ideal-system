@@ -248,10 +248,6 @@ def check_seams():
     need('if (outcome.reason.contains("对方还没回")) {' in rr,
          "结构 dump 必须挂「对方还没回」这个条件里，否则每次 Silent 都刷屏")
 
-    ma = strip_comments(read(MAIN_ACTIVITY))
-    need("NodeQuery.lastBubblesDump(" in ma, "试填的 Silent 分支没打结构")
-    need('if (outcome.reason.contains("对方还没回")) {' in ma,
-         "试填里结构 dump 也要挂「对方还没回」")
     return bad
 
 
