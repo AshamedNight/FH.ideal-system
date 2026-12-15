@@ -35,6 +35,11 @@ R27 hasComposer 不排除搜索输入框：#et_search 拿焦点被当成会话�
 R28 搜索输入页判据排在结果列表之后：联想页被当结果页，一直上滑不点岗位
 R29 图标组容器取最左而不是最右：点到顶栏「+」发布岗位，不是放大镜
 R30 右上角兜底取最左：点到「+」而不是最右的放大镜
+R31 详情页 JD 可见但按钮没认出时不当详情页：把详情页 #rv_list（JD）当结果列表一直上滑
+R32 searchHint 不退回搜索框文字：新版搜索栏没 #tv_search_hint 时永远读不到关键词
+R33 关键词仍要求整句相等：结果页提示带附加信息/读不到就重搜或划走
+R34 详情页按钮不认识就写进永久去重账本：该岗位以后永远不再打招呼
+R35 详情页按钮认不出 id 时没有按「立即沟通/继续沟通」文案兜底
 """
 import os
 import shutil
@@ -219,6 +224,31 @@ CASES = [
      NQ,
      "        return hits.maxByOrNull { r(it).right }",
      "        return hits.minByOrNull { r(it).left }"),
+
+    ("R31 详情页 JD 可见但按钮未认出时不当详情页（滑 JD / 换词）",
+     CAP,
+     "        if (NodeQuery.jobDetailPage(root, profile)) {",
+     "        if (false) {"),
+
+    ("R32 searchHint 不退回搜索框文字（新搜索栏读不到关键词）",
+     NQ,
+     "        return searchInputNode(root, profile)?.text?.toString()?.trim().orEmpty()",
+     '        return ""'),
+
+    ("R33 关键词仍要求整句相等（读不到提示就重搜/划走）",
+     CAP,
+     "            if (hintMatches || acceptedWithoutHint) {",
+     "            if (shownNorm == keywordNorm) {"),
+
+    ("R34 按钮文案不认识就写进永久去重账本",
+     CAP,
+     "                if (bossSearchPendingKey.isNotEmpty()) bossSearchSkipKeys.add(bossSearchPendingKey)",
+     "                bossSearchMarkDone()"),
+
+    ("R35 详情页按钮没有按文案兜底",
+     NQ,
+     '            if (t != "立即沟通" && t != "继续沟通" && t != "立即打招呼") return@collect false',
+     "            if (true) return@collect false"),
 ]
 
 

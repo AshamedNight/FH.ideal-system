@@ -2966,12 +2966,38 @@ object NodeQuery {
         return anchor
     }
 
-    /** 职位详情页底部那颗按钮（`#btn_chat`）：文案「立即沟通」/「继续沟通」。 */
+    /**
+     * 职位详情页底部那颗按钮（`#btn_chat`）：文案「立即沟通」/「继续沟通」。
+     *
+     * 配置命中不到时按**文案**兜底：屏幕下方整句等于「立即沟通 / 继续沟通 / 立即打招呼」
+     * 的可点节点。BOSS 一旦改掉 `#btn_chat` 这个 id，原判据会认不出详情页，
+     * 随后 `#rv_list`（JD 滚动容器）会被当成结果列表空滑 —— 表现就是"打开职位、划两下 JD 就走"。
+     */
     fun jobChatButton(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
-        if (profile.jobChatButton.isEmpty()) return null
+        if (profile.jobChatButton.isNotEmpty()) {
+            val hit = collect(root) { n ->
+                n.isVisibleToUser && profile.jobChatButton.any { it.matches(n) }
+            }.firstOrNull()
+            if (hit != null) return hit
+        }
+        val screen = r(root)
+        if (screen.width() <= 0 || screen.height() <= 0) return null
+        val bottomStart = screen.top + screen.height() * 72 / 100
         return collect(root) { n ->
-            n.isVisibleToUser && profile.jobChatButton.any { it.matches(n) }
-        }.firstOrNull()
+            if (!n.isVisibleToUser) return@collect false
+            val t = n.text?.toString()?.trim().orEmpty()
+            if (t != "立即沟通" && t != "继续沟通" && t != "立即打招呼") return@collect false
+            val b = r(n)
+            b.width() > 0 && b.height() > 0 && b.top >= bottomStart
+        }.maxByOrNull { r(it).bottom }
+    }
+
+    /** 这一屏是不是职位详情页（JD 正文节点可见；按钮还没加载/换 id 时也能认出来）。 */
+    fun jobDetailPage(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        if (profile.jobDetail.isEmpty()) return false
+        return collect(root) { n ->
+            n.isVisibleToUser && profile.jobDetail.any { it.matches(n) }
+        }.isNotEmpty()
     }
 
     /** 详情页 / 会话页左上角的返回按钮（`#iv_back`）—— 用它回去，不用系统返回键。 */
@@ -2992,12 +3018,21 @@ object NodeQuery {
         return clickableAnchor(hit)
     }
 
-    /** 结果页搜索条上显示的当前关键词（`#tv_search_hint`）。 */
+    /**
+     * 结果页搜索条上显示的当前关键词（`#tv_search_hint`）。
+     *
+     * 新版搜索栏把关键词留在 `#et_search`（输入框自身）里、没有 `#tv_search_hint`：
+     * 这里读不到提示节点就退回搜索输入框里的文字 —— 否则结果页必被当成"不是这个词的结果"，
+     * 要么反复点搜索框重搜、要么把岗位划走。
+     */
     fun searchHint(root: AccessibilityNodeInfo, profile: PlatformProfile): String {
-        if (profile.searchHint.isEmpty()) return ""
-        return collect(root) { n ->
-            n.isVisibleToUser && profile.searchHint.any { it.matches(n) }
-        }.firstOrNull()?.text?.toString()?.trim().orEmpty()
+        if (profile.searchHint.isNotEmpty()) {
+            val hit = collect(root) { n ->
+                n.isVisibleToUser && profile.searchHint.any { it.matches(n) }
+            }.firstOrNull()?.text?.toString()?.trim().orEmpty()
+            if (hit.isNotEmpty()) return hit
+        }
+        return searchInputNode(root, profile)?.text?.toString()?.trim().orEmpty()
     }
 
     /**

@@ -352,6 +352,8 @@ data class PlatformProfile(
      * - [jobCard]：一张职位卡片的内层锚点（点的时候往上找可点祖先）
      * - [jobTitle] / [jobCompany]：卡片上的职位名与公司名（去重指纹用）
      * - [jobChatButton]：详情页底部那一颗「立即沟通 / 继续沟通」
+     * - [jobDetail]：详情页独有的节点（如 JD 正文）—— 用于详情页按钮还没加载出来时
+     *   仍能认出"这是详情页"，**不能把详情页里的 `#rv_list` 当成结果列表去滑 JD**
      *
      * 留空 = 这个平台没有这个能力（演示走原有回复流程，不会去找搜索框）。
      */
@@ -367,6 +369,8 @@ data class PlatformProfile(
     val jobCompany: List<Selector> = emptyList(),
     val jobChatButton: List<Selector> = emptyList(),
     val jobBack: List<Selector> = emptyList(),
+    /** 职位详情页的 JD 正文节点（`#tv_description` / `#ll_textmodule`）。 */
+    val jobDetail: List<Selector> = emptyList(),
     /**
      * 消息页底部「消息」tab（BOSS `#cl_tab_3`）—— 每打 30 个招呼后切过去看回复。
      * 底部导航和「职位」tab 一样常驻在主界面。
@@ -459,6 +463,7 @@ object Profiles {
                     jobCompany = o.selectors("jobCompany"),
                     jobChatButton = o.selectors("jobChatButton"),
                     jobBack = o.selectors("jobBack"),
+                    jobDetail = o.selectors("jobDetail"),
                     messageTab = o.selectors("messageTab"),
                     convPosition = o.selectors("convPosition"),
                     convLast = o.selectors("convLast"),

@@ -331,6 +331,9 @@ class CaptureService : AccessibilityService() {
         /** 搜索提交后等结果刷新的上限：这期间同一个词不重复点提交。 */
         private const val BOSS_SEARCH_SUBMIT_WAIT_MS = 8_000L
 
+        /** 认出了详情页（JD 可见）但底部按钮还没加载/没认出来时的等待次数。 */
+        private const val BOSS_SEARCH_DETAIL_WAIT_MAX = 4
+
         /** 每打满 30 个招呼就退出搜索页，到消息页查 BOSS 回复、发固定一句、点换微信。 */
         private const val BOSS_SEARCH_REPLY_EVERY = 30
 
@@ -1592,6 +1595,10 @@ class CaptureService : AccessibilityService() {
     private var bossSearchNextGreetAt = 0L
     /** 上一个动作的冷却截止：到点前任何路径再叫 batchStep 都不许重复点同一张卡片。 */
     private var bossSearchBusyUntil = 0L
+    /** 详情节（JD）已经显示、按钮还没认出来时等了几拍。 */
+    private var bossSearchDetailTries = 0
+    /** 本场按钮文案不认识/详情页没按钮的岗位：只在本次演示跳过，不写进永久去重账本。 */
+    private val bossSearchSkipKeys = HashSet<String>()
     private var bossSearchStoreRef: BossSearchStore? = null
 
     /**
@@ -3332,6 +3339,8 @@ class CaptureService : AccessibilityService() {
         bossSearchBackTries = 0
         bossSearchNextGreetAt = 0L
         bossSearchBusyUntil = 0L
+        bossSearchDetailTries = 0
+        bossSearchSkipKeys.clear()
     }
 
     private fun bossSearchStore(): BossSearchStore =
@@ -3369,6 +3378,8 @@ class CaptureService : AccessibilityService() {
         bossSearchSwipeStreak = 0
         bossSearchUnknownTries = 0
         bossSearchEntryTries = 0
+        bossSearchDetailTries = 0
+        bossSearchSkipKeys.clear()
         scheduleBossSearch(1_500L)
     }
 
@@ -3433,10 +3444,18 @@ class CaptureService : AccessibilityService() {
         }
         val keyword = keywords[bossSearchIdx]
 
-        // 1) 职位详情页：底部有 #btn_chat
+        // 1) 职位详情页：底部有 #btn_chat（或按文案兜底认出「立即沟通/继续沟通」）
         val chatBtn = NodeQuery.jobChatButton(root, profile)
         if (chatBtn != null) {
+            bossSearchDetailTries = 0
             bossSearchOnDetail(root, profile, chatBtn)
+            return
+        }
+        // 1b) 详情页已打开（JD 正文可见）但按钮还没加载/改了 id：
+        //     必须排在结果列表之前 —— 详情页的 `#rv_list` 是 JD 滚动容器，
+        //     当成结果列表会把 JD 一屏屏刷过去再换关键词（看着像"JD 没写关键词就划走"）。
+        if (NodeQuery.jobDetailPage(root, profile)) {
+            bossSearchOnDetailWait(root, profile)
             return
         }
 
@@ -3525,6 +3544,27 @@ class CaptureService : AccessibilityService() {
         )
     }
 
+    /** 详情页 JD 已出来但底部按钮还没认出来：等它加载几拍，仍没有就跳过并返回（不滑 JD）。 */
+    private fun bossSearchOnDetailWait(root: AccessibilityNodeInfo, profile: PlatformProfile) {
+        bossSearchDetailTries++
+        if (bossSearchDetailTries <= BOSS_SEARCH_DETAIL_WAIT_MAX) {
+            scheduleBossSearch(1_200L)
+            return
+        }
+        val title = bossSearchPendingTitle.ifEmpty { "这个岗位" }
+        if (bossSearchPendingKey.isNotEmpty()) bossSearchSkipKeys.add(bossSearchPendingKey)
+        logAuto(
+            "演示：BOSS 搜索 —— 「$title」详情页等了 $BOSS_SEARCH_DETAIL_WAIT_MAX 拍也没认出" +
+                "「立即沟通/继续沟通」按钮，跳过这个岗位（只在本次跳过，不写进永久账本）；" +
+                "若经常出现请抓一份该详情页 dump 补 jobChatButton"
+        )
+        bossSearchPendingKey = ""
+        bossSearchPendingTitle = ""
+        bossSearchAwaitingGreet = false
+        bossSearchDetailTries = 0
+        bossSearchGoBack(root, profile, "详情页按钮认不出，回结果列表")
+    }
+
     /** 搜索结果页：先确认搜的是当前关键词，再逐个点开没打过招呼的岗位。 */
     private fun bossSearchOnResults(
         root: AccessibilityNodeInfo,
@@ -3537,20 +3577,30 @@ class CaptureService : AccessibilityService() {
             val elapsedSubmit = SystemClock.elapsedRealtime() - bossSearchSubmittedAt
             val justSubmitted = bossSearchSubmittedKeyword == keyword &&
                 elapsedSubmit < BOSS_SEARCH_SUBMIT_WAIT_MS
-            // 关键词提示读不到（改版/选择器失效）但刚提交过、结果列表已经出来：
-            // 按已提交处理，别在结果页反复点搜索框空转。
-            val acceptedWithoutHint = shown.isEmpty() && justSubmitted && elapsedSubmit >= 2_500L
-            if (shown == keyword || acceptedWithoutHint) {
+            // 放宽关键词核对：只要求结果页确实是这个词（提示可含附加信息），
+            // **不再卡 `shown == keyword` 整句相等**。新版搜索栏没有 #tv_search_hint 时
+            // searchHint 会退回读 #et_search；仍读不到就按"刚提交且结果页已有岗位"处理。
+            val shownNorm = shown.replace('\u00A0', ' ').trim()
+            val keywordNorm = keyword.trim()
+            val hintMatches = shownNorm.isNotEmpty() && (
+                shownNorm.equals(keywordNorm, ignoreCase = true) ||
+                    shownNorm.contains(keywordNorm, ignoreCase = true) ||
+                    keywordNorm.contains(shownNorm, ignoreCase = true)
+                )
+            val acceptedWithoutHint = shownNorm.isEmpty() && justSubmitted &&
+                elapsedSubmit >= 1_200L && cards.isNotEmpty()
+            if (hintMatches || acceptedWithoutHint) {
                 // 结果页已经显示的就是这个词（可能刚提交，也可能是用户自己搜好的）
                 bossSearchActiveKeyword = keyword
                 bossSearchSubmittedKeyword = ""
                 bossSearchSwipeStreak = 0
                 bossSearchBackTries = 0
                 bossSearchEntryTries = 0
+                bossSearchDetailTries = 0
                 logAuto(
                     "演示：BOSS 搜索 —— 结果页已经是对「$keyword」的搜索" +
-                        (if (shown == keyword) "" else "（读不到顶部关键词，按刚提交处理）") +
-                        "，开始逐个看岗位"
+                        (if (hintMatches) "" else "（读不到顶部关键词，按刚提交处理）") +
+                        "，开始逐个看岗位（不按 JD / 标题是否含关键词筛岗位）"
                 )
                 scheduleBossSearch(1_000L)
                 return
@@ -3589,9 +3639,13 @@ class CaptureService : AccessibilityService() {
         bossSearchBackTries = 0
         bossSearchUnknownTries = 0
         val store = bossSearchStore()
+        var skipped = 0
         for (card in cards) {
             val key = BossSearchStore.keyOf(card.title, card.company)
-            if (store.isDone(key)) continue
+            if (store.isDone(key) || key in bossSearchSkipKeys) {
+                skipped++
+                continue
+            }
             // 两个岗位之间隔 60~150 秒（上层 BossRunner 的节奏）：连续点「立即沟通」最像刷量
             val left = bossSearchNextGreetAt - SystemClock.elapsedRealtime()
             if (left > 0) {
@@ -3605,6 +3659,7 @@ class CaptureService : AccessibilityService() {
             bossSearchPendingKey = key
             bossSearchPendingTitle = card.title
             bossSearchAwaitingGreet = false
+            bossSearchDetailTries = 0
             bossSearchSwipeStreak = 0
             val label = card.title + if (card.company.isEmpty()) "" else "（${card.company}）"
             if (!tapNode(card.node, "岗位卡片「${card.title}」")) {
@@ -3617,6 +3672,9 @@ class CaptureService : AccessibilityService() {
         }
 
         // 这一屏没有可点的新岗位 → 上滑翻页；连续 4 屏都没有 → 换下一个关键词
+        if (skipped > 0) {
+            logAuto("演示：BOSS 搜索 —— 这一屏有 $skipped 个岗位已打过招呼/本次跳过，继续翻页")
+        }
         bossSearchSwipeStreak++
         if (bossSearchSwipeStreak > BOSS_SEARCH_SWIPE_MAX) {
             logAuto(
@@ -3750,9 +3808,17 @@ class CaptureService : AccessibilityService() {
                 scheduleBossSearch(1_200L)
             }
             else -> {
-                logAuto("演示：BOSS 搜索 —— 详情页底部按钮文案不认识：「$label」，跳过并返回结果列表")
+                // 按钮文案不认识 ≠ 打过招呼：只在本次演示跳过，**不能写进永久去重账本**
+                // （写进去以后这个岗位永远被跳过，表现就是"没几个招呼可以打"）。
+                if (bossSearchPendingKey.isNotEmpty()) bossSearchSkipKeys.add(bossSearchPendingKey)
+                logAuto(
+                    "演示：BOSS 搜索 —— 详情页底部按钮文案不认识：「$label」，本次跳过并返回结果列表" +
+                        "（不记入永久去重账本；抓一份详情页 dump 按它补 jobChatButton）"
+                )
+                bossSearchPendingKey = ""
+                bossSearchPendingTitle = ""
                 bossSearchAwaitingGreet = false
-                bossSearchMarkDone()
+                bossSearchDetailTries = 0
                 bossSearchGoBack(root, profile, "回结果列表")
             }
         }

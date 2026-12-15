@@ -6,12 +6,12 @@
 
 这两件事坏起来都不崩、也不报错：
 
-1. **限制模型调用**（Feature.BOSS_NO_MODEL，BOSS 组，默认开）
+1. **限制模型调用**（Feature.BOSS_NO_MODEL，BOSS 组，随整套默认关）
    - 它是"BOSS 里模型一次都不调"的硬闸：模型写的是陪聊风格，放进招聘场景不合适，
      BOSS 只用固定话术（开场白 / 二次招呼 / 固定回复库）。
    - 常见的错法：闸门写成单参 `feature(...)`（别的平台也被禁模型）；闸门放在
      `client.chat(...)` 之后（模型已经发出去了才拦）；固定在话术库块之前
-     （开场白/固定回复反而失效）；开关默认关（等于没限制）。
+     （开场白/固定回复反而失效）；开关默认开（整套没开却被单独打开）。
    - 走到闸门时固定话术没命中 / 库空 → 必须返回 Blocked（这一轮不回），不能静默走模型。
 
 2. **点「全开」不再关掉已经打开的 BOSS 项 / 全自动演示**
@@ -67,20 +67,31 @@ def between(text, a, b):
     return "" if j < 0 else text[i + len(a):j]
 
 
-print("[1] 插件项：BOSS 组、默认开、不是 actsForYou")
+print("[1] 插件项：BOSS 组、随整套默认关、不是 actsForYou")
 m = re.search(r"\n    BOSS_NO_MODEL\(\n(.*?)\n    \),", FEAT, re.S)
 blk = m.group(1) if m else ""
 check(bool(blk), "Features.kt 里有 BOSS_NO_MODEL 项")
 check('"boss_no_model"' in blk and "FeatureGroup.BOSS" in blk,
       "id 是 boss_no_model 且属于 BOSS 组（id 发布后不可改）")
-check("onByDefault = true" in blk,
-      "显式 onByDefault = true —— 限制默认开，BOSS 默认不调聊天模型")
+check("onByDefault = false" in blk,
+      "显式 onByDefault = false —— 属于 BOSS 整套，新装默认关")
 check("actsForYou" not in blk,
       "不是 actsForYou —— 它只是关掉模型，不会替用户对外做动作")
-check("除「限制模型调用」默认开着外" in FEAT and "com.hpbr.bosszhipin" in FEAT,
-      "组说明写明只对 BOSS 生效、限制默认开（界面文案不骗人）")
+check("默认全关" in FEAT and "com.hpbr.bosszhipin" in FEAT and "一个总开关" in FEAT,
+      "组说明写明只对 BOSS 生效、整套默认全关、插件页一个总开关")
 check("Preset.ALL -> !f.actsForYou" in FEAT,
       "「全开」仍不顺手打开 actsForYou 项（默认关的危险项不能被预设打开）")
+check("if (g == FeatureGroup.BOSS) root.addView(groupCard(g, items))" in PLUG
+      and "else root.addView(featureCard(it))" in PLUG,
+      "插件页 BOSS 组只画一个整套开关卡（不再让人挨个点）")
+gc = between(PLUG, "private fun groupCard", "private fun featureCard")
+check("val onCount = items.count { Features.isOn(this, it) }" in gc
+      and "val allOn = onCount == items.size" in gc
+      and "val target = !allOn" in gc
+      and "Features.setGroup(this@PluginsActivity, g, target)" in gc,
+      "总开关：按整组全开/未全开取反，一次 setGroup 开关整套")
+check("部分开" in gc and "onCount > 0" in gc,
+      "部分开着时显示「部分开」，点一下补齐成整套开")
 
 print("\n[2] 引擎硬闸：固定话术之后、模型调用之前、按平台算")
 i_pick = ENG.find("pickFixedReply(fixed, peer, echo)")
@@ -124,8 +135,12 @@ check('"BOSS 限制" to modelGuard' in SET,
       "摘要列表里真的有「BOSS 限制」这一行")
 
 print("\n[4] 「全开」不再关掉已经打开的 BOSS / 演示")
-check(re.search(r"fun presetKeeps\(p: Preset, f: Feature\): Boolean =\s*p == Preset\.ALL && f\.actsForYou", FEAT) is not None,
-      "presetKeeps 只对 Preset.ALL 的 actsForYou 项生效（其它档仍收起来）")
+check("fun setGroup(ctx: Context, group: FeatureGroup, on: Boolean)" in FEAT
+      and "Feature.values().filter { it.group == group }.forEach { set(ctx, it, on) }" in FEAT,
+      "Features.setGroup 一次开关整组（插件页 BOSS 总开关走这里）")
+check(re.search(r"fun presetKeeps\(p: Preset, f: Feature\): Boolean =\s*\n?\s*p == Preset\.ALL && \(f\.actsForYou \|\| f\.group == FeatureGroup\.BOSS\)",
+                FEAT) is not None,
+      "presetKeeps 对 Preset.ALL 同时保留 actsForYou 与整个 BOSS 组（不会只开 BOSS 的半个）")
 ap = between(FEAT, "fun applyPreset", "fun reset")
 check("val before = cache ?: load(ctx)" in ap,
       "applyPreset 先取当前开关状态（不取 = 没东西可保留）")
@@ -147,7 +162,7 @@ ALL_ITEMS = [
     # (name, group, on_by_default, acts_for_user)
     ("greeting", "REPLY", True, False),
     ("demo", "DEBUG", False, True),
-    ("boss_no_model", "BOSS", True, False),
+    ("boss_no_model", "BOSS", False, False),
     ("fixed_reply", "BOSS", False, False),
     ("exchange_ask", "BOSS", False, True),
     ("exchange_accept", "BOSS", False, True),
@@ -163,20 +178,20 @@ def preset_on(p, name, group, on_default, acts):
     return not acts
 
 
-def preset_keeps(p, acts):
-    return p == "ALL" and acts
+def preset_keeps(p, acts, group):
+    return p == "ALL" and (acts or group == "BOSS")
 
 
 def apply(state, p):
     out = {}
     for name, group, on_default, acts in ALL_ITEMS:
-        out[name] = state.get(name, on_default) if preset_keeps(p, acts) \
+        out[name] = state.get(name, on_default) if preset_keeps(p, acts, group) \
             else preset_on(p, name, group, on_default, acts)
     return out
 
 
 def matches(state, p):
-    return all(preset_keeps(p, acts) or state.get(name, on_default) == preset_on(p, name, group, on_default, acts)
+    return all(preset_keeps(p, acts, group) or state.get(name, on_default) == preset_on(p, name, group, on_default, acts)
                for name, group, on_default, acts in ALL_ITEMS)
 
 
@@ -187,12 +202,16 @@ check(after_all["demo"] is True and after_all["boss_search"] is True,
       "复刻：已打开的演示、搜索并打招呼点「全开」后仍保持打开")
 check(after_all["exchange_accept"] is False and after_all["exchange_ask"] is False,
       "复刻：关着的危险项点「全开」不会被打开（底线还在）")
-check(after_all["greeting"] is True and after_all["fixed_reply"] is True,
+check(after_all["greeting"] is True,
       "复刻：普通项点「全开」照常打开")
+check(after_all["fixed_reply"] is False and after_all["boss_no_model"] is True,
+      "复刻：BOSS 整套保持原样（「全开」不单独开关其中半个）")
 check(matches(after_all, "ALL"), "复刻：此时「全开」高亮成立（不会被判成自己调过的配置）")
 after_daily = apply(after_all, "DAILY")
 check(all(after_daily[k] is False for k in DANGER),
       "复刻：点「日常」仍把危险项全部收起来（演示/换微信/搜索都关）")
+check(after_daily["fixed_reply"] is False and after_daily["boss_no_model"] is False,
+      "复刻：「日常」不会顺手打开 BOSS 整套里的任何一项")
 after_min = apply(after_all, "MINIMAL")
 check(after_min["greeting"] is True and after_min["boss_no_model"] is False,
       "复刻：「基础」只留三样，其余（含限制项）关掉")

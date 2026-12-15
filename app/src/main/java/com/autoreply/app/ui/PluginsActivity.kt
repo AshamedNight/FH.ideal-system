@@ -151,7 +151,11 @@ class PluginsActivity : Activity() {
                 setTextColor(getColor(R.color.ink_faint))
                 setPadding(0, 0, 0, dp(2))
             })
-            items.forEach { root.addView(featureCard(it)) }
+            items.forEach {
+                // BOSS 组是一整套：插件页只画一个总开关，点开就全部启动（不再挨个点）。
+                if (g == FeatureGroup.BOSS) root.addView(groupCard(g, items))
+                else root.addView(featureCard(it))
+            }
         }
 
         // ---- 核心（不可关）----
@@ -188,6 +192,90 @@ class PluginsActivity : Activity() {
         })
 
         scroll.post { scroll.scrollTo(0, keepY) }
+    }
+
+    /**
+     * 一整组共用一个开关（目前只有 BOSS 直聘）。
+     *
+     * 组内各项仍保留独立枚举/id（运行时的闸门一项都少不得），但界面上不再让人
+     * 逐个点：点一下整组开，再点一下整组关。部分开着时也按"没全开"处理，
+     * 点一下补齐成整套开。
+     */
+    private fun groupCard(g: FeatureGroup, items: List<Feature>): View {
+        val onCount = items.count { Features.isOn(this, it) }
+        val allOn = onCount == items.size
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, dp(12))
+            isClickable = true
+            setOnClickListener {
+                val target = !allOn
+                Features.setGroup(this@PluginsActivity, g, target)
+                toast(
+                    if (target) "已开启「${g.label}」整套：${items.size} 项全部启动"
+                    else "已关闭「${g.label}」整套：${items.size} 项全部关闭"
+                )
+                render()
+            }
+        }
+
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(TextView(this).apply {
+            text = "${g.label}（整套开关）"
+            textSize = 15f
+            setTextColor(getColor(if (allOn) R.color.ink else R.color.ink_faint))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        head.addView(chip(
+            when {
+                allOn -> "已开"
+                onCount > 0 -> "部分开"
+                else -> "关掉"
+            },
+            allOn,
+            when {
+                allOn -> getColor(R.color.chip_on_text)
+                onCount > 0 -> getColor(R.color.warn)
+                else -> getColor(R.color.ink_soft)
+            },
+        ) { /* 整行已经处理点击，这里只是视觉 */ }.apply {
+            setOnClickListener(null)
+            isClickable = false
+        })
+        card.addView(head)
+
+        card.addView(TextView(this).apply {
+            text = "点一下整套一起启动：${items.joinToString("、") { it.title }}（共 ${items.size} 项）。"
+            textSize = 12f
+            setTextColor(getColor(R.color.ink_soft))
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(0, dp(6), 0, 0)
+        })
+        if (!allOn) {
+            card.addView(TextView(this).apply {
+                text = if (onCount > 0) {
+                    "现在只开着 $onCount/${items.size} 项；再点一下会把剩下的也全部打开。"
+                } else {
+                    "关掉后：" + g.note
+                }
+                textSize = 11f
+                setTextColor(
+                    if (onCount > 0) getColor(R.color.warn) else getColor(R.color.ink_faint)
+                )
+                setLineSpacing(dp(3).toFloat(), 1f)
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+        card.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)
+            ).apply { topMargin = dp(12) }
+            setBackgroundColor(getColor(R.color.rule))
+        })
+        return card
     }
 
     /**

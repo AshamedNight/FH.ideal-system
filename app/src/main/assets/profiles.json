@@ -885,6 +885,20 @@
         "value": "iv_back_ai"
       }
     ],
+    "jobDetail": [
+      {
+        "by": "viewId",
+        "value": "tv_description"
+      },
+      {
+        "by": "viewId",
+        "value": "ll_textmodule"
+      },
+      {
+        "by": "viewId",
+        "value": "tv_job_name"
+      }
+    ],
     "send": [],
     "messageTab": [
       {

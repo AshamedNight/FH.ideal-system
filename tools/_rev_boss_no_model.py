@@ -7,7 +7,7 @@
 B1  限制开关改成单参 feature()：别的平台也禁止调模型
 B2  限制开关条件写死 false：BOSS 里模型照调不误
 B3  限制闸门不返回 Blocked：拦下却继续走到 client.chat
-B4  限制开关默认关：等于没做限制
+B4  限制开关默认开：整套没开却单独打开
 B5  限制开关标成 actsForYou：预设/语义都变成"替你出手"
 B6  设置页库空提示不按限制开关分叉：开着限制仍说"仍走模型"
 B7  设置页摘要没有「BOSS 限制」行：用户看不到模型被关
@@ -17,6 +17,8 @@ B10 presetKeeps 条件写错（永远保留 / 永远不保留）
 B11 presetMatches 没排除保留项：全开时高亮不成立
 B12 插件页高亮不用 presetMatches：全开显示成"自己调过的配置"
 B13 presetKeeps 对「日常」也保留：日常档再也关不掉演示
+B14 setGroup 不逐项写入：BOSS 总开关点了只改 UI 不生效
+B15 BOSS 组仍按逐项卡片画：没有收成一个总开关
 """
 import os
 import shutil
@@ -57,23 +59,23 @@ CASES = [
      "        if (config.featureOn(Feature.BOSS_NO_MODEL, pkg)) {\n"
      "            if (false) return Result.Blocked(\n"),
 
-    ("B4 限制开关默认关（等于没做限制）",
+    ("B4 限制开关默认开（整套没开却单独打开）",
      FEAT,
      '        "BOSS 里也允许调模型写聊天回复 —— 当前的模型是陪聊风格，放在招聘场景里并不合适。",\n'
-     "        onByDefault = true,\n"
+     "        onByDefault = false,\n"
      "    ),\n"
      "    FIXED_REPLY(",
      '        "BOSS 里也允许调模型写聊天回复 —— 当前的模型是陪聊风格，放在招聘场景里并不合适。",\n'
-     "        onByDefault = false,\n"
+     "        onByDefault = true,\n"
      "    ),\n"
      "    FIXED_REPLY("),
 
     ("B5 限制开关标成 actsForYou（预设语义变成替你出手）",
      FEAT,
-     "        onByDefault = true,\n"
+     "        onByDefault = false,\n"
      "    ),\n"
      "    FIXED_REPLY(",
-     "        onByDefault = true,\n"
+     "        onByDefault = false,\n"
      "        actsForYou = true,\n"
      "    ),\n"
      "    FIXED_REPLY("),
@@ -102,7 +104,8 @@ CASES = [
 
     ("B10 presetKeeps 条件写错（永远不保留）",
      FEAT,
-     "    fun presetKeeps(p: Preset, f: Feature): Boolean = p == Preset.ALL && f.actsForYou\n",
+     "    fun presetKeeps(p: Preset, f: Feature): Boolean =\n"
+     "        p == Preset.ALL && (f.actsForYou || f.group == FeatureGroup.BOSS)\n",
      "    fun presetKeeps(p: Preset, f: Feature): Boolean = p == Preset.ALL && false\n"),
 
     ("B11 presetMatches 没排除保留项（全开不高亮）",
@@ -117,8 +120,19 @@ CASES = [
 
     ("B13 presetKeeps 对「日常」也保留（日常关不掉演示）",
      FEAT,
-     "    fun presetKeeps(p: Preset, f: Feature): Boolean = p == Preset.ALL && f.actsForYou\n",
+     "    fun presetKeeps(p: Preset, f: Feature): Boolean =\n"
+     "        p == Preset.ALL && (f.actsForYou || f.group == FeatureGroup.BOSS)\n",
      "    fun presetKeeps(p: Preset, f: Feature): Boolean = p != Preset.MINIMAL && f.actsForYou\n"),
+
+    ("B14 setGroup 不逐项写入（总开关点了不生效）",
+     FEAT,
+     "        Feature.values().filter { it.group == group }.forEach { set(ctx, it, on) }",
+     "        Feature.values().filter { it.group == group }.forEach { }"),
+
+    ("B15 BOSS 组仍按逐项卡片画（没做成一个总开关）",
+     PLUG,
+     "                if (g == FeatureGroup.BOSS) root.addView(groupCard(g, items))",
+     "                if (false) root.addView(groupCard(g, items))"),
 ]
 
 

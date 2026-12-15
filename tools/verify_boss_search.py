@@ -143,7 +143,7 @@ print("\n[4] 选择器：PlatformProfile 字段、解析、profiles.json 值")
 # ---------------------------------------------------------------------------
 SEL_FIELDS = ["searchEntry", "searchHint", "searchTab", "searchInput", "searchSubmit",
               "jobList", "jobCard", "jobTitle", "jobCompany", "jobChatButton",
-              "messageTab", "convPosition", "convLast", "convStatus"]
+              "jobDetail", "messageTab", "convPosition", "convLast", "convStatus"]
 for f in SEL_FIELDS:
     check(re.search(rf"val {f}: List<Selector>", sel) is not None,
           f"PlatformProfile 有 {f}")
@@ -177,6 +177,8 @@ check("tv_position_name" in vals("jobTitle"), "jobTitle 是 #tv_position_name")
 check("tv_company_name" in vals("jobCompany"), "jobCompany 是 #tv_company_name")
 check("btn_chat" in vals("jobChatButton"),
       "jobChatButton 是详情页底部 #btn_chat（「立即沟通/继续沟通」）")
+check("tv_description" in vals("jobDetail") and "ll_textmodule" in vals("jobDetail"),
+      "jobDetail 认详情页 JD 正文（#tv_description / #ll_textmodule）")
 check("iv_back" in vals("jobBack") and "iv_back_ai" in vals("jobBack"),
       "jobBack 认详情页/会话页 #iv_back 和搜索页 #iv_back_ai（返回不用系统全局返回键）")
 check("et_search" in vals("searchInput") and "tv_search" in vals("searchSubmit"),
@@ -215,6 +217,14 @@ check("profile.jobCard.any { it.matches(cur) }" in jco and "if (from.isClickable
 jcb = fn_body(nq, "jobChatButton")
 check("profile.jobChatButton.any { it.matches(n) }" in jcb,
       "jobChatButton 按配置找 #btn_chat")
+check('t != "立即沟通" && t != "继续沟通"' in jcb and "bottomStart" in jcb,
+      "jobChatButton 认不出 id 时按「立即沟通/继续沟通」文案兜底（改 id 也不把 JD 当结果页滑走）")
+jdp = fn_body(nq, "jobDetailPage")
+check("profile.jobDetail" in jdp and "isVisibleToUser" in jdp,
+      "jobDetailPage 用 JD 正文节点认出详情页")
+shint = fn_body(nq, "searchHint")
+check("searchInputNode(root, profile)?.text" in shint,
+      "searchHint 读不到 #tv_search_hint 时退回搜索框 #et_search 里的词")
 jbk = fn_body(nq, "jobBackNode")
 check("profile.jobBack.any { it.matches(n) }" in jbk and "clickableAnchor(hit)" in jbk,
       "jobBackNode 按配置找可见的 #iv_back")
@@ -344,8 +354,13 @@ check("bossSearchGreeted >= demoLimit" in bs and "stopDemo(" in bs,
 check("bossSearchIdx >= keywords.size" in bs, "所有关键词搜完就停")
 check("NodeQuery.jobChatButton" in bs and "NodeQuery.hasComposer" in bs
       and "NodeQuery.jobList" in bs and "NodeQuery.searchInputNode" in bs
-      and "NodeQuery.searchEntryNode" in bs and "NodeQuery.searchTabNode" in bs,
-      "搜索主循环的每一屏判据都接上了")
+      and "NodeQuery.searchEntryNode" in bs and "NodeQuery.searchTabNode" in bs
+      and "NodeQuery.jobDetailPage" in bs and "bossSearchOnDetailWait(" in bs,
+      "搜索主循环的每一屏判据都接上了（含详情页 JD 可见但按钮未认出）")
+i_detail = bs.find("NodeQuery.jobDetailPage(root, profile)")
+i_reslist = bs.find("if (list != null || cards.isNotEmpty())")
+check(0 < i_detail < i_reslist,
+      "详情页判据排在结果列表之前（详情页 #rv_list 是 JD 滚动容器，不能当结果列表滑）")
 i_in = bs.find("NodeQuery.searchInputNode(root, profile)")
 i_jl = bs.find("NodeQuery.jobList(root, profile)")
 check("input != null && cards.isEmpty()" in bs and 0 <= i_in < i_jl,
@@ -355,17 +370,26 @@ check("bossSearchEntryTries > BOSS_SEARCH_ENTRY_MAX" in bs
       and "BOSS_SEARCH_ENTRY_MAX = 4" in cap,
       "点搜索入口/职位 tab 有次数上限（点了没反应不会原地无限点）")
 
-res = fn_body(cap, "bossSearchOnResults", 6000)
-check("store.isDone(key)" in res and "bossSearchStore()" in res,
-      "点卡片前查落盘去重账本（不查就会重复打招呼）")
+res = fn_body(cap, "bossSearchOnResults", 7000)
+check("store.isDone(key) || key in bossSearchSkipKeys" in res and "bossSearchStore()" in res,
+      "点卡片前查落盘去重账本 + 本场跳过集（不查就会重复打招呼）")
+loop = between(res, "for (card in cards)", "if (skipped > 0)", "cards")
+check("tv_digest" not in loop and "contains(keyword" not in loop
+      and "title.contains" not in loop and "company.contains" not in loop,
+      "卡片循环不按 JD / 标题 / 公司是否含关键词过滤岗位（结果页可见岗位都打招呼）")
 check("bossSearchNextGreetAt" in res and "BOSS_SEARCH_GAP_MIN_MS" in res,
       "结果页点下一张卡片前先等 60~150 秒间隔")
 check("bossSearchSwipeStreak > BOSS_SEARCH_SWIPE_MAX" in res
       and "bossSearchAdvanceKeyword()" in res,
       "连续 4 屏没有新岗位就换下一个关键词")
 check("bossSearchEntryTries > BOSS_SEARCH_ENTRY_MAX" in res
-      and "acceptedWithoutHint" in res,
-      "结果页有入口重试上限；读不到顶部关键词时按刚提交兜底，不在结果页空转")
+      and "if (hintMatches || acceptedWithoutHint) {" in res
+      and "shownNorm.contains(keywordNorm" in res and "cards.isNotEmpty()" in res,
+      "结果页有入口重试上限；关键词核对放宽（提示可含附加信息/读不到时按刚提交+有岗位兜底）")
+det_wait = fn_body(cap, "bossSearchOnDetailWait", 1800)
+check("BOSS_SEARCH_DETAIL_WAIT_MAX" in det_wait and "bossSearchSkipKeys.add(bossSearchPendingKey)" in det_wait
+      and "bossSearchGoBack(" in det_wait and "scrollJobList" not in det_wait,
+      "详情页按钮一直没认出时等几拍后跳过返回（绝不滑 JD / 换关键词）")
 check("NodeQuery.scrollJobList(target)" in res and "TextWriter.swipeUpIn(this, target)" in res,
       "翻页先 ACTION_SCROLL_FORWARD，滑不动再手势上滑")
 
@@ -395,6 +419,10 @@ check("bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0" in imm
       "每打满 30 个招呼就进入「退出搜索页查回复」阶段")
 check("bossReplyGreetedTitles.add(bossSearchPendingTitle)" in imm,
       "打招呼时记下岗位名（查回复时按消息行「公司 | 职位」认回会话）")
+else_blk = between(det, "else ->", "}", "else")
+check('bossSearchSkipKeys.add(bossSearchPendingKey)' in else_blk
+      and "bossSearchMarkDone()" not in else_blk,
+      "按钮文案不认识只在本次跳过，不写进永久去重账本（否则该岗位以后永远不再打）")
 check("bossSearchNextGreetAt = now + BOSS_SEARCH_GAP_MIN_MS" in det,
       "每个岗位之间排 60~150 秒随机间隔")
 
