@@ -910,6 +910,52 @@ class SettingsActivity : Activity() {
             fixedBox.visibility = if (config.feature(Feature.FIXED_REPLY)) View.VISIBLE else View.GONE
         }
 
+        // ---- BOSS 搜索并打招呼 ----
+        //
+        // 同固定回复那段的写法：**这一页没有开关**，开不开在插件页的「搜索并打招呼」
+        //（出厂关、actsForYou，只对 BOSS 直聘生效）。没开时整段不出现 ——
+        // 不给一个填了也不生效的格子占屏。
+        val bossSearchBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "skipWhenGone"
+        }
+        bossSearchBox.addView(section("BOSS 搜索并打招呼"))
+        bossSearchBox.addView(
+            note(
+                "插件页开启「搜索并打招呼」后，点首页「演示」会先在 BOSS 里逐词搜索，" +
+                    "再在结果页把岗位挨个点开：底部是「立即沟通」就点它打招呼，" +
+                    "「继续沟通」说明已打过、跳过；一个词翻到底自动换下一个词。\n" +
+                    "一行一个关键词（也认逗号分隔），按顺序搜；留空则演示照旧只回未读会话。\n" +
+                    "只对 BOSS 直聘（com.hpbr.bosszhipin）生效：其他平台开着也不会动搜索。\n" +
+                    "节奏沿用手机端老项目：每个岗位间隔 60~150 秒随机，已打过招呼的岗位" +
+                    "（按职位+公司记）以后不会再点。"
+            )
+        )
+        bossSearchBox.addView(
+            liveStatus {
+                if (config.bossSearchKeywords.isEmpty()) {
+                    "「搜索并打招呼」开着，但下面一个关键词都没填 —— 演示仍按普通模式跑。" to true
+                } else {
+                    null
+                }
+            }
+        )
+        bossSearchBox.addView(
+            field(
+                "bossSearchKeywords", "搜索关键词（一行一个，留空则不搜索）",
+                config.bossSearchKeywords.joinToString("\n"),
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+                singleLine = false,
+            )
+        )
+        bossSearchBox.addView(action("全屏编辑 BOSS 搜索关键词") {
+            fullScreenEdit("bossSearchKeywords", "BOSS 搜索关键词 · 一行一个")
+        })
+        root.addView(bossSearchBox)
+        refreshers.add {
+            bossSearchBox.visibility = if (config.feature(Feature.BOSS_SEARCH)) View.VISIBLE else View.GONE
+        }
+
         // 人设整份挪进「话术管理」了（2026-11-26）。
         //
         // 原来这里有两个大输入框：一段自由文本 + 一个 JSON 框。它们和话术管理页改的
@@ -1277,6 +1323,8 @@ class SettingsActivity : Activity() {
             .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
         config.fixedReplyLines = inputs["fixedReplyLines"]?.text?.toString().orEmpty()
             .split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        config.bossSearchKeywords = inputs["bossSearchKeywords"]?.text?.toString().orEmpty()
+            .split('\n', ',', '，').map { it.trim() }.filter { it.isNotEmpty() }
         // 分发模式下这三个 field 根本没建，textOf 会返回空串。
         // 写进去虽不影响 getter（它优先返回内置值），但会污染 sp ——
         // 万一哪天关掉分发模式，开发版就变成一套空配置。所以只在非分发版写。
@@ -1899,6 +1947,13 @@ class SettingsActivity : Activity() {
             config.fixedReplyLines.isEmpty() -> "插件里开着但库空（走模型）"
             else -> "${config.fixedReplyLines.size} 条轮换"
         }
+        // 同固定回复那行：三态写清（插件关着 / 开着但关键词空 / N 个词），
+        // 只写「N 个」会让关着插件的人以为演示会去搜。
+        val bossSearch = when {
+            !config.feature(Feature.BOSS_SEARCH) -> "插件里关着"
+            config.bossSearchKeywords.isEmpty() -> "插件里开着但关键词空"
+            else -> "${config.bossSearchKeywords.size} 个关键词"
+        }
         // 插件这一行是"为什么某些设置看起来没生效"的索引：
         // 一次看到关着哪几项，不用两页对照。
         val offFeatures = Feature.values().filter { !config.feature(it) }
@@ -1916,6 +1971,7 @@ class SettingsActivity : Activity() {
             "开场白" to greet,
             "二次招呼" to rejoinGreet,
             "固定回复" to fixedReply,
+            "BOSS 搜索" to bossSearch,
             "插件" to plugins,
         )
     }

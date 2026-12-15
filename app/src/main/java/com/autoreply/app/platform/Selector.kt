@@ -337,6 +337,36 @@ data class PlatformProfile(
      * 少了它，「同意」这种通用文案会命中别处的按钮。
      */
     val exchangeAcceptHint: List<String> = emptyList(),
+
+    /**
+     * BOSS「搜索并打招呼」用的选择器（全部来自 2026-11-13 搜索结果/详情页 dump，
+     * 见上层仓库 dump.txt / dump-detail.txt）：
+     *
+     * - [searchEntry]：结果页/职位页顶部那个可点的搜索条（点开才进输入页）
+     * - [searchHint]：搜索条上显示的当前关键词（`#tv_search_hint`）
+     * - [searchTab]：底部导航的「职位」tab（从消息页切回职位页）
+     * - [searchInput]：搜索输入页的 EditText（**未抓到该页 dump，留空走通用判据**）
+     * - [searchInputIgnore]：通用判据要避开的提示词（消息页那个「搜索联系人」的框不能当成职位搜索）
+     * - [searchSubmit]：搜索页的「搜索」按钮（留空走「文案整句等于搜索」/ 键盘搜索兜底）
+     * - [jobList]：职位结果列表容器
+     * - [jobCard]：一张职位卡片的内层锚点（点的时候往上找可点祖先）
+     * - [jobTitle] / [jobCompany]：卡片上的职位名与公司名（去重指纹用）
+     * - [jobChatButton]：详情页底部那一颗「立即沟通 / 继续沟通」
+     *
+     * 留空 = 这个平台没有这个能力（演示走原有回复流程，不会去找搜索框）。
+     */
+    val searchEntry: List<Selector> = emptyList(),
+    val searchHint: List<Selector> = emptyList(),
+    val searchTab: List<Selector> = emptyList(),
+    val searchInput: List<Selector> = emptyList(),
+    val searchInputIgnore: List<String> = emptyList(),
+    val searchSubmit: List<Selector> = emptyList(),
+    val jobList: List<Selector> = emptyList(),
+    val jobCard: List<Selector> = emptyList(),
+    val jobTitle: List<Selector> = emptyList(),
+    val jobCompany: List<Selector> = emptyList(),
+    val jobChatButton: List<Selector> = emptyList(),
+    val jobBack: List<Selector> = emptyList(),
 ) {
     val isConfigured: Boolean
         get() = input.isNotEmpty() || message.isNotEmpty() || clipboardPreferred || readFallback
@@ -408,6 +438,18 @@ object Profiles {
                     exchangeConfirmHint = o.strings("exchangeConfirmHint"),
                     exchangeAccept = o.selectors("exchangeAccept"),
                     exchangeAcceptHint = o.strings("exchangeAcceptHint"),
+                    searchEntry = o.selectors("searchEntry"),
+                    searchHint = o.selectors("searchHint"),
+                    searchTab = o.selectors("searchTab"),
+                    searchInput = o.selectors("searchInput"),
+                    searchInputIgnore = o.strings("searchInputIgnore"),
+                    searchSubmit = o.selectors("searchSubmit"),
+                    jobList = o.selectors("jobList"),
+                    jobCard = o.selectors("jobCard"),
+                    jobTitle = o.selectors("jobTitle"),
+                    jobCompany = o.selectors("jobCompany"),
+                    jobChatButton = o.selectors("jobChatButton"),
+                    jobBack = o.selectors("jobBack"),
                 )
             }
         } catch (e: Exception) {

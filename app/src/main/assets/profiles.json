@@ -802,6 +802,69 @@
     "exchangeAcceptHint": [
       "我想要和您交换微信"
     ],
-"send": []
+    "_searchNote": "**BOSS 搜索并打招呼**（2026-11-13 搜索结果页 dump.txt / 职位详情页 dump-detail.txt，1080x2373，分屏在右半屏 +857）：\n- 结果页顶部搜索条：#fl_search_input_container > #clShowNormal > #constraintLayout_search_input（可点）> #tv_search_hint（当前关键词）；点它进搜索输入页。\n- 结果列表：#recyclerView_list，卡片是它的直接子 LinearLayout（可点），卡片里有 #boss_job_card_view / #view_job_card / #tv_position_name / #tv_company_name / #iv_improper（举报，绝不能点到）。半截卡片要点之前按「底边不超过列表底边」过滤。\n- 详情页：#btn_chat 一个 id 两种文案——含「立即」= 没打过招呼，点它；含「继续」= 已沟通过，跳过并返回。\n- 底部导航（消息列表 dump）：#cl_tab_1「职位」/ #cl_tab_2「发现」/ #cl_tab_3「消息」/ #cl_tab_4「我的」——从消息页切回职位页用。\n- **搜索输入页没有 dump**：searchInput / searchSubmit 留空，走通用判据（可编辑节点，排除 #editText_with_scrollbar 聊天框与「搜索联系人/聊天记录」的消息搜索框；提交按文案「搜索」或键盘搜索键）。哪天真机抓一份搜索输入页，按它补齐这两项即可。\n- 筛选条 #recyclerview_filter_new / #recyclerView_lable_filter 也是 RecyclerView，但**不是岗位列表**（认准 #recyclerView_list）。",
+    "searchEntry": [
+      {
+        "by": "viewId",
+        "value": "constraintLayout_search_input"
+      },
+      {
+        "by": "viewId",
+        "value": "fl_search_input_container"
+      }
+    ],
+    "searchHint": [
+      {
+        "by": "viewId",
+        "value": "tv_search_hint"
+      }
+    ],
+    "searchTab": [
+      {
+        "by": "viewId",
+        "value": "cl_tab_1"
+      }
+    ],
+    "searchInputIgnore": [
+      "搜索联系人",
+      "聊天记录"
+    ],
+    "jobList": [
+      {
+        "by": "viewId",
+        "value": "recyclerView_list"
+      }
+    ],
+    "jobCard": [
+      {
+        "by": "viewId",
+        "value": "boss_job_card_view"
+      }
+    ],
+    "jobTitle": [
+      {
+        "by": "viewId",
+        "value": "tv_position_name"
+      }
+    ],
+    "jobCompany": [
+      {
+        "by": "viewId",
+        "value": "tv_company_name"
+      }
+    ],
+    "jobChatButton": [
+      {
+        "by": "viewId",
+        "value": "btn_chat"
+      }
+    ],
+    "jobBack": [
+      {
+        "by": "viewId",
+        "value": "iv_back"
+      }
+    ],
+    "send": []
   }
 }

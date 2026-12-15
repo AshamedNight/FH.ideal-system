@@ -2871,4 +2871,244 @@ object NodeQuery {
         }
         return false
     }
+
+    // ---- BOSS 搜索并打招呼 ----
+    //
+    // 选择器全部来自 2026-11-13 真机 dump（上层仓库 dump.txt 搜索结果页 /
+    // dump-detail.txt 职位详情页；底部 tab 来自 dumps/boss消息列表.txt）。
+    // **搜索输入页没抓到 dump**：那里走通用判据（可见可编辑节点，排掉聊天输入框
+    // 和消息页那个「搜索联系人」的框），提交按文案整句「搜索」或键盘搜索键兜底。
+
+    /** 结果页里的一张职位卡片。 */
+    data class JobCard(
+        val title: String,
+        val company: String,
+        /** 已往上找到的可点祖先：点它才是点开这张卡片。 */
+        val node: AccessibilityNodeInfo,
+    )
+
+    fun jobList(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.jobList.isEmpty()) return null
+        return collect(root) { n -> n.isVisibleToUser && profile.jobList.any { it.matches(n) } }
+            .firstOrNull()
+    }
+
+    /**
+     * 这一屏**完整露出来**的职位卡片（按屏幕从上到下）。
+     *
+     * 两条过滤不能省（上层 BossRunner 真机踩过）：
+     *   · 只看 [PlatformProfile.jobTitle] 命中且可见的节点 —— 空卡片、骨架卡片跳过；
+     *   · 卡片底边不得超过列表底边 —— 半截卡片的中心可能落在 `#iv_improper`（举报）
+     *     或者下一屏别的内容上；点歪到举报不可撤销。
+     */
+    fun jobCards(root: AccessibilityNodeInfo, profile: PlatformProfile): List<JobCard> {
+        if (profile.jobTitle.isEmpty()) return emptyList()
+        val list = jobList(root, profile)
+        val listRect = r(list ?: root)
+        val titles = collect(root) { n ->
+            n.isVisibleToUser && profile.jobTitle.any { it.matches(n) }
+        }
+        val out = ArrayList<JobCard>()
+        val seen = HashSet<String>()
+        for (titleNode in titles) {
+            val title = titleNode.text?.toString()?.trim().orEmpty()
+            if (title.isEmpty()) continue
+            val tb = r(titleNode)
+            if (tb.width() <= 0 || tb.height() <= 0) continue
+            if (tb.top < listRect.top || tb.bottom > listRect.bottom) continue
+            val card = jobCardOf(titleNode, profile) ?: continue
+            val cb = r(card)
+            if (!card.isVisibleToUser || cb.width() <= 0 || cb.height() <= 0) continue
+            if (cb.top < listRect.top || cb.bottom > listRect.bottom) continue
+            val company = profile.jobCompany.firstNotNullOfOrNull { sel ->
+                collect(card, maxDepth = 10) { sel.matches(it) }
+                    .firstOrNull()?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            }.orEmpty()
+            val key = "$title\u241F$company"
+            if (!seen.add(key)) continue
+            out.add(JobCard(title, company, card))
+        }
+        return out
+    }
+
+    /** 从职位名往上找到「卡片锚点」，再往上找尺寸正常的可点祖先。 */
+    private fun jobCardOf(
+        titleNode: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+    ): AccessibilityNodeInfo? {
+        var cur: AccessibilityNodeInfo? = titleNode
+        var anchor: AccessibilityNodeInfo? = null
+        var depth = 0
+        while (cur != null && depth <= 8) {
+            if (profile.jobCard.any { it.matches(cur) }) {
+                anchor = cur
+                break
+            }
+            cur = cur.parent
+            depth++
+        }
+        var from: AccessibilityNodeInfo? = anchor ?: titleNode
+        depth = 0
+        while (from != null && depth <= 8) {
+            if (from.isClickable) {
+                val b = r(from)
+                if (b.width() > 0 && b.height() > 0) return from
+            }
+            from = from.parent
+            depth++
+        }
+        return anchor
+    }
+
+    /** 职位详情页底部那颗按钮（`#btn_chat`）：文案「立即沟通」/「继续沟通」。 */
+    fun jobChatButton(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.jobChatButton.isEmpty()) return null
+        return collect(root) { n ->
+            n.isVisibleToUser && profile.jobChatButton.any { it.matches(n) }
+        }.firstOrNull()
+    }
+
+    /** 详情页 / 会话页左上角的返回按钮（`#iv_back`）—— 用它回去，不用系统返回键。 */
+    fun jobBackNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.jobBack.isEmpty()) return null
+        val hit = collect(root) { n ->
+            n.isVisibleToUser && profile.jobBack.any { it.matches(n) }
+        }.firstOrNull() ?: return null
+        return clickableAnchor(hit)
+    }
+
+    /** 底部导航里的「职位」tab（从消息页切回职位页用）。 */
+    fun searchTabNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.searchTab.isEmpty()) return null
+        val hit = collect(root) { n ->
+            n.isVisibleToUser && profile.searchTab.any { it.matches(n) }
+        }.firstOrNull() ?: return null
+        return clickableAnchor(hit)
+    }
+
+    /** 结果页搜索条上显示的当前关键词（`#tv_search_hint`）。 */
+    fun searchHint(root: AccessibilityNodeInfo, profile: PlatformProfile): String {
+        if (profile.searchHint.isEmpty()) return ""
+        return collect(root) { n ->
+            n.isVisibleToUser && profile.searchHint.any { it.matches(n) }
+        }.firstOrNull()?.text?.toString()?.trim().orEmpty()
+    }
+
+    /**
+     * 点开搜索输入页的那个入口：配置的 `searchEntry` 优先（结果页顶部的搜索条），
+     * 找不到时按可见、可点、文案/描述含「搜索」兜底 —— 但**先排掉消息页那个
+     * 「搜索联系人、公司、聊天记录」的框**（`searchInputIgnore`），那是搜聊天记录的。
+     */
+    fun searchEntryNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.searchEntry.isNotEmpty()) {
+            val hit = collect(root) { n ->
+                n.isVisibleToUser && profile.searchEntry.any { it.matches(n) }
+            }.firstOrNull { !looksLikeContactSearch(it, profile) }
+            if (hit != null) return clickableAnchor(hit)
+        }
+        val hit = collect(root) { n ->
+            if (!n.isVisibleToUser || looksLikeContactSearch(n, profile)) return@collect false
+            val t = n.text?.toString().orEmpty() + " " + n.contentDescription?.toString().orEmpty()
+            t.contains("搜索")
+        }.minByOrNull { r(it).top } ?: return null
+        return clickableAnchor(hit)
+    }
+
+    /**
+     * 消息页那个搜聊天记录的框（`#et_input`「搜索联系人、公司、聊天记录」）及其容器。
+     *
+     * 为什么必须排掉：它也是 EditText，也在页面顶部。把关键词写进去搜的是**聊天记录**，
+     * 不是职位 —— 表现是「搜了，结果页还是消息列表」，日志完全看不出原因。
+     */
+    private fun looksLikeContactSearch(
+        node: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+    ): Boolean {
+        val ignore = profile.searchInputIgnore
+        if (ignore.isEmpty()) return false
+        var cur: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (cur != null && depth <= 3) {
+            val t = listOf(
+                cur.text?.toString().orEmpty(),
+                cur.hintText?.toString().orEmpty(),
+                cur.contentDescription?.toString().orEmpty(),
+            ).joinToString(" ")
+            if (t.isNotEmpty() && ignore.any { t.contains(it) }) return true
+            cur = cur.parent
+            depth++
+        }
+        return false
+    }
+
+    /**
+     * 搜索输入页里的那个 EditText。
+     *
+     * 配置了 `searchInput` 就用配置；没配（目前 BOSS 搜索输入页还没 dump）走通用判据：
+     * 可见、可编辑 / EditText，**不是**聊天输入框（`profile.input`），**不是**消息页搜索框。
+     * 搜索框在顶栏，多个候选时取最上面那个。
+     */
+    fun searchInputNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.searchInput.isNotEmpty()) {
+            val hit = firstEditable(root, profile.searchInput)
+            if (hit != null && hit.isVisibleToUser) return hit
+        }
+        val edits = collect(root, maxDepth = 32) { n ->
+            if (!n.isVisibleToUser) return@collect false
+            val cls = n.className?.toString().orEmpty()
+            if (!n.isEditable && !cls.endsWith("EditText")) return@collect false
+            if (profile.input.any { it.matches(n) }) return@collect false
+            !looksLikeContactSearch(n, profile)
+        }
+        return edits.minByOrNull { r(it).top }
+    }
+
+    /** 把关键词写进搜索框：清空 → `ACTION_SET_TEXT` → 回读校验（返回 true 才算写进去）。 */
+    fun fillSearchInput(root: AccessibilityNodeInfo, profile: PlatformProfile, text: String): Boolean {
+        val input = searchInputNode(root, profile) ?: return false
+        val want = text.trim()
+        if (want.isEmpty()) return false
+        input.performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT,
+            Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+            },
+        )
+        val ok = input.performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT,
+            Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, want)
+            },
+        )
+        if (!ok) return false
+        return input.text?.toString()?.trim() == want
+    }
+
+    /**
+     * 搜索输入页的「搜索」提交按钮。
+     *
+     * 配置了 `searchSubmit` 用配置；否则按**整句等于「搜索」**、位于屏幕上半部的可见节点找。
+     * 不用包含匹配：提示语「搜索职位/公司」和气泡里的话都可能含这两个字。
+     */
+    fun searchSubmitNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.searchSubmit.isNotEmpty()) {
+            val hit = collect(root) { n ->
+                n.isVisibleToUser && profile.searchSubmit.any { it.matches(n) }
+            }.firstOrNull()
+            if (hit != null) return clickableAnchor(hit)
+        }
+        val screen = r(root)
+        val topLimit = screen.top + screen.height() / 3
+        val hit = collect(root) { n ->
+            n.isVisibleToUser && n.text?.toString()?.trim() == "搜索" && r(n).top <= topLimit
+        }.minByOrNull { r(it).top } ?: return null
+        return clickableAnchor(hit)
+    }
+
+    /** 职位结果列表向上滚一屏；列表自己不响应滚动动作时返回 false（调用方改手势滑）。 */
+    fun scrollJobList(list: AccessibilityNodeInfo): Boolean {
+        if (list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return true
+        val p = list.parent
+        return p != null && p.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+    }
 }

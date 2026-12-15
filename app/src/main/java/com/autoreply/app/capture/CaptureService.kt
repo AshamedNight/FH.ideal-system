@@ -17,6 +17,7 @@ import com.autoreply.app.core.diag.Diag
 import com.autoreply.app.core.diag.RunLog
 import org.json.JSONArray
 import org.json.JSONObject
+import com.autoreply.app.core.guard.BossSearchStore
 import com.autoreply.app.core.guard.PacerGuard
 import com.autoreply.app.core.guard.SentTracker
 import com.autoreply.app.core.update.UpdateChecker
@@ -304,6 +305,34 @@ class CaptureService : AccessibilityService() {
          * 两次足够（实测同城首屏 1~2 秒），再多会让"真的没话说"的会话白等。
          */
         private const val DEMO_EMPTY_RETRY_MAX = 2
+
+        /**
+         * BOSS「搜索并打招呼」两个岗位之间的间隔：**60~150 秒随机**。
+         *
+         * 照搬上层 JobPilot BossRunner 真机节奏（原来演示的 4~10 秒是给「回复未读」用的）。
+         * 连续点「立即沟通」是招聘平台最容易识别的特征，比回一条消息危险得多 ——
+         * 所以这一条不能用 [demoGapMs] 那个快节奏。
+         */
+        private const val BOSS_SEARCH_GAP_MIN_MS = 60_000L
+        private const val BOSS_SEARCH_GAP_MAX_MS = 150_000L
+
+        /** 当前关键词连续翻 4 屏都没有新岗位 → 换下一个关键词（和上层 BossRunner 一致）。 */
+        private const val BOSS_SEARCH_SWIPE_MAX = 4
+
+        /** 认不出当前 BOSS 页面的连续重试上限（每拍 1.5 秒）。 */
+        private const val BOSS_SEARCH_UNKNOWN_MAX = 8
+
+        /** 点搜索入口 / 职位 tab 的连续次数上限：点了没任何进展就停下，别原地空点。 */
+        private const val BOSS_SEARCH_ENTRY_MAX = 4
+
+        /** 连续按返回键回不到结果列表的上限。 */
+        private const val BOSS_SEARCH_BACK_MAX = 6
+
+        /** 搜索提交后等结果刷新的上限：这期间同一个词不重复点提交。 */
+        private const val BOSS_SEARCH_SUBMIT_WAIT_MS = 8_000L
+
+        /** 点了「立即沟通」后等界面反应（进会话/按钮变「继续」）的轮询次数。 */
+        private const val BOSS_SEARCH_GREET_WAIT_TRIES = 4
 
         /**
          * 心跳间隔。
@@ -1510,6 +1539,36 @@ class CaptureService : AccessibilityService() {
     private var demoSendTask: Runnable? = null
     private var demoRestTask: Runnable? = null
 
+    // ---- BOSS「搜索并打招呼」状态（只在演示里跑；每个 tick 重新看屏幕是什么） ----
+    /** 当前搜到第几个关键词（`config.bossSearchKeywords` 下标）。 */
+    private var bossSearchIdx = 0
+    /** 已经确认结果页显示的就是这个词（空 = 还没搜成）。 */
+    private var bossSearchActiveKeyword = ""
+    /** 刚提交的词 / 时刻：等结果刷新时避免重复提交同一个词。 */
+    private var bossSearchSubmittedKeyword = ""
+    private var bossSearchSubmittedAt = 0L
+    /** 已点开、正在等详情页/会话页反应的那张卡片。 */
+    private var bossSearchPendingKey = ""
+    private var bossSearchPendingTitle = ""
+    /** 已经点了「立即沟通」、还没确认进会话/按钮变「继续沟通」。 */
+    private var bossSearchAwaitingGreet = false
+    private var bossSearchGreetWaitTries = 0
+    /** 这一场已经打过招呼的岗位数（上限复用 demoLimit；不碰 demoSent 的唯一计数点）。 */
+    private var bossSearchGreeted = 0
+    /** 当前关键词连续翻了几屏都没有新岗位。 */
+    private var bossSearchSwipeStreak = 0
+    /** 认不出当前页面的连续次数。 */
+    private var bossSearchUnknownTries = 0
+    /** 点搜索入口 / 职位 tab 的次数（到了结果页或输入页就清零）。 */
+    private var bossSearchEntryTries = 0
+    /** 连续按返回键的次数。 */
+    private var bossSearchBackTries = 0
+    /** 下一个岗位允许点「立即沟通」的最早时刻（elapsedRealtime）。 */
+    private var bossSearchNextGreetAt = 0L
+    /** 上一个动作的冷却截止：到点前任何路径再叫 batchStep 都不许重复点同一张卡片。 */
+    private var bossSearchBusyUntil = 0L
+    private var bossSearchStoreRef: BossSearchStore? = null
+
     /**
      * 最近几次**窗口切换**，不论是不是目标平台。
      *
@@ -1981,7 +2040,10 @@ class CaptureService : AccessibilityService() {
             // sendEdgeTap 也算"知道发送键在哪儿" —— 同城的按钮不在树里，
             // 但它量过布局（屏幕右缘那一行）。漏掉这个字段会把同城报成"演示必停"。
             val cannotSend = usable.filter {
-                it.send.isEmpty() && it.sendTapOffset == null && !it.sendEdgeTap
+                // BOSS 搜索模式不在聊天框里点发送：只点详情页的「立即沟通」，
+                // 所以 BOSS 即使没配 send 也不算「演示必然停在第一步」。
+                it.send.isEmpty() && it.sendTapOffset == null && !it.sendEdgeTap &&
+                    !bossSearchPlannedFor(cfg, it.pkg)
             }
             if (cannotSend.size == usable.size) {
                 problems.add(
@@ -2045,6 +2107,7 @@ class CaptureService : AccessibilityService() {
         demoCoolTask = null
         demoCoolStart = 0L
         demoCoolPollMs = DEMO_COOL_FIRST_MS
+        bossSearchReset()
 
         // 复用连点的心跳：batchActive 一开，batchStep 就是唯一的主循环。
         batchActive = true
@@ -2056,6 +2119,16 @@ class CaptureService : AccessibilityService() {
                 "会替你点发送、自己在会话页里切下一个。右下角「下一个未读」箭头不在就冷却等着" +
                 "（每 4~20 秒看一眼，最多 ${DEMO_COOL_LIMIT_MS / 60_000} 分钟，一出现就接着发）。点「停止」立刻结束"
         )
+        // BOSS 搜索模式要在启动日志里点明：否则用户看到第一行不是「已发出」而是
+        // 「点开岗位」，会以为演示走错了流程。
+        if (bossSearchPlanned(cfg)) {
+            val kw = cfg.bossSearchKeywords
+            logAuto(
+                "演示：BOSS 搜索已开启 —— ${kw.size} 个关键词（${kw.joinToString("、")}）；" +
+                    "先搜索再逐个岗位打招呼，每个岗位间隔 " +
+                    "${BOSS_SEARCH_GAP_MIN_MS / 1000}~${BOSS_SEARCH_GAP_MAX_MS / 1000} 秒"
+            )
+        }
         // 上一句还在生成（往往是通知刚来）时说清现状：接下来主循环会在
         // "等上一步"上转一两圈。不写这一句，用户只会看到界面静止。
         if (autoRunning) {
@@ -2146,6 +2219,9 @@ class CaptureService : AccessibilityService() {
         // 留着的话，上一场用掉的两次会让下一场从第一次就进不去列表里的会话。
         listFallbackTry = 0
         listFallbackPeer = ""
+        // BOSS 搜索也得按场清：不清的话下一场会从上一场停在的那个关键词/那张卡片接着走，
+        // 连「已打够上限」的计数都带进来。
+        bossSearchReset()
     }
 
     /** 停当前正在跑的那个（演示优先）。分不清的时候用它，避免各处写两遍 if。 */
@@ -3183,6 +3259,460 @@ class CaptureService : AccessibilityService() {
         mainHandler.postDelayed({ if (demoActive) scheduleNextDemoRound() }, 1_200L)
     }
 
+    // ---- BOSS「搜索并打招呼」：演示里的另一条主循环 ----
+    //
+    // 流程：设置里预置关键词 → 点演示 → 在 BOSS 里搜第一个词 → 结果列表逐个点开岗位 →
+    // 详情页底部 #btn_chat：
+    //   · 含「立即」→ 点它（平台自动发招呼/打开会话），记一笔「已打招呼」；
+    //   · 含「继续」→ 已经沟通过，跳过，返回列表；
+    //   · 别的文案 → 不认识，返回列表。
+    // 列表连续翻 4 屏没有新岗位就换下一个关键词；全部词搜完 / 打够 demoLimit 个岗位就停。
+    //
+    // 和上层 JobPilot 的 BossRunner 同一套判据与节奏（每两个岗位 60~150 秒、翻 4 屏换词、
+    // 按「职位名+公司名」落盘去重），只是把「搜索」这一段补上了。
+    //
+    // **只在演示里跑**：点「立即沟通」就是替你向招聘方发招呼，和 Feature.DEMO /
+    // Feature.BOSS_SEARCH 是同一道闸（两个都出厂关、都过首页二次确认）。
+
+    /** 这个平台这次要不要走「搜索并打招呼」：插件勾了 + 平台在作用域内 + 关键词非空。 */
+    private fun bossSearchPlannedFor(cfg: AppConfig, pkg: String): Boolean =
+        cfg.featureOn(Feature.BOSS_SEARCH, pkg) && cfg.bossSearchKeywords.isNotEmpty()
+
+    /** 至少有一个目标平台会走搜索模式（启动日志用）。 */
+    private fun bossSearchPlanned(cfg: AppConfig): Boolean =
+        cfg.targetPackages.filter { it.isNotBlank() }.any { bossSearchPlannedFor(cfg, it) }
+
+    /** 清空一场演示的搜索状态（开始新一场 / 停止时都调）。**不碰落盘的去重账本。** */
+    private fun bossSearchReset() {
+        bossSearchIdx = 0
+        bossSearchActiveKeyword = ""
+        bossSearchSubmittedKeyword = ""
+        bossSearchSubmittedAt = 0L
+        bossSearchPendingKey = ""
+        bossSearchPendingTitle = ""
+        bossSearchAwaitingGreet = false
+        bossSearchGreetWaitTries = 0
+        bossSearchGreeted = 0
+        bossSearchSwipeStreak = 0
+        bossSearchUnknownTries = 0
+        bossSearchEntryTries = 0
+        bossSearchBackTries = 0
+        bossSearchNextGreetAt = 0L
+        bossSearchBusyUntil = 0L
+    }
+
+    private fun bossSearchStore(): BossSearchStore =
+        bossSearchStoreRef ?: BossSearchStore(this).also { bossSearchStoreRef = it }
+
+    /** 排下一拍：登记到 demoRestTask（「停止」撤得掉，心跳知道这是计划内的等待）。 */
+    private fun scheduleBossSearch(delayMs: Long) {
+        if (!demoActive) return
+        val d = delayMs.coerceAtLeast(1L)
+        bossSearchBusyUntil = SystemClock.elapsedRealtime() + d
+        demoRestTask?.let { mainHandler.removeCallbacks(it) }
+        val rest = Runnable {
+            demoRestTask = null
+            batchStep()
+        }
+        demoRestTask = rest
+        mainHandler.postDelayed(rest, d)
+    }
+
+    /** 记下当前岗位「已打过招呼」（落盘）：之后再遇到同一岗位不会再点「立即沟通」。 */
+    private fun bossSearchMarkDone() {
+        val key = bossSearchPendingKey
+        if (key.isNotEmpty()) bossSearchStore().markDone(key)
+        bossSearchPendingKey = ""
+    }
+
+    private fun bossSearchAdvanceKeyword() {
+        bossSearchIdx++
+        bossSearchActiveKeyword = ""
+        bossSearchSubmittedKeyword = ""
+        bossSearchSubmittedAt = 0L
+        bossSearchPendingKey = ""
+        bossSearchPendingTitle = ""
+        bossSearchAwaitingGreet = false
+        bossSearchGreetWaitTries = 0
+        bossSearchSwipeStreak = 0
+        bossSearchUnknownTries = 0
+        bossSearchEntryTries = 0
+        scheduleBossSearch(1_500L)
+    }
+
+    /**
+     * 点详情页 / 会话页左上角自己的返回键回去（**不用系统全局返回**）。
+     *
+     * 为什么不用系统全局返回：它是全局动作，用户中途切到别的 App 时会把别人
+     * 正在看的页面按掉（项目里踩过）。点 BOSS 自己的 `#iv_back` 只动这个包里的
+     * 界面，而且找不到按钮时能停下来告诉你补选择器。
+     */
+    private fun bossSearchGoBack(root: AccessibilityNodeInfo, profile: PlatformProfile, why: String) {
+        bossSearchBackTries++
+        if (bossSearchBackTries > BOSS_SEARCH_BACK_MAX) {
+            stopDemo(
+                "演示停下：连续点返回 $bossSearchBackTries 次也没回到 BOSS 搜索结果列表 —— " +
+                    "先手动切到结果列表再点开始演示"
+            )
+            return
+        }
+        val back = NodeQuery.jobBackNode(root, profile)
+        if (back == null) {
+            stopDemo(
+                "演示停下：找不到返回按钮（$why）—— " +
+                    "把这一屏「抓取界面」存一份，按它补 profiles.json 里 BOSS 的 jobBack"
+            )
+            return
+        }
+        if (!tapNode(back, "返回按钮")) {
+            stopDemo("演示停下：返回按钮点不动（检查无障碍手势权限）")
+            return
+        }
+        logAuto("演示：BOSS 搜索 —— $why")
+        scheduleBossSearch(1_800L)
+    }
+
+    /** 一个 tick 只做一件事然后排下一拍（不写 while —— 界面切换要等，且随时能停）。 */
+    private fun bossSearchStep(root: AccessibilityNodeInfo, profile: PlatformProfile, cfg: AppConfig) {
+        // 只在演示里跑：点「立即沟通」是替你对外发招呼，和 FEATURE.DEMO 同一道闸。
+        // batchStep 那边已经判过 demoActive，这里再钉一次 —— 少一道就是「演示停了它还在点」。
+        if (!demoActive) return
+        // 上一个动作还在等界面反应：任何别的路径叫进来都不许重复点同一张卡片
+        if (SystemClock.elapsedRealtime() < bossSearchBusyUntil) return
+
+        if (bossSearchGreeted >= demoLimit) {
+            stopDemo("演示结束：BOSS 搜索已打招呼 $bossSearchGreeted/$demoLimit 个岗位")
+            return
+        }
+        val keywords = cfg.bossSearchKeywords
+        if (bossSearchIdx >= keywords.size) {
+            stopDemo(
+                "演示结束：BOSS 搜索的 ${keywords.size} 个关键词都处理完了" +
+                    "（已打招呼 $bossSearchGreeted 个岗位，上限 $demoLimit）"
+            )
+            return
+        }
+        val keyword = keywords[bossSearchIdx]
+
+        // 1) 职位详情页：底部有 #btn_chat
+        val chatBtn = NodeQuery.jobChatButton(root, profile)
+        if (chatBtn != null) {
+            bossSearchOnDetail(root, profile, chatBtn)
+            return
+        }
+
+        // 2) 会话页：刚点完「立即沟通」进来了，或者用户本来停在某个聊天里
+        if (NodeQuery.hasComposer(root, profile)) {
+            if (bossSearchAwaitingGreet || bossSearchPendingKey.isNotEmpty()) {
+                val title = bossSearchPendingTitle.ifEmpty { "这个岗位" }
+                bossSearchAwaitingGreet = false
+                bossSearchMarkDone()
+                logAuto("演示：BOSS 搜索 —— 已进入「$title」的会话页（平台招呼/已沟通）")
+            }
+            bossSearchGoBack(root, profile, "离开会话页回结果列表")
+            return
+        }
+
+        // 3) 搜索结果页：有列表容器（或至少能看到职位卡片）
+        val list = NodeQuery.jobList(root, profile)
+        val cards = if (list != null) NodeQuery.jobCards(root, profile) else emptyList()
+        if (list != null || cards.isNotEmpty()) {
+            bossSearchOnResults(root, profile, keyword, cards)
+            return
+        }
+
+        // 4) 搜索输入页：顶栏有可编辑节点（不是聊天框、也不是消息页的「搜索联系人」框）
+        val input = NodeQuery.searchInputNode(root, profile)
+        if (input != null) {
+            bossSearchEntryTries = 0
+            bossSearchOnInput(root, profile, input, keyword)
+            return
+        }
+
+        // 5) 其它页面：先找搜索入口；在消息列表页就先点底部「职位」tab 回去
+        val entry = NodeQuery.searchEntryNode(root, profile)
+        if (entry != null) {
+            bossSearchUnknownTries = 0
+            bossSearchEntryTries++
+            if (bossSearchEntryTries > BOSS_SEARCH_ENTRY_MAX) {
+                stopDemo(
+                    "演示停下：点了 $bossSearchEntryTries 次搜索入口也没打开搜索输入页 —— " +
+                        "把这一屏「抓取界面」存一份，按它补 searchEntry / searchInput"
+                )
+                return
+            }
+            logAuto("演示：BOSS 搜索 —— 点开当前页的搜索入口，准备搜「$keyword」")
+            if (!tapNode(entry, "BOSS 搜索入口")) {
+                stopDemo("演示停下：搜索入口点不动（检查无障碍手势权限）")
+                return
+            }
+            scheduleBossSearch(1_800L)
+            return
+        }
+        // 只在消息列表页点「职位」tab：这个 tab 在主界面一直在，别的页面反复点它会死循环
+        if (NodeQuery.firstMatch(root, profile.messageList) != null) {
+            val tab = NodeQuery.searchTabNode(root, profile)
+            if (tab != null) {
+                bossSearchUnknownTries = 0
+                bossSearchEntryTries++
+                if (bossSearchEntryTries > BOSS_SEARCH_ENTRY_MAX) {
+                    stopDemo(
+                        "演示停下：点了 $bossSearchEntryTries 次「职位」tab 也没找到 BOSS 搜索入口 —— " +
+                            "先手动切到 BOSS 的「职位」页再点开始演示"
+                    )
+                    return
+                }
+                logAuto("演示：BOSS 搜索 —— 先切到 BOSS「职位」页")
+                if (!tapNode(tab, "底部「职位」tab")) {
+                    stopDemo("演示停下：「职位」tab 点不动（检查无障碍手势权限）")
+                    return
+                }
+                scheduleBossSearch(2_000L)
+                return
+            }
+        }
+
+        bossSearchUnknownTries++
+        if (bossSearchUnknownTries <= BOSS_SEARCH_UNKNOWN_MAX) {
+            // 页面切换 / 加载中：等一会儿再看，不刷屏
+            scheduleBossSearch(1_500L)
+            return
+        }
+        stopDemo(
+            "演示停下：认不出当前 BOSS 页面（不是搜索输入页/结果列表/职位详情/会话页）—— " +
+                "先手动切到 BOSS 的「职位」页再点开始演示"
+        )
+    }
+
+    /** 搜索结果页：先确认搜的是当前关键词，再逐个点开没打过招呼的岗位。 */
+    private fun bossSearchOnResults(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        keyword: String,
+        cards: List<NodeQuery.JobCard>,
+    ) {
+        if (bossSearchActiveKeyword != keyword) {
+            val shown = NodeQuery.searchHint(root, profile)
+            val elapsedSubmit = SystemClock.elapsedRealtime() - bossSearchSubmittedAt
+            val justSubmitted = bossSearchSubmittedKeyword == keyword &&
+                elapsedSubmit < BOSS_SEARCH_SUBMIT_WAIT_MS
+            // 关键词提示读不到（改版/选择器失效）但刚提交过、结果列表已经出来：
+            // 按已提交处理，别在结果页反复点搜索框空转。
+            val acceptedWithoutHint = shown.isEmpty() && justSubmitted && elapsedSubmit >= 2_500L
+            if (shown == keyword || acceptedWithoutHint) {
+                // 结果页已经显示的就是这个词（可能刚提交，也可能是用户自己搜好的）
+                bossSearchActiveKeyword = keyword
+                bossSearchSubmittedKeyword = ""
+                bossSearchSwipeStreak = 0
+                bossSearchBackTries = 0
+                bossSearchEntryTries = 0
+                logAuto(
+                    "演示：BOSS 搜索 —— 结果页已经是对「$keyword」的搜索" +
+                        (if (shown == keyword) "" else "（读不到顶部关键词，按刚提交处理）") +
+                        "，开始逐个看岗位"
+                )
+                scheduleBossSearch(1_000L)
+                return
+            }
+            if (justSubmitted) {
+                // 刚提交、结果可能还没刷新：等它一下，别马上又点搜索框
+                scheduleBossSearch(1_200L)
+                return
+            }
+            val entry = NodeQuery.searchEntryNode(root, profile)
+            if (entry == null) {
+                stopDemo(
+                    "演示停下：结果页上找不到搜索框 —— 把这一屏「抓取界面」存一份，" +
+                        "按它补 profiles.json 里 BOSS 的 searchEntry"
+                )
+                return
+            }
+            bossSearchEntryTries++
+            if (bossSearchEntryTries > BOSS_SEARCH_ENTRY_MAX) {
+                stopDemo(
+                    "演示停下：点了 $bossSearchEntryTries 次结果页搜索框也没搜成「$keyword」—— " +
+                        "把搜索输入页「抓取界面」存一份，按它补 searchInput / searchSubmit"
+                )
+                return
+            }
+            logAuto("演示：BOSS 搜索 —— 点结果页顶部搜索框，准备搜「$keyword」")
+            if (!tapNode(entry, "结果页顶部搜索框")) {
+                stopDemo("演示停下：结果页搜索框点不动（检查无障碍手势权限）")
+                return
+            }
+            scheduleBossSearch(1_800L)
+            return
+        }
+
+        // 当前关键词的结果页
+        bossSearchBackTries = 0
+        bossSearchUnknownTries = 0
+        val store = bossSearchStore()
+        for (card in cards) {
+            val key = BossSearchStore.keyOf(card.title, card.company)
+            if (store.isDone(key)) continue
+            // 两个岗位之间隔 60~150 秒（上层 BossRunner 的节奏）：连续点「立即沟通」最像刷量
+            val left = bossSearchNextGreetAt - SystemClock.elapsedRealtime()
+            if (left > 0) {
+                logAuto(
+                    "演示：BOSS 搜索 —— 下一个岗位约 ${(left / 1000).coerceAtLeast(1)} 秒后" +
+                        "（${BOSS_SEARCH_GAP_MIN_MS / 1000}~${BOSS_SEARCH_GAP_MAX_MS / 1000} 秒内随机）"
+                )
+                scheduleBossSearch(left)
+                return
+            }
+            bossSearchPendingKey = key
+            bossSearchPendingTitle = card.title
+            bossSearchAwaitingGreet = false
+            bossSearchGreetWaitTries = 0
+            bossSearchSwipeStreak = 0
+            val label = card.title + if (card.company.isEmpty()) "" else "（${card.company}）"
+            if (!tapNode(card.node, "岗位卡片「${card.title}」")) {
+                stopDemo("演示停下：点不开岗位卡片「${card.title}」（检查无障碍手势权限）")
+                return
+            }
+            logAuto("演示：BOSS 搜索 —— 点开「$label」")
+            scheduleBossSearch(2_200L)
+            return
+        }
+
+        // 这一屏没有可点的新岗位 → 上滑翻页；连续 4 屏都没有 → 换下一个关键词
+        bossSearchSwipeStreak++
+        if (bossSearchSwipeStreak > BOSS_SEARCH_SWIPE_MAX) {
+            logAuto(
+                "演示：BOSS 搜索 —— 「$keyword」翻到底了（连续 $BOSS_SEARCH_SWIPE_MAX 屏没有新岗位），" +
+                    "换下一个关键词"
+            )
+            bossSearchAdvanceKeyword()
+            return
+        }
+        val target = NodeQuery.jobList(root, profile) ?: root
+        val ok = NodeQuery.scrollJobList(target) ||
+            com.autoreply.app.platform.TextWriter.swipeUpIn(this, target)
+        logAuto(
+            "演示：BOSS 搜索 —— 这一屏没有新岗位，上滑第 $bossSearchSwipeStreak 屏" +
+                if (ok) "" else "（滑不动）"
+        )
+        scheduleBossSearch(2_200L)
+    }
+
+    /** 搜索输入页：写入关键词 → 提交（按钮「搜索」或键盘搜索键）。 */
+    private fun bossSearchOnInput(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        input: AccessibilityNodeInfo,
+        keyword: String,
+    ) {
+        val cur = input.text?.toString()?.trim().orEmpty()
+        var justFilled = false
+        if (cur != keyword) {
+            if (!NodeQuery.fillSearchInput(root, profile, keyword)) {
+                // 写不进去：常见是输入框还没拿到焦点 —— 先点一下，下一拍再写
+                logAuto("演示：BOSS 搜索 —— 搜索框里写不进「$keyword」（当前读到「$cur」），先点一下输入框")
+                if (!tapNode(input, "搜索输入框")) {
+                    stopDemo("演示停下：搜索输入框写不进去也点不动（检查无障碍/输入法）")
+                    return
+                }
+                scheduleBossSearch(1_200L)
+                return
+            }
+            justFilled = true
+            logAuto("演示：BOSS 搜索 —— 搜索框里已写入关键词「$keyword」")
+        }
+        // 已经提交过同一个词、结果还没刷出来：等，不要连点提交
+        val justSubmitted = bossSearchSubmittedKeyword == keyword &&
+            SystemClock.elapsedRealtime() - bossSearchSubmittedAt < BOSS_SEARCH_SUBMIT_WAIT_MS
+        if (!justFilled && cur == keyword && justSubmitted) {
+            scheduleBossSearch(1_200L)
+            return
+        }
+        val submit = NodeQuery.searchSubmitNode(root, profile)
+        if (submit != null) {
+            if (!tapNode(submit, "「搜索」按钮")) {
+                stopDemo("演示停下：「搜索」按钮点不动（检查无障碍手势权限）")
+                return
+            }
+            logAuto("演示：BOSS 搜索 —— 点了「搜索」提交「$keyword」")
+        } else {
+            val ok = runCatching {
+                input.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }.getOrDefault(false)
+            if (!ok) {
+                stopDemo(
+                    "演示停下：找不到「搜索」按钮，键盘搜索键也没派发出去 —— " +
+                        "把搜索输入页「抓取界面」存一份，按它补 searchSubmit"
+                )
+                return
+            }
+            logAuto("演示：BOSS 搜索 —— 用键盘搜索键提交「$keyword」")
+        }
+        bossSearchSubmittedKeyword = keyword
+        bossSearchSubmittedAt = SystemClock.elapsedRealtime()
+        bossSearchSwipeStreak = 0
+        bossSearchEntryTries = 0
+        scheduleBossSearch(3_000L)
+    }
+
+    /** 详情页底部按钮：#btn_chat 的文案决定「点立即 / 跳过继续 / 不认识返回」。 */
+    private fun bossSearchOnDetail(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        btn: AccessibilityNodeInfo,
+    ) {
+        val label = btn.text?.toString()?.trim().orEmpty()
+        when {
+            label.contains("继续") -> {
+                if (bossSearchPendingKey.isNotEmpty()) {
+                    val title = bossSearchPendingTitle.ifEmpty { "这个岗位" }
+                    bossSearchMarkDone()
+                    logAuto("演示：BOSS 搜索 —— 「$title」已经沟通过（按钮「$label」），跳过")
+                } else {
+                    logAuto("演示：BOSS 搜索 —— 详情页按钮「$label」，已经沟通过，返回结果列表")
+                }
+                bossSearchAwaitingGreet = false
+                bossSearchGoBack(root, profile, "回结果列表")
+            }
+            label.contains("立即") -> {
+                if (bossSearchAwaitingGreet) {
+                    // 刚点过还在等界面反应：别重复点（再点一次可能就是重复招呼）
+                    bossSearchGreetWaitTries++
+                    if (bossSearchGreetWaitTries <= BOSS_SEARCH_GREET_WAIT_TRIES) {
+                        scheduleBossSearch(2_000L)
+                        return
+                    }
+                    logAuto("演示：BOSS 搜索 —— 点了「立即沟通」后界面没变化，按已打过招呼处理，回结果列表")
+                    bossSearchAwaitingGreet = false
+                    bossSearchMarkDone()
+                    bossSearchGoBack(root, profile, "回结果列表")
+                    return
+                }
+                if (!tapNode(btn, "「立即沟通」")) {
+                    stopDemo("演示停下：「立即沟通」点不动（检查无障碍手势权限）")
+                    return
+                }
+                val title = bossSearchPendingTitle.ifEmpty { "这个岗位" }
+                bossSearchAwaitingGreet = true
+                bossSearchGreetWaitTries = 0
+                bossSearchGreeted++
+                bossSearchMarkDone()
+                val now = SystemClock.elapsedRealtime()
+                bossSearchNextGreetAt = now + BOSS_SEARCH_GAP_MIN_MS +
+                    kotlin.random.Random.nextLong(BOSS_SEARCH_GAP_MAX_MS - BOSS_SEARCH_GAP_MIN_MS + 1)
+                logAuto(
+                    "演示：BOSS 搜索 —— 已点「立即沟通」：「$title」" +
+                        "（本场已打招呼 $bossSearchGreeted/$demoLimit 个岗位）"
+                )
+                scheduleBossSearch(2_500L)
+            }
+            else -> {
+                logAuto("演示：BOSS 搜索 —— 详情页底部按钮文案不认识：「$label」，跳过并返回结果列表")
+                bossSearchAwaitingGreet = false
+                bossSearchMarkDone()
+                bossSearchGoBack(root, profile, "回结果列表")
+            }
+        }
+    }
+
     /**
      * 点一个节点：先 `ACTION_CLICK`，派发失败再按它的中心来一记真实触摸。
      *
@@ -3625,6 +4155,16 @@ class CaptureService : AccessibilityService() {
         // 所以这句话要指向"手动逐个处理"，不能再让人去开剪贴板开关。
         if (profile.message.isEmpty()) {
             stopWork("这个平台读不到会话列表（他趣这类），连点和演示都用不了 —— 手动点「生成下一条」，发完自己切下一个会话")
+            return
+        }
+
+        // ---- BOSS「搜索并打招呼」：演示里的另一条主循环 ----
+        //
+        // 条件四半：演示在跑（上面已判）+ 插件项勾了 + 平台在作用域内 + 关键词非空
+        //（后三半都在 bossSearchPlannedFor 里，走的是 featureOn 那条按平台算的闸）。
+        // 缺任何一半都不走：尤其不能只判 feature(...)，那会让别的平台也去点搜索框。
+        if (demoActive && bossSearchPlannedFor(cfg, profile.pkg)) {
+            bossSearchStep(root, profile, cfg)
             return
         }
 

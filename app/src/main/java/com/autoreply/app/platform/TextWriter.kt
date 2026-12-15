@@ -202,6 +202,32 @@ object TextWriter {
         }
     }
 
+    /**
+     * 在某个容器里**向上滑一屏**（职位结果列表翻页用）。
+     *
+     * 用 `dispatchGesture` 而不是 `ACTION_SCROLL_FORWARD`：RecyclerView 的滚动节点
+     * 在不同版本里位置不一样，而「手指从下往上划」永远有效。坐标按**该容器**
+     * 的 bounds 算，分屏时不会划到别的 App 上（JobPilot 真机踩过 +857 偏移）。
+     */
+    fun swipeUpIn(service: CaptureService, node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+        val x = r.exactCenterX()
+        val path = Path().apply {
+            moveTo(x, r.top + r.height() * 0.78f)
+            lineTo(x, r.top + r.height() * 0.28f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 420L))
+            .build()
+        return try {
+            service.dispatchGesture(gesture, null, null)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /** 当前默认输入法是不是我们。读这个值不需要额外权限。 */
     fun isOurImeSelected(context: android.content.Context): Boolean {
         val current = try {

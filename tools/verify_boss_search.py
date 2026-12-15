@@ -1,0 +1,379 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""「BOSS 搜索并打招呼」接线检查。
+
+## 为什么需要它
+
+这个功能错起来的形态都是**静默不动 / 静默乱动**，没有一种是会崩的：
+
+1. 插件项没写 `onByDefault = false` / `actsForYou` → 装完就是开着的，会自己搜岗位点
+   「立即沟通」（会被平台当成刷量，撤不回来）。
+2. 执行路径用了单参 `feature(Feature.BOSS_SEARCH)` → 别的平台也会去找搜索框点。
+3. 主循环没挂在演示上 / 没挂在 batchStep 的风险横幅之后 → 熔断了还在点。
+4. 消息列表页那个「搜索联系人、公司、聊天记录」的 `#et_input` 也是 EditText，
+   不排掉它就会把职位关键词写进聊天搜索框 → 永远搜不出岗位。
+5. 半截岗位卡片不过滤 → 卡片中心可能落在 `#iv_improper`（举报）上。
+6. 没回读校验的 `ACTION_SET_TEXT` 返回 true 不代表写进去了 → 拿着旧关键词搜。
+7. 没落盘去重 / 没等界面反应就重复点 → 同一个岗位被打两次招呼。
+8. 没有间隔（或沿用演示 4~10 秒）→ 连点「立即沟通」是平台最容易识别的特征。
+9. 设置页不写回 / 整段不跟插件显隐 / 摘要不是三态 → 填了不生效或关着却像在跑。
+10. 定时器不登记 demoRestTask → 「停止」撤不掉、心跳误报卡住。
+
+判据尽量钉在「一改就静默失效」的接缝上；选择器值按 2026-11-13 真机 dump
+（结果页 / 详情页 / 消息列表页底部 tab）核对。
+"""
+import json
+import os
+import re
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+J = os.path.join(ROOT, "app", "src", "main", "java", "com", "autoreply", "app")
+
+
+def path(*parts):
+    return os.path.join(J, *parts)
+
+
+def read(p):
+    with open(p, encoding="utf-8") as f:
+        return f.read()
+
+
+def between(text, start, end, label):
+    i = text.find(start)
+    if i < 0:
+        return ""
+    j = text.find(end, i + len(start))
+    return text[i:j if j > i else len(text)]
+
+
+def fn_body(src, name, span=4000):
+    m = re.search(r"(?:private )?fun " + re.escape(name) + r"\(", src)
+    if not m:
+        return ""
+    i = m.start()
+    j = src.find("\n    private fun ", i + 10)
+    j2 = src.find("\n    fun ", i + 10)
+    if j2 > i and (j < 0 or j2 < j):
+        j = j2
+    return src[i:j if 0 < j < i + span else i + span]
+
+
+CFG = path("core", "AppConfig.kt")
+FEAT = path("core", "Features.kt")
+SET = path("ui", "SettingsActivity.kt")
+SEL = path("platform", "Selector.kt")
+NQ = path("platform", "NodeQuery.kt")
+TW = path("platform", "TextWriter.kt")
+CAP = path("capture", "CaptureService.kt")
+STORE = path("core", "guard", "BossSearchStore.kt")
+PROFILES = os.path.join(ROOT, "app", "src", "main", "assets", "profiles.json")
+
+fails = []
+
+
+def check(cond, msg):
+    if cond:
+        print("  ok   " + msg)
+    else:
+        fails.append(msg)
+        print("  FAIL " + msg)
+
+
+cfg = read(CFG)
+feat = read(FEAT)
+set_src = read(SET)
+sel = read(SEL)
+nq = read(NQ)
+tw = read(TW)
+cap = read(CAP)
+store_src = read(STORE) if os.path.exists(STORE) else ""
+prof = json.loads(read(PROFILES))
+boss = prof.get("com.hpbr.bosszhipin", {})
+
+# ---------------------------------------------------------------------------
+print("[1] 插件项：BOSS 组、出厂关、会替你出手、只对 BOSS")
+# ---------------------------------------------------------------------------
+blk = re.search(r"\n    BOSS_SEARCH\(\n(.*?)\n    \),", feat, re.S)
+check(blk is not None, "Features.kt 里有 BOSS_SEARCH 项")
+body = blk.group(0) if blk else ""
+check('"boss_search"' in body and "FeatureGroup.BOSS" in body,
+      "id 是 boss_search 且属于 BOSS 组（id 一旦发布不可改）")
+check("onByDefault = false" in body,
+      "显式 onByDefault = false —— 默认开等于装完就会自己点「立即沟通」")
+check("actsForYou = true" in body,
+      "actsForYou = true —— 三项预设（含「全开」）都不会顺手打开它")
+check('val BOSS_PKGS = setOf("com.hpbr.bosszhipin")' in feat,
+      "BOSS_PKGS 仍然是 com.hpbr.bosszhipin")
+scope = between(feat, "val scopePkgs", "fun appliesTo(", "scopePkgs")
+check("FeatureGroup.BOSS" in scope and "Features.BOSS_PKGS" in scope,
+      "scopePkgs 只收窄 BOSS 组（写反了会把普通功能一起锁死）")
+
+# ---------------------------------------------------------------------------
+print("\n[2] 配置：独立键、没有第二个开关")
+# ---------------------------------------------------------------------------
+check('private const val KEY_BOSS_SEARCH_KEYWORDS = "boss_search_keywords"' in cfg,
+      "关键词键是独立的 boss_search_keywords")
+lib = between(cfg, "var bossSearchKeywords", "偶尔分条发", "bossSearchKeywords")
+check("getString(KEY_BOSS_SEARCH_KEYWORDS" in lib and "putString(" in lib
+      and "KEY_BOSS_SEARCH_KEYWORDS" in lib.split("putString(")[-1],
+      "读写用的是同一个键（读一个写另一个 = 存了读不回来）")
+check("var bossSearchOn" not in cfg and "KEY_BOSS_SEARCH_ON" not in cfg,
+      "AppConfig 里没有第二个开关 —— 开关只在插件页 Feature.BOSS_SEARCH")
+
+# ---------------------------------------------------------------------------
+print("\n[3] 设置页：输入框、真的写回、跟插件显隐、摘要三态")
+# ---------------------------------------------------------------------------
+check('"bossSearchKeywords"' in set_src, "设置页建了 bossSearchKeywords 输入框")
+check(re.search(r'config\.bossSearchKeywords\s*=\s*inputs\["bossSearchKeywords"\]', set_src) is not None,
+      "save() 从 inputs 写回 config（不写回 = 填完保存、重启就没了）")
+box = between(set_src, "val bossSearchBox", "root.addView(bossSearchBox)", "bossSearchBox")
+check('tag = "skipWhenGone"' in box,
+      "整段带 skipWhenGone：关掉插件时编号也要跳过它")
+check("bossSearchBox.visibility = if (config.feature(Feature.BOSS_SEARCH))" in set_src,
+      "插件里没开「搜索并打招呼」时整段隐藏（不给填了也不生效的格子占屏）")
+summary = between(set_src, "val bossSearch = when", "val offFeatures", "summary")
+check("!config.feature(Feature.BOSS_SEARCH)" in summary
+      and "config.bossSearchKeywords.isEmpty()" in summary,
+      "摘要区分「插件关着 / 开着但关键词空 / N 个关键词」三态")
+check('"BOSS 搜索" to bossSearch' in set_src, "摘要列表里真的有这一行")
+
+# ---------------------------------------------------------------------------
+print("\n[4] 选择器：PlatformProfile 字段、解析、profiles.json 值")
+# ---------------------------------------------------------------------------
+SEL_FIELDS = ["searchEntry", "searchHint", "searchTab", "searchInput", "searchSubmit",
+              "jobList", "jobCard", "jobTitle", "jobCompany", "jobChatButton"]
+for f in SEL_FIELDS:
+    check(re.search(rf"val {f}: List<Selector>", sel) is not None,
+          f"PlatformProfile 有 {f}")
+    check(f'o.selectors("{f}")' in sel, f"Profiles.parse 解析了 {f}（写了不解析 = 摆设）")
+check("val searchInputIgnore: List<String>" in sel
+      and 'o.strings("searchInputIgnore")' in sel,
+      "searchInputIgnore（字符串列表）有字段也有解析")
+
+
+def vals(key):
+    out = []
+    for it in boss.get(key) or []:
+        if isinstance(it, dict) and it.get("value"):
+            out.append(it["value"])
+    return out
+
+
+check("constraintLayout_search_input" in vals("searchEntry"),
+      "searchEntry 命中结果页搜索条 #constraintLayout_search_input（dump.txt）")
+check("tv_search_hint" in vals("searchHint"),
+      "searchHint 是 #tv_search_hint（结果页上显示的当前关键词）")
+check("cl_tab_1" in vals("searchTab"),
+      "searchTab 是底部「职位」tab #cl_tab_1（boss消息列表.txt）")
+check(vals("jobList") == ["recyclerView_list"],
+      "jobList 只认 #recyclerView_list —— 筛选条 #recyclerview_filter_new 不是岗位列表")
+check("recyclerview_filter_new" not in vals("jobList")
+      and "recyclerView_lable_filter" not in vals("jobList"),
+      "jobList 没混进筛选条那两个 RecyclerView")
+check("boss_job_card_view" in vals("jobCard"), "jobCard 是卡片锚点 #boss_job_card_view")
+check("tv_position_name" in vals("jobTitle"), "jobTitle 是 #tv_position_name")
+check("tv_company_name" in vals("jobCompany"), "jobCompany 是 #tv_company_name")
+check("btn_chat" in vals("jobChatButton"),
+      "jobChatButton 是详情页底部 #btn_chat（「立即沟通/继续沟通」）")
+check("iv_back" in vals("jobBack"),
+      "jobBack 是详情页/会话页自己的 #iv_back（返回不用系统全局返回键）")
+check("搜索联系人" in (boss.get("searchInputIgnore") or [])
+      and "聊天记录" in (boss.get("searchInputIgnore") or []),
+      "searchInputIgnore 排掉消息页那个「搜索联系人、公司、聊天记录」的框")
+check(boss.get("send") == [],
+      "BOSS 的 send 仍然留空（搜索流程不点聊天框的发送键）")
+
+# ---------------------------------------------------------------------------
+print("\n[5] NodeQuery：排除消息搜索框、半截卡片过滤、写入回读、提交整句")
+# ---------------------------------------------------------------------------
+jc = fn_body(nq, "jobCards")
+check("profile.jobTitle.any { it.matches(n) }" in jc, "jobCards 按 jobTitle 找可见标题")
+check("tb.bottom > listRect.bottom" in jc and "cb.bottom > listRect.bottom" in jc,
+      "半截卡片（标题或卡片底边越过列表底边）必须过滤 —— 点歪会点到举报 #iv_improper")
+check("n.isVisibleToUser" in jc and "seen.add(key)" in jc,
+      "只取可见卡片 + 按职位名/公司去重")
+jco = fn_body(nq, "jobCardOf")
+check("profile.jobCard.any { it.matches(cur) }" in jco and "if (from.isClickable)" in jco,
+      "jobCardOf 从标题往上找卡片锚点，再找可点祖先")
+jcb = fn_body(nq, "jobChatButton")
+check("profile.jobChatButton.any { it.matches(n) }" in jcb,
+      "jobChatButton 按配置找 #btn_chat")
+jbk = fn_body(nq, "jobBackNode")
+check("profile.jobBack.any { it.matches(n) }" in jbk and "clickableAnchor(hit)" in jbk,
+      "jobBackNode 按配置找可见的 #iv_back")
+sen = fn_body(nq, "searchEntryNode")
+check("profile.searchEntry.any { it.matches(n) }" in sen
+      and "looksLikeContactSearch(n, profile)" in sen,
+      "searchEntryNode 先走配置，且排掉消息页的聊天搜索框")
+csz = fn_body(nq, "looksLikeContactSearch")
+check("profile.searchInputIgnore" in csz and "hintText" in csz and "contentDescription" in csz,
+      "looksLikeContactSearch 按配置的提示词查 text/hint/desc，并往上覆盖容器")
+sin = fn_body(nq, "searchInputNode")
+check("profile.input.any { it.matches(n) }" in sin
+      and "looksLikeContactSearch(n, profile)" in sin,
+      "searchInputNode 排除聊天输入框和消息页搜索框（否则会把关键词写错地方）")
+check("minByOrNull { r(it).top }" in sin, "多个可编辑节点时取最上面那个（搜索框在顶栏）")
+fsi = fn_body(nq, "fillSearchInput")
+check('ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, ""' in fsi
+      and "ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, want" in fsi,
+      "fillSearchInput 先清空再写入（带 composing 的框会拼成旧+新）")
+check("input.text?.toString()?.trim() == want" in fsi,
+      "写入后回读校验（ACTION_SET_TEXT 返回 true 不代表字进去了）")
+ssn = fn_body(nq, "searchSubmitNode")
+check('== "搜索"' in ssn and "topLimit" in ssn,
+      "searchSubmitNode 用整句等于「搜索」且限屏幕上半部（包含匹配会命中提示语/气泡）")
+sjl = fn_body(nq, "scrollJobList")
+check("ACTION_SCROLL_FORWARD" in sjl and "list.parent" in sjl,
+      "scrollJobList 先滚列表，列表不吃滚动时退到父容器")
+check("fun swipeUpIn(" in tw and "dispatchGesture" in tw,
+      "TextWriter.swipeUpIn 提供列表内手势上滑兜底（分屏按容器坐标）")
+
+# 语义小复刻：半截卡片 / 隐藏卡片都必须被过滤（规则与 Kotlin jobCards 同一条）
+def visible_cards(cards, list_bottom):
+    out = []
+    seen = set()
+    for c in cards:
+        if not c["visible"]:
+            continue
+        if c["title_bottom"] > list_bottom or c["card_bottom"] > list_bottom:
+            continue
+        if c["card_top"] < 0:
+            continue
+        key = c["title"] + "|" + c["company"]
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(key)
+    return out
+
+
+sample = [
+    {"title": "高级法务专员", "company": "常法法律", "visible": True,
+     "title_bottom": 809, "card_top": 664, "card_bottom": 1245},
+    {"title": "法务经理/主管", "company": "山东润航资产管理", "visible": True,
+     "title_bottom": 1390, "card_top": 1245, "card_bottom": 1826},
+    # 第三张：底边 = 列表底边（2241）内，但整卡在视口下沿、desc 全 hidden —— 这里按“可见标题”仍可处理
+    {"title": "半截卡片", "company": "X", "visible": True,
+     "title_bottom": 2241, "card_top": 1900, "card_bottom": 2300},
+    {"title": "隐藏卡片", "company": "Y", "visible": False,
+     "title_bottom": 900, "card_top": 800, "card_bottom": 1000},
+    {"title": "高级法务专员", "company": "常法法律", "visible": True,
+     "title_bottom": 809, "card_top": 664, "card_bottom": 1245},
+]
+got = visible_cards(sample, 2241)
+check("半截卡片|X" not in got, "语义复刻：卡片底边越过列表底边的被过滤")
+check("隐藏卡片|Y" not in got, "语义复刻：不可见卡片被过滤")
+check(got.count("高级法务专员|常法法律") == 1 and "法务经理/主管|山东润航资产管理" in got,
+      "语义复刻：完整卡片保留且去重")
+
+# ---------------------------------------------------------------------------
+print("\n[6] CaptureService：演示闸、风险横幅之后、作用域开关")
+# ---------------------------------------------------------------------------
+step = between(cap, "private fun batchStep", "private fun afterBatchFill", "batchStep")
+i_halt = step.find("haltIfRiskBanner(root, cfg)")
+i_branch = step.find("if (demoActive && bossSearchPlannedFor(cfg, profile.pkg))")
+i_composer = step.find("if (!NodeQuery.hasComposer(root, profile))")
+check(i_branch > 0 and "bossSearchStep(root, profile, cfg)" in step[i_branch:i_branch + 220],
+      "batchStep 里真的有搜索分支并在分支内 return")
+check(i_halt >= 0 and i_branch > i_halt,
+      "搜索分支排在 haltIfRiskBanner 之后（风险横幅一响就先熔断，不能接着点）")
+check(i_composer > i_branch,
+      "搜索分支排在「先确认是不是在聊天里」之前（结果页没有输入框，不能被当成列表页流程）")
+planned = fn_body(cap, "bossSearchPlannedFor", 600)
+check("cfg.featureOn(Feature.BOSS_SEARCH, pkg)" in planned
+      and "cfg.bossSearchKeywords.isNotEmpty()" in planned,
+      "搜索开关按平台算（featureOn 含 appliesTo），并且关键词非空")
+check("cfg.feature(Feature.BOSS_SEARCH)" not in cap,
+      "执行路径里没有单参 feature(BOSS_SEARCH)（那只管勾没勾，不管平台）")
+bs = fn_body(cap, "bossSearchStep", 6000)
+check("if (!demoActive) return" in bs, "bossSearchStep 自己开头也有 demoActive 硬闸")
+check("bossSearchBusyUntil" in bs, "上一动作冷却期内不重复点同一张卡片")
+check("bossSearchGreeted >= demoLimit" in bs and "stopDemo(" in bs,
+      "打够 demoLimit 个岗位就停（不许无限点）")
+check("bossSearchIdx >= keywords.size" in bs, "所有关键词搜完就停")
+check("NodeQuery.jobChatButton" in bs and "NodeQuery.hasComposer" in bs
+      and "NodeQuery.jobList" in bs and "NodeQuery.searchInputNode" in bs
+      and "NodeQuery.searchEntryNode" in bs and "NodeQuery.searchTabNode" in bs,
+      "搜索主循环的每一屏判据都接上了")
+check("tapNode(" in bs and "logAuto(" in bs, "所有点击走 tapNode、每一步写 logAuto")
+check("bossSearchEntryTries > BOSS_SEARCH_ENTRY_MAX" in bs
+      and "BOSS_SEARCH_ENTRY_MAX = 4" in cap,
+      "点搜索入口/职位 tab 有次数上限（点了没反应不会原地无限点）")
+
+res = fn_body(cap, "bossSearchOnResults", 6000)
+check("store.isDone(key)" in res and "bossSearchStore()" in res,
+      "点卡片前查落盘去重账本（不查就会重复打招呼）")
+check("bossSearchNextGreetAt" in res and "BOSS_SEARCH_GAP_MIN_MS" in res,
+      "结果页点下一张卡片前先等 60~150 秒间隔")
+check("bossSearchSwipeStreak > BOSS_SEARCH_SWIPE_MAX" in res
+      and "bossSearchAdvanceKeyword()" in res,
+      "连续 4 屏没有新岗位就换下一个关键词")
+check("bossSearchEntryTries > BOSS_SEARCH_ENTRY_MAX" in res
+      and "acceptedWithoutHint" in res,
+      "结果页有入口重试上限；读不到顶部关键词时按刚提交兜底，不在结果页空转")
+check("NodeQuery.scrollJobList(target)" in res and "TextWriter.swipeUpIn(this, target)" in res,
+      "翻页先 ACTION_SCROLL_FORWARD，滑不动再手势上滑")
+
+inp = fn_body(cap, "bossSearchOnInput", 4000)
+check("NodeQuery.fillSearchInput(root, profile, keyword)" in inp,
+      "搜索输入页写入关键词（走带清空 + 回读校验的那条）")
+check("NodeQuery.searchSubmitNode(root, profile)" in inp
+      and "ACTION_IME_ENTER" in inp,
+      "提交先找「搜索」按钮，找不到用键盘搜索键兜底")
+check("bossSearchSubmittedKeyword = keyword" in inp and "bossSearchSubmittedAt" in inp,
+      "记下已提交的词/时刻（结果刷新前不重复点提交）")
+
+det = fn_body(cap, "bossSearchOnDetail", 5000)
+check('label.contains("继续")' in det and 'label.contains("立即")' in det,
+      "详情页按 #btn_chat 文案分流：继续跳过 / 立即沟通")
+check("bossSearchGreeted++" in det, "点了立即沟通才计数（跳过的不算）")
+imm = between(det, 'label.contains("立即")', "else ->", "立即分支")
+i_inc = imm.find("bossSearchGreeted++")
+check(i_inc > 0 and "bossSearchMarkDone()" in imm[i_inc:i_inc + 140],
+      "点完立即沟通（立即分支里）立刻记落盘（不等确认，防重复点）")
+check("bossSearchAwaitingGreet" in det and "bossSearchGreetWaitTries" in det,
+      "点了之后等界面反应，多次没变化也不重复点")
+check("bossSearchNextGreetAt = now + BOSS_SEARCH_GAP_MIN_MS" in det,
+      "每个岗位之间排 60~150 秒随机间隔")
+
+sched = fn_body(cap, "scheduleBossSearch", 700)
+check("if (!demoActive) return" in sched, "排程前再查 demoActive（停了就别再排）")
+check("demoRestTask = rest" in sched and "mainHandler.postDelayed(rest, d)" in sched,
+      "定时器登记在 demoRestTask 上（停止撤得掉、心跳不误报）")
+
+done = fn_body(cap, "bossSearchMarkDone", 500)
+check("bossSearchStore().markDone(key)" in done,
+      "去重记账真的写进 BossSearchStore")
+back = fn_body(cap, "bossSearchGoBack", 1600)
+check("NodeQuery.jobBackNode(root, profile)" in back and "tapNode(back" in back
+      and "BOSS_SEARCH_BACK_MAX" in back,
+      "返回走 BOSS 自己的 #iv_back（有次数上限，找不到按钮就说清楚）")
+check("performGlobalAction" not in cap,
+      "CaptureService 里不用系统全局返回（会按掉别的 App 正在看的页面）")
+check("BOSS_SEARCH_GAP_MIN_MS = 60_000L" in cap
+      and "BOSS_SEARCH_GAP_MAX_MS = 150_000L" in cap,
+      "岗位间隔是 60~150 秒（不是演示回复的 4~10 秒）")
+check("BOSS_SEARCH_SWIPE_MAX = 4" in cap, "翻 4 屏没有新岗位就换词")
+
+start_fn = between(cap, "fun startDemo(", "fun stopDemo(", "startDemo")
+clear_fn = between(cap, "private fun clearDemoState", "private fun stopWork", "clearDemoState")
+check("bossSearchReset()" in start_fn, "startDemo 清零搜索状态（上一场不带到下一场）")
+check("bossSearchReset()" in clear_fn, "clearDemoState 清零搜索状态（停止后不留残局）")
+check("bossSearchPlanned(cfg)" in start_fn, "startDemo 写一行「BOSS 搜索已开启」日志")
+pf = between(cap, "private fun demoPreflight", "fun startDemo(", "demoPreflight")
+check("!bossSearchPlannedFor(cfg, it.pkg)" in pf,
+      "自检不把搜索模式的 BOSS 当成「发送键定位不了」拦下")
+
+check("BossSearchStore" in cap and "store.isDone" in res,
+      "CaptureService 用了 BossSearchStore")
+check("fun isDone(" in store_src and "fun markDone(" in store_src and "fun keyOf(" in store_src,
+      "BossSearchStore 有 isDone/markDone/keyOf")
+check('getSharedPreferences("boss_search_jobs"' in store_src,
+      "去重账本用独立 SP 文件，不污染其他配置")
+
+print()
+if fails:
+    print(f"{len(fails)} 项不通过。")
+    raise SystemExit(1)
+print("BOSS 搜索并打招呼接线全部通过。")

@@ -1,0 +1,231 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""「BOSS 搜索并打招呼」判据的反向验证。
+
+在**临时镜像树**里跑，不原地改真文件。每一处都改回"能编译、看起来在跑、
+其实静默失效或静默乱动"的写法：
+
+R1  插件项默认开：装完就会自己搜岗位点「立即沟通」
+R2  执行路径用单参 feature()：别的平台也去找搜索框
+R3  主循环不判 demoActive：演示停了它还在点
+R4  bossSearchStep 少了 demoActive 硬闸
+R5  关键词非空不判：没填关键词也走搜索流程空转
+R6  设置页不写回：关键词填完保存、重启就没了
+R7  设置段不跟插件显隐：关着插件也占一屏
+R8  搜索框不排聊天输入框 / 消息页搜索框：关键词写到错的地方
+R9  写入不回读：ACTION_SET_TEXT 返回 true 当写进去了
+R10 半截卡片不过滤：卡片中心可能落到举报按钮上
+R11 点卡片前不查去重账本：同一岗位反复打招呼
+R12 搜索排程不登记 demoRestTask：停止撤不掉、心跳误报卡住
+R13 clearDemoState 不清搜索状态：停止后留残局
+R14 关键词全搜完不拦：无限重搜
+R15 点完「立即沟通」不记落盘：重复点同一岗位
+R16 结果页不等 60~150 秒间隔：连续点立即沟通
+R17 「搜索」提交改成包含匹配：会点到提示语/气泡
+R18 启动自检不豁免搜索模式：BOSS 永远开不了演示
+R19 返回不按配置找 #iv_back：退回全局返回/找不到按钮空转
+R20 搜索输入页不排聊天输入框与消息搜索框：关键词写到错的地方
+R21 点搜索入口/职位 tab/结果页搜索框没有次数上限：点不动就无限空点
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FEAT = "app/src/main/java/com/autoreply/app/core/Features.kt"
+CFG = "app/src/main/java/com/autoreply/app/core/AppConfig.kt"
+SET = "app/src/main/java/com/autoreply/app/ui/SettingsActivity.kt"
+SEL = "app/src/main/java/com/autoreply/app/platform/Selector.kt"
+NQ = "app/src/main/java/com/autoreply/app/platform/NodeQuery.kt"
+TW = "app/src/main/java/com/autoreply/app/platform/TextWriter.kt"
+CAP = "app/src/main/java/com/autoreply/app/capture/CaptureService.kt"
+STORE = "app/src/main/java/com/autoreply/app/core/guard/BossSearchStore.kt"
+PROFILES = "app/src/main/assets/profiles.json"
+REL = [
+    ("tools/verify_boss_search.py", None),
+    (FEAT, None),
+    (CFG, None),
+    (SET, None),
+    (SEL, None),
+    (NQ, None),
+    (TW, None),
+    (CAP, None),
+    (STORE, None),
+    (PROFILES, None),
+]
+
+CASES = [
+    ("R1 插件项默认打开（装完就自己打招呼）",
+     FEAT,
+     "        // 所以必须显式出厂关，三档预设也不会顺手打开它。\n        onByDefault = false,",
+     "        // 所以必须显式出厂关，三档预设也不会顺手打开它。\n        onByDefault = true,"),
+
+    ("R2 执行路径用单参 feature()（别的平台也搜）",
+     CAP,
+     "        cfg.featureOn(Feature.BOSS_SEARCH, pkg) && cfg.bossSearchKeywords.isNotEmpty()",
+     "        cfg.feature(Feature.BOSS_SEARCH) && cfg.bossSearchKeywords.isNotEmpty()"),
+
+    ("R3 主循环不判 demoActive",
+     CAP,
+     "        if (demoActive && bossSearchPlannedFor(cfg, profile.pkg)) {",
+     "        if (bossSearchPlannedFor(cfg, profile.pkg)) {"),
+
+    ("R4 bossSearchStep 少了 demoActive 硬闸",
+     CAP,
+     "        if (!demoActive) return\n        // 上一个动作还在等界面反应：任何别的路径叫进来都不许重复点同一张卡片",
+     "        // 上一个动作还在等界面反应：任何别的路径叫进来都不许重复点同一张卡片"),
+
+    ("R5 关键词非空不判（没填也走搜索流程）",
+     CAP,
+     "        cfg.featureOn(Feature.BOSS_SEARCH, pkg) && cfg.bossSearchKeywords.isNotEmpty()",
+     "        cfg.featureOn(Feature.BOSS_SEARCH, pkg) && true"),
+
+    ("R6 设置页不写回（填完保存、重启就没了）",
+     SET,
+     '        config.bossSearchKeywords = inputs["bossSearchKeywords"]?.text?.toString().orEmpty()\n'
+     "            .split('\\n', ',', '，').map { it.trim() }.filter { it.isNotEmpty() }\n",
+     ""),
+
+    ("R7 设置段不跟插件显隐（关着也占屏）",
+     SET,
+     "            bossSearchBox.visibility = if (config.feature(Feature.BOSS_SEARCH)) View.VISIBLE else View.GONE",
+     "            bossSearchBox.visibility = View.VISIBLE"),
+
+    ("R8 搜索框不排聊天输入框/消息搜索框",
+     NQ,
+     "            if (profile.input.any { it.matches(n) }) return@collect false\n"
+     "            !looksLikeContactSearch(n, profile)\n",
+     "            true\n"),
+
+    ("R9 写入不回读（返回 true 当写进去了）",
+     NQ,
+     "        return input.text?.toString()?.trim() == want",
+     "        return true"),
+
+    ("R10 半截卡片不过滤（可能点到举报）",
+     NQ,
+     "            if (cb.top < listRect.top || cb.bottom > listRect.bottom) continue",
+     "            if (cb.top < listRect.top) continue"),
+
+    ("R11 点卡片前不查去重账本",
+     CAP,
+     "            if (store.isDone(key)) continue",
+     "            if (false) continue"),
+
+    ("R12 排程不登记 demoRestTask（停止撤不掉）",
+     CAP,
+     "        demoRestTask = rest\n        mainHandler.postDelayed(rest, d)",
+     "        mainHandler.postDelayed(rest, d)"),
+
+    ("R13 clearDemoState 不清搜索状态",
+     CAP,
+     "        listFallbackPeer = \"\"\n        // BOSS 搜索也得按场清：不清的话下一场会从上一场停在的那个关键词/那张卡片接着走，\n"
+     "        // 连「已打够上限」的计数都带进来。\n        bossSearchReset()\n    }",
+     "        listFallbackPeer = \"\"\n    }"),
+
+    ("R14 关键词全搜完不拦（无限重搜）",
+     CAP,
+     "        if (bossSearchIdx >= keywords.size) {",
+     "        if (false) {"),
+
+    ("R15 点完「立即沟通」不记落盘（会重复点）",
+     CAP,
+     "                bossSearchGreeted++\n                bossSearchMarkDone()",
+     "                bossSearchGreeted++"),
+
+    ("R16 结果页不等 60~150 秒间隔",
+     CAP,
+     "            val left = bossSearchNextGreetAt - SystemClock.elapsedRealtime()",
+     "            val left = 0L"),
+
+    ("R17 「搜索」提交改成包含匹配",
+     NQ,
+     '            n.isVisibleToUser && n.text?.toString()?.trim() == "搜索" && r(n).top <= topLimit',
+     '            n.isVisibleToUser && n.text?.toString()?.contains("搜索") && r(n).top <= topLimit'),
+
+    ("R18 自检不豁免搜索模式（BOSS 开不了演示）",
+     CAP,
+     "                    !bossSearchPlannedFor(cfg, it.pkg)",
+     "                    true"),
+
+    ("R19 返回按钮不按配置找（退回全局返回那种写法）",
+     CAP,
+     "        val back = NodeQuery.jobBackNode(root, profile)",
+     "        val back: AccessibilityNodeInfo? = null"),
+
+    ("R21 点搜索入口没有次数上限（点不动就无限空点）",
+     CAP,
+     "            if (bossSearchEntryTries > BOSS_SEARCH_ENTRY_MAX) {",
+     "            if (false) {", "ALL"),
+
+    ("R20 搜索输入页不排聊天输入框与消息搜索框",
+     NQ,
+     "            if (profile.input.any { it.matches(n) }) return@collect false\n"
+     "            !looksLikeContactSearch(n, profile)\n",
+     "            true\n"),
+]
+
+
+def newline_of(p):
+    with open(p, "rb") as f:
+        return "\r\n" if b"\r\n" in f.read() else "\n"
+
+
+def run(dst):
+    p = subprocess.run([sys.executable, os.path.join(dst, "tools", "verify_boss_search.py")],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    out = (p.stdout or "") + (p.stderr or "")
+    red = [l.strip() for l in out.splitlines() if l.strip().startswith("FAIL")]
+    return p.returncode, red
+
+
+def main():
+    dst = tempfile.mkdtemp(prefix="rev_boss_search_")
+    try:
+        for rel, _ in REL:
+            src = os.path.join(ROOT, rel)
+            to = os.path.join(dst, rel)
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            shutil.copyfile(src, to)
+
+        code, red = run(dst)
+        print("原样：%s" % ("绿（判据可跑）" if code == 0 else "红 %d 项 —— 判据本身有问题" % len(red)))
+        if code != 0:
+            for r in red:
+                print("   " + r)
+            return 1
+
+        misses = 0
+        for case in CASES:
+            name, rel, old, new = case[:4]
+            all_occ = len(case) > 4 and case[4] == "ALL"
+            path = os.path.join(dst, rel)
+            nl = newline_of(path)
+            with open(path, encoding="utf-8") as f:
+                s = f.read()
+            if old not in s:
+                print("%s → MISS（镜像里找不到要改的那段）" % name)
+                misses += 1
+                continue
+            with open(path, "w", encoding="utf-8", newline=nl) as f:
+                f.write(s.replace(old, new) if all_occ else s.replace(old, new, 1))
+            code, red = run(dst)
+            hit = code != 0 and red
+            print("%s → %s%s" % (name, "✓ 变红" if hit else "✗ 仍然绿（判据没咬住）",
+                                 ("：" + red[0]) if red else ""))
+            if not hit:
+                misses += 1
+            with open(path, "w", encoding="utf-8", newline=nl) as f:
+                f.write(s)
+
+        code, red = run(dst)
+        print("\n全部还原后复跑：%s" % ("通过" if code == 0 else "仍有 %d 项红" % len(red)))
+        return 1 if (code != 0 or misses) else 0
+    finally:
+        shutil.rmtree(dst, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -420,6 +420,27 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putInt(KEY_FIXED_REPLY_CURSOR, value).apply()
 
     /**
+     * BOSS 搜索关键词（一行一个）：**演示**开始后先拿它在 BOSS 里搜索，
+     * 再在结果列表里挨个点开岗位、「立即沟通」的打招呼。
+     *
+     * **开关在插件页的 `Feature.BOSS_SEARCH`（出厂关、只对 BOSS 直聘生效）**。
+     * 这里只存"搜什么"，不再放第二个开关 —— 两处各管一次就是"开了没反应"的老毛病。
+     * 关键词去重后按顺序用；全部搜完演示停下，不会自己回头重搜。
+     */
+    var bossSearchKeywords: List<String>
+        get() = (sp.getString(KEY_BOSS_SEARCH_KEYWORDS, "") ?: "")
+            .split('\n', ',', '，')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        set(value) = sp.edit()
+            .putString(
+                KEY_BOSS_SEARCH_KEYWORDS,
+                value.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n"),
+            )
+            .apply()
+
+    /**
      * 偶尔分条发：这次生成有多大比例会拆成 2~3 条短消息（0~100）。
      *
      * 真人聊天不是每句一回合 —— 想到一句发一句、补一句解释都很常见。
@@ -982,6 +1003,7 @@ class AppConfig(context: Context) {
         /** 固定回复库：开了就轮换用库里的句子，**不调模型**（BOSS 这类"把人引到微信"的场景）。 */
         private const val KEY_FIXED_REPLY = "fixed_reply_lines"
         private const val KEY_FIXED_REPLY_CURSOR = "fixed_reply_cursor"
+        private const val KEY_BOSS_SEARCH_KEYWORDS = "boss_search_keywords"
         private const val KEY_BURST_CHANCE = "burst_chance"
         private const val KEY_BURST_MAX = "burst_max"
         private const val KEY_BURST_GAP = "burst_gap_seconds"
