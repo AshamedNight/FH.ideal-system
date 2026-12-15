@@ -104,7 +104,8 @@ class PluginsActivity : Activity() {
         Features.Preset.values().forEach { p ->
             // 「这一档正好就是现在的配置」→ 高亮。不写"当前"两个字：
             // 三个 chip 里最多一个亮，亮着本身就是说明。
-            val same = Feature.values().all { Features.isOn(this, it) == Features.presetOn(p, it) }
+            // 「全开」不碰 already-on 的 actsForYou 项，所以用 presetMatches 判。
+            val same = Features.presetMatches(this, p)
             presetRow.addView(chip(
                 p.label,
                 same,
@@ -123,7 +124,7 @@ class PluginsActivity : Activity() {
         root.addView(presetRow)
         root.addView(TextView(this).apply {
             text = Features.Preset.values().firstOrNull { p ->
-                Feature.values().all { Features.isOn(this@PluginsActivity, it) == Features.presetOn(p, it) }
+                Features.presetMatches(this@PluginsActivity, p)
             }?.note ?: "现在是一份自己调过的配置（不对应任何预设）。"
             setTextAppearance(R.style.TextNote)
             setPadding(0, dp(10), 0, 0)

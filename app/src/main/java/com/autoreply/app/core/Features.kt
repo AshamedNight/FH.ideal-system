@@ -11,7 +11,8 @@ enum class FeatureGroup(val label: String, val note: String) {
     TOOL("工具", "平时偶尔翻一下的页面"),
     BOSS(
         "BOSS 直聘",
-        "只对 `com.hpbr.bosszhipin` 生效的一整套，出厂全关。" +
+        "只对 `com.hpbr.bosszhipin` 生效的一整套。除「限制模型调用」默认开着外，" +
+            "其余都出厂全关（它们会替你出手）。" +
             "换到别的平台一律不生效 —— 把它的包名填进「目标应用」也一样。",
     ),
     DEBUG("调试", "出问题时才用"),
@@ -132,14 +133,27 @@ enum class Feature(
 
     // ---- BOSS 直聘 ----
     //
-    // 这一组各自独立：固定回复库决定"说什么"，后两项决定"替你把微信号换过来"，
-    // 最后一项「搜索并打招呼」走的是另一条路（搜岗位 → 点「立即沟通」）。
+    // 这一组各自独立：限制开关决定"BOSS 里让不让模型插手"，固定回复库决定"说什么"，
+    // 后两项决定"替你把微信号换过来"，最后一项「搜索并打招呼」走的是另一条路
+    //（搜岗位 → 点「立即沟通」）。
     // 可以只开第一项（只看它回话不出手），也可以只开后两项（让它自己换微信）。
     //
-    // 为什么整组出厂全关：这一组的后果都比"填一句草稿"重一档 ——
+    // 为什么其余几项整组出厂全关：它们的后果都比"填一句草稿"重一档 ——
     // 固定回复意味着从此不看对方说了什么，换微信意味着把微信号给出去。
     // 默认关，用户自己决定什么时候打开；开也别指望"三档预设"顺手带上（见 [actsForYou]）。
+    //
+    // 「限制模型调用」是唯一的例外：它不是替你出手，而是**关掉**一个不该在 BOSS 里出现的能力
+    //（模型写的是陪聊风格），所以默认开；关掉之后 BOSS 里才允许调模型。
 
+    BOSS_NO_MODEL(
+        "boss_no_model", FeatureGroup.BOSS,
+        "限制模型调用",
+        "开着时 BOSS 里一次也不调模型：回复只从「固定回复库」那几句里轮换" +
+            "（开场白 / 二次招呼库照旧）。库空着，或者「固定回复库」没开，" +
+            "这一轮就不生成 —— 绝不偷偷退回聊天模型。",
+        "BOSS 里也允许调模型写聊天回复 —— 当前的模型是陪聊风格，放在招聘场景里并不合适。",
+        onByDefault = true,
+    ),
     FIXED_REPLY(
         "fixed_reply", FeatureGroup.BOSS,
         "固定回复库",
@@ -327,7 +341,8 @@ object Features {
         ALL(
             "全开",
             "调参、试新功能时用。**会替你做动作的那几项不会被一起打开** —— " +
-                "它们替你发消息、替你交微信号，只能单独开。",
+                "它们替你发消息、替你交微信号，只能单独开；你已经单独开着的保持不动，" +
+                "不会被「全开」顺手关掉。",
         ),
     }
 
@@ -342,13 +357,33 @@ object Features {
         Preset.ALL -> !f.actsForYou
     }
 
+    /**
+     * 「全开」专用：会替你出手的项（`actsForYou`）**保持用户当前的开或关**，不改。
+     *
+     * 为什么不能沿用 `presetOn` 直接写 false：用户已经单独打开的演示、搜索并打招呼、
+     * 换微信，点一次「全开」就被顺手关掉 —— 按钮名字写着"全开"，实际做的却是"关掉
+     * 我特意开的那几项"，既看不懂也容易误关掉正在跑的演示。
+     *
+     * 「全开」的底线仍是"绝不替用户打开危险项"：关着的保持关着，只保留已经开着的。
+     * 其它两档（基础 / 日常）是"收起来"，照旧把 `actsForYou` 关掉。
+     */
+    fun presetKeeps(p: Preset, f: Feature): Boolean = p == Preset.ALL && f.actsForYou
+
+    /** 界面用：当前配置是否正好等于这一档（「全开」下已开着的危险项不算不一致）。 */
+    fun presetMatches(ctx: Context, p: Preset): Boolean =
+        Feature.values().all { f ->
+            presetKeeps(p, f) || isOn(ctx, f) == presetOn(p, f)
+        }
+
     fun applyPreset(ctx: Context, p: Preset) {
         val sp = ctx.applicationContext.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE)
         val all = Feature.values()
+        val before = cache ?: load(ctx).also { cache = it }
         val next = BooleanArray(all.size)
         val e = sp.edit()
         all.forEachIndexed { i, f ->
-            val on = presetOn(p, f)
+            // 会替你出手的项在「全开」下保持原样：不清掉已经打开的，也不打开关着的。
+            val on = if (presetKeeps(p, f)) before[i] else presetOn(p, f)
             next[i] = on
             e.putBoolean(f.id, on)
         }

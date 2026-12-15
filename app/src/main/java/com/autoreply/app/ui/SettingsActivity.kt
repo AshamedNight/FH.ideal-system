@@ -882,13 +882,20 @@ class SettingsActivity : Activity() {
                     "按顺序轮换，一句一条；留空则退回模型。同样支持 {昵称} {原话} {时段}。\n" +
                     "只对 BOSS 直聘（com.hpbr.bosszhipin）生效：在其他平台上，" +
                     "开关开着、这里也填满了，回复仍然交给模型 —— " +
-                    "同一批话术搬到别的平台就是群发广告。"
+                    "同一批话术搬到别的平台就是群发广告。\n" +
+                    "插件页 BOSS 组的「限制模型调用」默认开着：BOSS 里模型一次都不调；" +
+                    "这里没填 / 没开固定回复库时，这一轮直接不回，不会偷偷走模型。"
             )
         )
         fixedBox.addView(
             liveStatus {
                 if (config.fixedReplyLines.isEmpty()) {
-                    "「固定回复库」开着，但下面一条话都没填 —— 仍走模型。" to true
+                    if (config.feature(Feature.BOSS_NO_MODEL)) {
+                        "「固定回复库」开着，但下面一条话都没填 —— " +
+                            "「限制模型调用」也开着，BOSS 里这一轮直接不回（不会走模型）。" to true
+                    } else {
+                        "「固定回复库」开着，但下面一条话都没填 —— 仍走模型。" to true
+                    }
                 } else {
                     null
                 }
@@ -1942,10 +1949,21 @@ class SettingsActivity : Activity() {
         }
         // 这一行必须三态写清：开关关着 / 开着但库空 / 真的在用。
         // 只写「N 条」的话，开关关着时用户会以为在跑固定话术（同「开场白」那行的老毛病）。
+        // 「限制模型调用」开着时，BOSS 里模型完全不调：库空/没开库就是这一轮不回。
+        val bossNoModelOn = config.feature(Feature.BOSS_NO_MODEL)
         val fixedReply = when {
-            !config.feature(Feature.FIXED_REPLY) -> "插件里关着（走模型）"
-            config.fixedReplyLines.isEmpty() -> "插件里开着但库空（走模型）"
+            !config.feature(Feature.FIXED_REPLY) ->
+                if (bossNoModelOn) "插件里关着（BOSS 限制模型：不回，不调模型）"
+                else "插件里关着（走模型）"
+            config.fixedReplyLines.isEmpty() ->
+                if (bossNoModelOn) "插件里开着但库空（BOSS 限制模型：不回）"
+                else "插件里开着但库空（走模型）"
             else -> "${config.fixedReplyLines.size} 条轮换"
+        }
+        val modelGuard = if (bossNoModelOn) {
+            "BOSS 里不调模型（只用固定话术）"
+        } else {
+            "关着（BOSS 里也允许调模型）"
         }
         // 同固定回复那行：三态写清（插件关着 / 开着但关键词空 / N 个词），
         // 只写「N 个」会让关着插件的人以为演示会去搜。
@@ -1971,6 +1989,7 @@ class SettingsActivity : Activity() {
             "开场白" to greet,
             "二次招呼" to rejoinGreet,
             "固定回复" to fixedReply,
+            "BOSS 限制" to modelGuard,
             "BOSS 搜索" to bossSearch,
             "插件" to plugins,
         )
