@@ -3013,8 +3013,158 @@ object NodeQuery {
             if (!n.isVisibleToUser || looksLikeContactSearch(n, profile)) return@collect false
             val t = n.text?.toString().orEmpty() + " " + n.contentDescription?.toString().orEmpty()
             t.contains("搜索")
-        }.minByOrNull { r(it).top } ?: return null
+        }.minByOrNull { r(it).top } ?: return topRightSearchIcon(root, profile)
         return clickableAnchor(hit)
+    }
+
+    /**
+     * 职位页右上角那个**没有文案、没有 desc 的放大镜图标**（2026-12-15 真机截图）。
+     *
+     * 为什么留这条形状兜底：`searchEntry` 里的 viewId / contentDesc 判据都依赖节点带
+     * 「search / 搜索」，而改版后的职位页顶栏只有一颗纯 ImageView 图标。这里按形状找：
+     * 可见、位于屏幕上沿（顶栏高度以内）、靠右、近似正方形、不是聊天输入框/消息页搜索框。
+     *
+     * 只作为配置都命中不到时的最后一步 —— 能认出 id/文案时永远走不到这里。
+     */
+    private fun topRightSearchIcon(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+    ): AccessibilityNodeInfo? {
+        val screen = r(root)
+        if (screen.width() <= 0 || screen.height() <= 0) return null
+        val topLimit = screen.top + screen.height() * 12 / 100
+        val rightStart = screen.left + screen.width() * 70 / 100
+        val maxSize = screen.width() * 14 / 100
+        val hit = collect(root) { n ->
+            if (!n.isVisibleToUser || !n.isClickable) return@collect false
+            if (looksLikeContactSearch(n, profile)) return@collect false
+            if (profile.jobBack.any { it.matches(n) }) return@collect false
+            if (profile.input.any { it.matches(n) }) return@collect false
+            val cls = n.className?.toString().orEmpty()
+            if (!cls.endsWith("ImageView") && !cls.endsWith("ImageButton")) return@collect false
+            val b = r(n)
+            if (b.width() <= 0 || b.height() <= 0) return@collect false
+            if (b.width() > maxSize || b.height() > maxSize) return@collect false
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            val square = kotlin.math.abs(w - h) <= kotlin.math.max(w, h) * 0.35f
+            square && b.top <= topLimit && b.left >= rightStart
+        }.minByOrNull { r(it).left }
+        return hit
+    }
+
+    /**
+     * 消息页底部「消息」tab（`#cl_tab_3`；2026-12-15 加，用来从搜索流程切去查回复）。
+     */
+    fun messageTabNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.messageTab.isEmpty()) return null
+        val hit = collect(root) { n ->
+            n.isVisibleToUser && profile.messageTab.any { it.matches(n) }
+        }.firstOrNull() ?: return null
+        return clickableAnchor(hit)
+    }
+
+    /**
+     * 现在是不是 BOSS 的**消息列表页**。
+     *
+     * 消息列表 dump（2026-12-10）的特征：底部有 tab 栏、顶部有「搜索联系人…」框、
+     * 会话行锚点 `#tv_name`；聊天页有输入框（[hasComposer]）先排掉，结果页有
+     * `#recyclerView_list`、详情页有 `#btn_chat`、搜索输入页有可编辑搜索框也都排掉。
+     */
+    fun messageListPage(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        if (hasComposer(root, profile)) return false
+        if (jobList(root, profile) != null) return false
+        if (jobChatButton(root, profile) != null) return false
+        if (searchInputNode(root, profile) != null) return false
+        if (profile.messageTab.isNotEmpty()) {
+            val tabShown = collect(root) { n ->
+                n.isVisibleToUser && profile.messageTab.any { it.matches(n) }
+            }.isNotEmpty()
+            if (!tabShown) return false
+        }
+        val hasRow = profile.listItem.isNotEmpty() && collect(root) { n ->
+            n.isVisibleToUser && profile.listItem.any { it.matches(n) }
+        }.isNotEmpty()
+        if (hasRow) return true
+        if (profile.searchInputIgnore.isNotEmpty()) {
+            val hasContactSearch = collect(root) { n ->
+                if (!n.isVisibleToUser) return@collect false
+                val t = listOf(
+                    n.text?.toString().orEmpty(),
+                    n.hintText?.toString().orEmpty(),
+                    n.contentDescription?.toString().orEmpty(),
+                ).joinToString(" ")
+                t.isNotEmpty() && profile.searchInputIgnore.any { t.contains(it) }
+            }.isNotEmpty()
+            if (hasContactSearch) return true
+        }
+        return firstMatch(root, profile.messageList) != null
+    }
+
+    /** 消息列表里的一行会话（BOSS：裸 ViewGroup 行，用 `#tv_name` 当锚点）。 */
+    data class ConvRow(
+        val name: String,
+        val position: String,
+        val last: String,
+        val status: String,
+        /** 可点的那一行容器。 */
+        val node: AccessibilityNodeInfo,
+        val key: String,
+    )
+
+    /**
+     * 消息列表页上可见的会话行（按屏幕从上到下）。
+     *
+     * 行容器没有 id（裸 ViewGroup），从 `#tv_name` 往上找最近的 clickable 祖先；
+     * 职位名 / 最后一条 / 状态分别按 `convPosition` / `convLast` / `convStatus` 读。
+     */
+    fun convRows(root: AccessibilityNodeInfo, profile: PlatformProfile): List<ConvRow> {
+        if (profile.listItem.isEmpty()) return emptyList()
+        val names = collect(root) { n -> n.isVisibleToUser && profile.listItem.any { it.matches(n) } }
+        val out = ArrayList<ConvRow>()
+        val seen = HashSet<String>()
+        val screen = r(root)
+        for (nameNode in names) {
+            val name = nameNode.text?.toString()?.trim().orEmpty()
+            if (name.isEmpty()) continue
+            val row = convRowOf(nameNode) ?: continue
+            val rb = r(row)
+            if (!row.isVisibleToUser || rb.width() <= 0 || rb.height() <= 0) continue
+            if (screen.height() > 0 && (rb.bottom <= screen.top || rb.top >= screen.bottom)) continue
+            val position = nodeTextIn(row, profile.convPosition)
+            val last = nodeTextIn(row, profile.convLast)
+            val status = nodeTextIn(row, profile.convStatus)
+            val key = "$name\u241F$position"
+            if (!seen.add(key)) continue
+            out.add(ConvRow(name, position, last, status, row, key))
+        }
+        return out.sortedBy { r(it.node).top }
+    }
+
+    private fun nodeTextIn(
+        row: AccessibilityNodeInfo,
+        selectors: List<Selector>,
+    ): String {
+        if (selectors.isEmpty()) return ""
+        return selectors.firstNotNullOfOrNull { sel ->
+            collect(row, maxDepth = 8) { sel.matches(it) }
+                .firstOrNull()?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        }.orEmpty()
+    }
+
+    private fun convRowOf(nameNode: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val nameH = r(nameNode).height()
+        var cur: AccessibilityNodeInfo? = nameNode
+        var fallback: AccessibilityNodeInfo? = null
+        var depth = 0
+        while (cur != null && depth <= 8) {
+            val b = r(cur)
+            if (b.width() > 0 && b.height() > nameH * 2) fallback = cur
+            if (cur.isClickable && b.width() > 0 && b.height() > 0) return cur
+            cur = cur.parent
+            depth++
+        }
+        return fallback
     }
 
     /**
@@ -3031,13 +3181,23 @@ object NodeQuery {
         if (ignore.isEmpty()) return false
         var cur: AccessibilityNodeInfo? = node
         var depth = 0
-        while (cur != null && depth <= 3) {
+        while (cur != null && depth <= 2) {
             val t = listOf(
                 cur.text?.toString().orEmpty(),
                 cur.hintText?.toString().orEmpty(),
                 cur.contentDescription?.toString().orEmpty(),
             ).joinToString(" ")
             if (t.isNotEmpty() && ignore.any { t.contains(it) }) return true
+            // 同一个搜索栏里的兄弟/子节点带提示词（消息页那颗 `#iv_search` 自己没文字，
+            // 但同一条 `#cl_search` 里的 EditText 写着「搜索联系人、公司、聊天记录」）。
+            if (collect(cur, maxDepth = 3) { n ->
+                val s = listOf(
+                    n.text?.toString().orEmpty(),
+                    n.hintText?.toString().orEmpty(),
+                    n.contentDescription?.toString().orEmpty(),
+                ).joinToString(" ")
+                s.isNotEmpty() && ignore.any { s.contains(it) }
+            }.isNotEmpty()) return true
             cur = cur.parent
             depth++
         }

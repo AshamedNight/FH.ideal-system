@@ -331,8 +331,21 @@ class CaptureService : AccessibilityService() {
         /** 搜索提交后等结果刷新的上限：这期间同一个词不重复点提交。 */
         private const val BOSS_SEARCH_SUBMIT_WAIT_MS = 8_000L
 
-        /** 点了「立即沟通」后等界面反应（进会话/按钮变「继续」）的轮询次数。 */
-        private const val BOSS_SEARCH_GREET_WAIT_TRIES = 4
+        /** 每打满 30 个招呼就退出搜索页，到消息页查 BOSS 回复、发固定一句、点换微信。 */
+        private const val BOSS_SEARCH_REPLY_EVERY = 30
+
+        /** 退出搜索页 / 消息列表 ↔ 会话来回的连续步数上限（认不出页面时别原地空转）。 */
+        private const val BOSS_SEARCH_REPLY_NAV_MAX = 10
+
+        /** 点了固定回复的发送后，确认发出的轮询次数。 */
+        private const val BOSS_SEARCH_REPLY_SEND_MAX = 3
+
+        /** 查回复流程的四个阶段（0 = 不在查回复，正常搜索打招呼）。 */
+        private const val BOSS_REPLY_PHASE_OFF = 0
+        private const val BOSS_REPLY_PHASE_LEAVE_SEARCH = 1
+        private const val BOSS_REPLY_PHASE_LIST = 2
+        private const val BOSS_REPLY_PHASE_CHAT = 3
+        private const val BOSS_REPLY_PHASE_BACK = 4
 
         /**
          * 心跳间隔。
@@ -1550,11 +1563,23 @@ class CaptureService : AccessibilityService() {
     /** 已点开、正在等详情页/会话页反应的那张卡片。 */
     private var bossSearchPendingKey = ""
     private var bossSearchPendingTitle = ""
-    /** 已经点了「立即沟通」、还没确认进会话/按钮变「继续沟通」。 */
+    /** 已经点了「立即沟通」、还没回到结果列表（进会话页/详情页按钮变「继续」都算）。 */
     private var bossSearchAwaitingGreet = false
-    private var bossSearchGreetWaitTries = 0
     /** 这一场已经打过招呼的岗位数（上限复用 demoLimit；不碰 demoSent 的唯一计数点）。 */
     private var bossSearchGreeted = 0
+    /** 这一场打过招呼的岗位名：查回复时按消息列表行的「公司 | 职位」认回对应会话。 */
+    private val bossReplyGreetedTitles = HashSet<String>()
+    /** 查回复流程当前阶段（[BOSS_REPLY_PHASE_*]）。 */
+    private var bossReplyPhase = 0
+    /** 会话页内的子步骤：0 判断有没有回复 / 1 已写固定句待点发送 / 2 等确认发出 / 3 换微信 / 4 等确认弹窗 / 5 收尾返回。 */
+    private var bossReplyWaitStep = 0
+    /** 这一轮查回复里已经点开过的会话 key（避免同一行反复进）。 */
+    private val bossReplyDoneKeys = HashSet<String>()
+    /** 当前正在处理的会话 key / 写入的固定回复句。 */
+    private var bossReplyPeer = ""
+    private var bossReplyLine = ""
+    /** 查回复流程里的重试计数（切阶段清零）。 */
+    private var bossReplyTries = 0
     /** 当前关键词连续翻了几屏都没有新岗位。 */
     private var bossSearchSwipeStreak = 0
     /** 认不出当前页面的连续次数。 */
@@ -2125,8 +2150,10 @@ class CaptureService : AccessibilityService() {
             val kw = cfg.bossSearchKeywords
             logAuto(
                 "演示：BOSS 搜索已开启 —— ${kw.size} 个关键词（${kw.joinToString("、")}）；" +
-                    "先搜索再逐个岗位打招呼，每个岗位间隔 " +
-                    "${BOSS_SEARCH_GAP_MIN_MS / 1000}~${BOSS_SEARCH_GAP_MAX_MS / 1000} 秒"
+                    "先搜索再逐个岗位打招呼（点完立即沟通不等回复直接返回），每个岗位间隔 " +
+                    "${BOSS_SEARCH_GAP_MIN_MS / 1000}~${BOSS_SEARCH_GAP_MAX_MS / 1000} 秒；" +
+                    "每打满 $BOSS_SEARCH_REPLY_EVERY 个招呼去消息页查一次 BOSS 回复，" +
+                    "有回复就发固定回复库第一句并点「换微信」"
             )
         }
         // 上一句还在生成（往往是通知刚来）时说清现状：接下来主循环会在
@@ -3291,8 +3318,14 @@ class CaptureService : AccessibilityService() {
         bossSearchPendingKey = ""
         bossSearchPendingTitle = ""
         bossSearchAwaitingGreet = false
-        bossSearchGreetWaitTries = 0
         bossSearchGreeted = 0
+        bossReplyGreetedTitles.clear()
+        bossReplyPhase = BOSS_REPLY_PHASE_OFF
+        bossReplyWaitStep = 0
+        bossReplyDoneKeys.clear()
+        bossReplyPeer = ""
+        bossReplyLine = ""
+        bossReplyTries = 0
         bossSearchSwipeStreak = 0
         bossSearchUnknownTries = 0
         bossSearchEntryTries = 0
@@ -3333,7 +3366,6 @@ class CaptureService : AccessibilityService() {
         bossSearchPendingKey = ""
         bossSearchPendingTitle = ""
         bossSearchAwaitingGreet = false
-        bossSearchGreetWaitTries = 0
         bossSearchSwipeStreak = 0
         bossSearchUnknownTries = 0
         bossSearchEntryTries = 0
@@ -3380,6 +3412,13 @@ class CaptureService : AccessibilityService() {
         // 上一个动作还在等界面反应：任何别的路径叫进来都不许重复点同一张卡片
         if (SystemClock.elapsedRealtime() < bossSearchBusyUntil) return
 
+        // 0) 查回复流程（每 30 个招呼触发一次）：排在 demoLimit 停止之前 ——
+        //    第 30 个刚好是上限时，也要先把消息页的回复查完再收工。
+        if (bossReplyPhase != BOSS_REPLY_PHASE_OFF) {
+            bossSearchReplyStep(root, profile, cfg)
+            return
+        }
+
         if (bossSearchGreeted >= demoLimit) {
             stopDemo("演示结束：BOSS 搜索已打招呼 $bossSearchGreeted/$demoLimit 个岗位")
             return
@@ -3407,7 +3446,7 @@ class CaptureService : AccessibilityService() {
                 val title = bossSearchPendingTitle.ifEmpty { "这个岗位" }
                 bossSearchAwaitingGreet = false
                 bossSearchMarkDone()
-                logAuto("演示：BOSS 搜索 —— 已进入「$title」的会话页（平台招呼/已沟通）")
+                logAuto("演示：BOSS 搜索 —— 已进入「$title」的会话页（平台招呼已发出），不等回复直接返回")
             }
             bossSearchGoBack(root, profile, "离开会话页回结果列表")
             return
@@ -3564,7 +3603,6 @@ class CaptureService : AccessibilityService() {
             bossSearchPendingKey = key
             bossSearchPendingTitle = card.title
             bossSearchAwaitingGreet = false
-            bossSearchGreetWaitTries = 0
             bossSearchSwipeStreak = 0
             val label = card.title + if (card.company.isEmpty()) "" else "（${card.company}）"
             if (!tapNode(card.node, "岗位卡片「${card.title}」")) {
@@ -3674,16 +3712,11 @@ class CaptureService : AccessibilityService() {
             }
             label.contains("立即") -> {
                 if (bossSearchAwaitingGreet) {
-                    // 刚点过还在等界面反应：别重复点（再点一次可能就是重复招呼）
-                    bossSearchGreetWaitTries++
-                    if (bossSearchGreetWaitTries <= BOSS_SEARCH_GREET_WAIT_TRIES) {
-                        scheduleBossSearch(2_000L)
-                        return
-                    }
-                    logAuto("演示：BOSS 搜索 —— 点了「立即沟通」后界面没变化，按已打过招呼处理，回结果列表")
+                    // 刚点完「立即沟通」：平台已经把招呼发出去了 —— 不等界面跳转、
+                    // 更不等对方回复，看到还停在详情页就直接点返回回结果列表。
                     bossSearchAwaitingGreet = false
-                    bossSearchMarkDone()
-                    bossSearchGoBack(root, profile, "回结果列表")
+                    logAuto("演示：BOSS 搜索 —— 已点「立即沟通」，不等回复直接返回结果列表")
+                    bossSearchGoBack(root, profile, "打完招呼直接回结果列表")
                     return
                 }
                 if (!tapNode(btn, "「立即沟通」")) {
@@ -3691,8 +3724,8 @@ class CaptureService : AccessibilityService() {
                     return
                 }
                 val title = bossSearchPendingTitle.ifEmpty { "这个岗位" }
+                if (bossSearchPendingTitle.isNotEmpty()) bossReplyGreetedTitles.add(bossSearchPendingTitle)
                 bossSearchAwaitingGreet = true
-                bossSearchGreetWaitTries = 0
                 bossSearchGreeted++
                 bossSearchMarkDone()
                 val now = SystemClock.elapsedRealtime()
@@ -3702,7 +3735,17 @@ class CaptureService : AccessibilityService() {
                     "演示：BOSS 搜索 —— 已点「立即沟通」：「$title」" +
                         "（本场已打招呼 $bossSearchGreeted/$demoLimit 个岗位）"
                 )
-                scheduleBossSearch(2_500L)
+                // 每打满 30 个招呼：先记下待查回复，下一拍先点返回退出搜索页，再去消息页。
+                if (bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0) {
+                    bossReplyPhase = BOSS_REPLY_PHASE_LEAVE_SEARCH
+                    bossReplyTries = 0
+                    bossReplyDoneKeys.clear()
+                    logAuto(
+                        "演示：BOSS 搜索 —— 已打满 $bossSearchGreeted 个招呼，" +
+                            "按节奏退出搜索页去消息页看有没有 BOSS 回复"
+                    )
+                }
+                scheduleBossSearch(1_200L)
             }
             else -> {
                 logAuto("演示：BOSS 搜索 —— 详情页底部按钮文案不认识：「$label」，跳过并返回结果列表")
@@ -3711,6 +3754,426 @@ class CaptureService : AccessibilityService() {
                 bossSearchGoBack(root, profile, "回结果列表")
             }
         }
+    }
+
+    // ---- BOSS「每 30 个招呼 → 退出搜索页 → 消息页查回复 → 发固定一句 → 换微信」 ----
+    //
+    // 用户需求（2026-12-15）：
+    //   · 详情页点完「立即沟通」就发出平台招呼，**不等对方回复**，直接点返回结果页继续下一个；
+    //   · 每打满 30 个招呼，退出搜索页 → 切底部「消息」tab → 看有没有 BOSS 回复；
+    //   · 有回复的会话点开，发设置好的那一句话（固定回复库第一句），再点顶部「换微信」。
+    //
+    // 这几段挂在 bossSearchStep 最前面，共用 scheduleBossSearch 的冷却与 demoRestTask 登记
+    //（「停止」一样撤得掉、心跳照样认得出这是计划内的等待）。
+
+    /** 查回复流程的一个 tick：按阶段分发。 */
+    private fun bossSearchReplyStep(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        cfg: AppConfig,
+    ) {
+        when (bossReplyPhase) {
+            BOSS_REPLY_PHASE_LEAVE_SEARCH -> bossSearchReplyNavStep(root, profile)
+            BOSS_REPLY_PHASE_LIST -> bossSearchReplyListStep(root, profile)
+            BOSS_REPLY_PHASE_CHAT -> bossSearchReplyChatStep(root, profile, cfg)
+            BOSS_REPLY_PHASE_BACK -> bossSearchReplyBackStep(root, profile)
+        }
+    }
+
+    /** 阶段 1：退出搜索页（结果页/详情页/会话页先点返回）→ 切底部「消息」tab。 */
+    private fun bossSearchReplyNavStep(root: AccessibilityNodeInfo, profile: PlatformProfile) {
+        if (NodeQuery.messageListPage(root, profile)) {
+            bossReplyPhase = BOSS_REPLY_PHASE_LIST
+            bossReplyTries = 0
+            logAuto("演示：BOSS 回复检查 —— 已到消息页，看看有没有 BOSS 回复")
+            scheduleBossSearch(1_200L)
+            return
+        }
+        val tab = NodeQuery.messageTabNode(root, profile)
+        if (tab != null) {
+            bossReplyTries++
+            if (bossReplyTries > BOSS_SEARCH_REPLY_NAV_MAX) {
+                stopDemo(
+                    "演示停下：点了 $bossReplyTries 次底部「消息」tab 也没进消息页 —— " +
+                        "把这一屏「抓取界面」存一份，按它补 profiles.json 里 BOSS 的 messageTab"
+                )
+                return
+            }
+            if (!tapNode(tab, "底部「消息」tab")) {
+                stopDemo("演示停下：底部「消息」tab 点不动（检查无障碍手势权限）")
+                return
+            }
+            logAuto("演示：BOSS 回复检查 —— 点底部「消息」切到消息页")
+            scheduleBossSearch(1_800L)
+            return
+        }
+        val back = NodeQuery.jobBackNode(root, profile)
+        if (back != null) {
+            bossReplyTries++
+            if (bossReplyTries > BOSS_SEARCH_REPLY_NAV_MAX) {
+                stopDemo(
+                    "演示停下：退出搜索页点了 $bossReplyTries 次返回也没到消息页 —— " +
+                        "先手动切到 BOSS 的「消息」页再点开始演示"
+                )
+                return
+            }
+            if (!tapNode(back, "返回退出搜索页")) {
+                stopDemo("演示停下：返回按钮点不动（检查无障碍手势权限）")
+                return
+            }
+            logAuto("演示：BOSS 回复检查 —— 先退出搜索页，再去消息页")
+            scheduleBossSearch(1_800L)
+            return
+        }
+        bossReplyTries++
+        if (bossReplyTries > BOSS_SEARCH_REPLY_NAV_MAX) {
+            stopDemo(
+                "演示停下：退出搜索页时既找不到底部「消息」tab，也找不到返回键 —— " +
+                    "把这一屏「抓取界面」存一份，按它补 messageTab / jobBack"
+            )
+            return
+        }
+        scheduleBossSearch(1_500L)
+    }
+
+    /** 阶段 2：消息列表逐行看，「公司 | 职位」对得上本场打过招呼的岗位才点开确认。 */
+    private fun bossSearchReplyListStep(root: AccessibilityNodeInfo, profile: PlatformProfile) {
+        if (!NodeQuery.messageListPage(root, profile)) {
+            // 还在会话页 / 页面切走了：交给阶段 1 重新导航，别在列表判据上死等
+            bossSearchReplyNavStep(root, profile)
+            return
+        }
+        if (bossReplyGreetedTitles.isEmpty()) {
+            logAuto("演示：BOSS 回复检查 —— 本场还没记下打过招呼的岗位，直接回搜索")
+            bossSearchReplyFinish(root, profile)
+            return
+        }
+        bossReplyTries = 0
+        val rows = NodeQuery.convRows(root, profile)
+        val candidates = rows.filter { row ->
+            row.key !in bossReplyDoneKeys && convMatchesGreeted(row.position)
+        }
+        for (row in candidates) {
+            bossReplyDoneKeys.add(row.key)
+            bossReplyPeer = row.key
+            bossReplyWaitStep = 0
+            bossReplyTries = 0
+            bossReplyLine = ""
+            if (!tapNode(row.node, "会话「${row.name}」")) {
+                logAuto("演示：BOSS 回复检查 —— 会话「${row.name}」点不开，跳过")
+                continue
+            }
+            logAuto(
+                "演示：BOSS 回复检查 —— 点开「${row.name}」" +
+                    "（${row.position}）看有没有回复"
+            )
+            bossReplyPhase = BOSS_REPLY_PHASE_CHAT
+            scheduleBossSearch(1_800L)
+            return
+        }
+        bossSearchReplyFinish(root, profile)
+    }
+
+    /** 「公司 | 职位」里能不能认出本场打过招呼的岗位名。 */
+    private fun convMatchesGreeted(position: String): Boolean {
+        if (position.isEmpty()) return false
+        val titlePart = position.substringAfter('|').trim()
+        return bossReplyGreetedTitles.any { t ->
+            if (t.length < 2) return@any false
+            position.contains(t) || (titlePart.isNotEmpty() && (titlePart.contains(t) || t.contains(titlePart)))
+        }
+    }
+
+    /** 阶段 3：会话页里判断有没有回复 → 写固定一句 → 点发送 → 换微信。 */
+    private fun bossSearchReplyChatStep(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        cfg: AppConfig,
+    ) {
+        if (!NodeQuery.hasComposer(root, profile)) {
+            // 会话加载中 / 弹了别的页面：等几次再退回消息列表
+            bossReplyTries++
+            if (bossReplyTries <= 4) {
+                scheduleBossSearch(1_200L)
+                return
+            }
+            logAuto("演示：BOSS 回复检查 —— 点开后没进到聊天页，退回消息列表")
+            bossSearchReplyLeaveChat()
+            return
+        }
+        val peer = NodeQuery.peerName(root, profile)
+        when (bossReplyWaitStep) {
+            0 -> bossSearchReplyJudgeStep(root, profile, cfg, peer)
+            1 -> bossSearchReplySendTapStep(root, profile, peer)
+            2 -> bossSearchReplySendConfirmStep(root, profile, peer)
+            3 -> bossSearchReplyExchangeStep(root, profile, cfg, peer)
+            4 -> bossSearchReplyExchangeConfirmStep(root, profile)
+            else -> {
+                logAuto("演示：BOSS 回复检查 —— 这一位处理完，回消息列表")
+                bossSearchReplyLeaveChat()
+            }
+        }
+    }
+
+    /** 子步骤 0：读会话最后一条 —— 对方发的才算有回复，才发「设置好的那一句」。 */
+    private fun bossSearchReplyJudgeStep(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        cfg: AppConfig,
+        peer: String,
+    ) {
+        val label = peer.ifEmpty { "这个会话" }
+        val msgs = NodeQuery.readMessages(root, profile, scrollToBottom = false)
+        val last = msgs.lastOrNull()
+        if (last == null || !last.fromOther) {
+            logAuto("演示：BOSS 回复检查 —— 「$label」最后一条不是对方发的，没回复，回消息列表")
+            bossSearchReplyLeaveChat()
+            return
+        }
+        val line = cfg.fixedReplyLines.firstOrNull { it.isNotBlank() }?.trim()
+            ?: cfg.greetingLines.firstOrNull { it.isNotBlank() }?.trim()
+        if (line == null) {
+            logAuto("演示：BOSS 回复检查 —— 「$label」有回复，但固定回复库/开场白都空着，跳过发送")
+            bossSearchReplyLeaveChat()
+            return
+        }
+        val res = com.autoreply.app.platform.TextWriter.write(this, profile, line)
+        if (!res.written && !res.pending) {
+            logAuto("演示：BOSS 回复检查 —— 固定回复写不进输入框：${res.note}，跳过这一位")
+            bossSearchReplyLeaveChat()
+            return
+        }
+        bossReplyLine = line
+        bossReplyWaitStep = 1
+        bossReplyTries = 0
+        logAuto(
+            "演示：BOSS 回复检查 —— 「$label」有回复（「${last.text.take(16)}」），" +
+                "准备发固定回复：「$line」（${res.note}）"
+        )
+        scheduleBossSearch(if (res.pending) 2_500L else 1_600L)
+    }
+
+    /** 子步骤 1：固定句已在输入框 → 点发送键（文案按钮优先，其次自绘发送位）。 */
+    private fun bossSearchReplySendTapStep(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        peer: String,
+    ) {
+        val label = peer.ifEmpty { "这个会话" }
+        val cur = NodeQuery.inputText(root, profile)
+        if (cur != null && cur.isBlank()) {
+            // 平台「清空即发送」：框已经空了，交给确认步骤去消息区核对
+            bossReplyWaitStep = 2
+            bossReplyTries = 0
+            scheduleBossSearch(1_200L)
+            return
+        }
+        val btn = NodeQuery.sendTextButton(root, profile)
+        if (btn != null) {
+            if (!tapNode(btn, "发送固定回复")) {
+                logAuto("演示：BOSS 回复检查 —— 「$label」发送键点不动，跳过这一位")
+                bossSearchReplyLeaveChat()
+                return
+            }
+        } else {
+            val target = NodeQuery.sendTarget(root, profile)
+            if (target == null) {
+                logAuto("演示：BOSS 回复检查 —— 「$label」找不到发送键，跳过这一位")
+                bossSearchReplyLeaveChat()
+                return
+            }
+            val tn = target.node
+            val ok = (tn != null && tn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) ||
+                com.autoreply.app.platform.TextWriter.tapAt(this, target.x, target.y)
+            if (!ok) {
+                logAuto("演示：BOSS 回复检查 —— 「$label」发送键点了没派发出去，跳过这一位")
+                bossSearchReplyLeaveChat()
+                return
+            }
+            logAuto("点「发送固定回复」：${target.label} → 已派发")
+        }
+        bossReplyWaitStep = 2
+        bossReplyTries = 0
+        scheduleBossSearch(1_600L)
+    }
+
+    /** 子步骤 2：确认固定句真的发出去了（消息区出现这句，或输入框已清空）。 */
+    private fun bossSearchReplySendConfirmStep(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        peer: String,
+    ) {
+        val label = peer.ifEmpty { "这个会话" }
+        val msgs = NodeQuery.readMessages(root, profile, scrollToBottom = false)
+        val lastOwn = msgs.lastOrNull { !it.fromOther }?.text.orEmpty()
+        val input = NodeQuery.inputText(root, profile)
+        val sent = (lastOwn.isNotEmpty() &&
+            com.autoreply.app.core.guard.GreetingProgress.similar(bossReplyLine, lastOwn)) ||
+            (input != null && input.isBlank())
+        if (!sent) {
+            bossReplyTries++
+            if (bossReplyTries <= BOSS_SEARCH_REPLY_SEND_MAX) {
+                scheduleBossSearch(1_500L)
+                return
+            }
+            logAuto("演示：BOSS 回复检查 —— 「$label」固定回复点了发送但没确认发出，跳过换微信")
+            bossSearchReplyLeaveChat()
+            return
+        }
+        logAuto("演示：BOSS 回复检查 —— 「$label」固定回复已发出：「$bossReplyLine」")
+        bossReplyWaitStep = 3
+        bossReplyTries = 0
+        scheduleBossSearch(1_000L)
+    }
+
+    /** 子步骤 3：换微信 —— 对方请求优先同意，否则点顶部「换微信」发起。 */
+    private fun bossSearchReplyExchangeStep(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        cfg: AppConfig,
+        peer: String,
+    ) {
+        val label = peer.ifEmpty { "这个会话" }
+        if (peer.isNotEmpty() && exchangeDonePeer == peer) {
+            logAuto("演示：BOSS 回复检查 —— 已和「$label」走过换微信，这一位不再点")
+            bossReplyWaitStep = 5
+            scheduleBossSearch(800L)
+            return
+        }
+        if (cfg.featureOn(Feature.EXCHANGE_ACCEPT, profile.pkg)) {
+            val node = NodeQuery.exchangeAcceptNode(root, profile)
+            if (node != null) {
+                if (tapNode(node, "交换请求卡片上的「同意」")) {
+                    exchangeDonePeer = peer
+                    logAuto("演示：BOSS 回复检查 —— 「$label」发来交换微信，已点「同意」")
+                }
+                bossReplyWaitStep = 5
+                scheduleBossSearch(1_500L)
+                return
+            }
+        }
+        if (!cfg.featureOn(Feature.EXCHANGE_ASK, profile.pkg)) {
+            logAuto("演示：BOSS 回复检查 —— 固定回复已发（「主动换微信」没开，不点换微信）")
+            bossReplyWaitStep = 5
+            scheduleBossSearch(800L)
+            return
+        }
+        if (NodeQuery.exchangeRequestShown(root, profile)) {
+            logAuto("演示：BOSS 回复检查 —— 有对方的交换请求但没认出「同意」，不发起新的交换")
+            bossReplyWaitStep = 5
+            scheduleBossSearch(800L)
+            return
+        }
+        val ask = NodeQuery.exchangeAskNode(root, profile)
+        if (ask == null) {
+            logAuto("演示：BOSS 回复检查 —— 聊天页顶部没找到「换微信」，跳过")
+            bossReplyWaitStep = 5
+            scheduleBossSearch(800L)
+            return
+        }
+        if (!tapNode(ask, "顶部的「换微信」")) {
+            bossReplyWaitStep = 5
+            scheduleBossSearch(800L)
+            return
+        }
+        exchangeDonePeer = peer
+        logAuto("演示：BOSS 回复检查 —— 点了顶部「换微信」，等弹窗出来再点「确认」")
+        bossReplyWaitStep = 4
+        scheduleBossSearch(1_200L)
+    }
+
+    /** 子步骤 4：等「确定与对方交换微信吗？」弹窗，标题对得上才按「确认」。 */
+    private fun bossSearchReplyExchangeConfirmStep(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+    ) {
+        val confirm = NodeQuery.exchangeConfirmNode(root, profile)
+        if (confirm != null) {
+            val ok = tapNode(confirm, "弹窗里的「确认」")
+            logAuto(
+                if (ok) "演示：BOSS 回复检查 —— 已点「确认」，交换微信请求已发出"
+                else "演示：BOSS 回复检查 —— 弹窗里「确认」点了没派发出去，跳过"
+            )
+        } else {
+            logAuto("演示：BOSS 回复检查 —— 点了「换微信」没等到「确定与对方交换微信吗」弹窗，不按确认")
+            NodeQuery.exchangeCancelNode(root)?.let { tapNode(it, "弹窗里的「取消」") }
+        }
+        bossReplyWaitStep = 5
+        scheduleBossSearch(1_500L)
+    }
+
+    /** 从当前会话退回消息列表（阶段 BACK 下一拍看是否到消息页再继续）。 */
+    private fun bossSearchReplyLeaveChat() {
+        bossReplyPhase = BOSS_REPLY_PHASE_BACK
+        bossReplyTries = 0
+        scheduleBossSearch(1_000L)
+    }
+
+    /** 阶段 4：从会话页点 BOSS 自己的返回键回消息列表，到了就回阶段 2。 */
+    private fun bossSearchReplyBackStep(root: AccessibilityNodeInfo, profile: PlatformProfile) {
+        if (NodeQuery.messageListPage(root, profile)) {
+            bossReplyPhase = BOSS_REPLY_PHASE_LIST
+            bossReplyTries = 0
+            logAuto("演示：BOSS 回复检查 —— 回到消息列表，继续看下一个会话")
+            scheduleBossSearch(1_000L)
+            return
+        }
+        val back = NodeQuery.jobBackNode(root, profile)
+        if (back != null && NodeQuery.hasComposer(root, profile)) {
+            bossReplyTries++
+            if (bossReplyTries > BOSS_SEARCH_REPLY_NAV_MAX) {
+                stopDemo(
+                    "演示停下：从会话返回消息列表点了 $bossReplyTries 次也没回去 —— " +
+                        "把这一屏「抓取界面」存一份，按它补 jobBack"
+                )
+                return
+            }
+            if (!tapNode(back, "会话页返回")) {
+                stopDemo("演示停下：会话页返回键点不动（检查无障碍手势权限）")
+                return
+            }
+            scheduleBossSearch(1_500L)
+            return
+        }
+        bossReplyTries++
+        if (bossReplyTries > BOSS_SEARCH_REPLY_NAV_MAX) {
+            stopDemo(
+                "演示停下：离开会话后认不出当前页面（既不是消息列表也不是聊天页），" +
+                    "先手动切到 BOSS 的「消息」页再点开始演示"
+            )
+            return
+        }
+        scheduleBossSearch(1_200L)
+    }
+
+    /** 这一轮回复查完了：切回「职位」页，继续原来的搜索/打招呼流程。 */
+    private fun bossSearchReplyFinish(root: AccessibilityNodeInfo, profile: PlatformProfile) {
+        bossReplyPhase = BOSS_REPLY_PHASE_OFF
+        bossReplyWaitStep = 0
+        bossReplyPeer = ""
+        bossReplyLine = ""
+        bossReplyTries = 0
+        bossReplyDoneKeys.clear()
+        if (bossSearchGreeted >= demoLimit) {
+            // 刚好打满上限：不用再切回职位页，下一步 bossSearchStep 会正常收工
+            logAuto("演示：BOSS 回复检查 —— 查完了，本场也打满了 $bossSearchGreeted/$demoLimit 个招呼")
+            scheduleBossSearch(800L)
+            return
+        }
+        val tab = NodeQuery.searchTabNode(root, profile)
+        if (tab == null) {
+            stopDemo(
+                "演示停下：BOSS 回复查完了，但消息页底部找不到「职位」tab（cl_tab_1）—— " +
+                    "把这一屏「抓取界面」存一份，按它补 searchTab"
+            )
+            return
+        }
+        if (!tapNode(tab, "底部「职位」tab")) {
+            stopDemo("演示停下：「职位」tab 点不动（检查无障碍手势权限）")
+            return
+        }
+        logAuto("演示：BOSS 回复检查 —— 查完了，切回「职位」页继续搜索")
+        scheduleBossSearch(2_000L)
     }
 
     /**

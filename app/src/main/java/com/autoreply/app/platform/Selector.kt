@@ -367,6 +367,15 @@ data class PlatformProfile(
     val jobCompany: List<Selector> = emptyList(),
     val jobChatButton: List<Selector> = emptyList(),
     val jobBack: List<Selector> = emptyList(),
+    /**
+     * 消息页底部「消息」tab（BOSS `#cl_tab_3`）—— 每打 30 个招呼后切过去看回复。
+     * 底部导航和「职位」tab 一样常驻在主界面。
+     */
+    val messageTab: List<Selector> = emptyList(),
+    /** 消息列表会话行里的「公司 | 职位」、最后一条消息、状态角标（`[送达]/[新招呼]`）。 */
+    val convPosition: List<Selector> = emptyList(),
+    val convLast: List<Selector> = emptyList(),
+    val convStatus: List<Selector> = emptyList(),
 ) {
     val isConfigured: Boolean
         get() = input.isNotEmpty() || message.isNotEmpty() || clipboardPreferred || readFallback
@@ -450,6 +459,10 @@ object Profiles {
                     jobCompany = o.selectors("jobCompany"),
                     jobChatButton = o.selectors("jobChatButton"),
                     jobBack = o.selectors("jobBack"),
+                    messageTab = o.selectors("messageTab"),
+                    convPosition = o.selectors("convPosition"),
+                    convLast = o.selectors("convLast"),
+                    convStatus = o.selectors("convStatus"),
                 )
             }
         } catch (e: Exception) {

@@ -142,7 +142,8 @@ check('"BOSS 搜索" to bossSearch' in set_src, "摘要列表里真的有这一�
 print("\n[4] 选择器：PlatformProfile 字段、解析、profiles.json 值")
 # ---------------------------------------------------------------------------
 SEL_FIELDS = ["searchEntry", "searchHint", "searchTab", "searchInput", "searchSubmit",
-              "jobList", "jobCard", "jobTitle", "jobCompany", "jobChatButton"]
+              "jobList", "jobCard", "jobTitle", "jobCompany", "jobChatButton",
+              "messageTab", "convPosition", "convLast", "convStatus"]
 for f in SEL_FIELDS:
     check(re.search(rf"val {f}: List<Selector>", sel) is not None,
           f"PlatformProfile 有 {f}")
@@ -181,6 +182,17 @@ check("iv_back" in vals("jobBack"),
 check("搜索联系人" in (boss.get("searchInputIgnore") or [])
       and "聊天记录" in (boss.get("searchInputIgnore") or []),
       "searchInputIgnore 排掉消息页那个「搜索联系人、公司、聊天记录」的框")
+check("cl_tab_3" in vals("messageTab"),
+      "messageTab 是底部「消息」tab #cl_tab_3（查回复时从搜索页切过去）")
+check("tv_position" in vals("convPosition")
+      and "tv_msg" in vals("convLast")
+      and "iv_msg_status" in vals("convStatus"),
+      "消息行字段 convPosition/convLast/convStatus 按 2026-12-10 消息列表 dump 配齐")
+check(any(it.get("by") == "contentDescContains" and it.get("value") == "搜索"
+          for it in (boss.get("searchEntry") or []))
+      and any(it.get("by") == "viewIdEnds" and it.get("value") == "search"
+              for it in (boss.get("searchEntry") or [])),
+      "searchEntry 也认 desc 含「搜索」/ viewId 以 search 结尾的放大镜图标")
 check(boss.get("send") == [],
       "BOSS 的 send 仍然留空（搜索流程不点聊天框的发送键）")
 
@@ -206,6 +218,26 @@ sen = fn_body(nq, "searchEntryNode")
 check("profile.searchEntry.any { it.matches(n) }" in sen
       and "looksLikeContactSearch(n, profile)" in sen,
       "searchEntryNode 先走配置，且排掉消息页的聊天搜索框")
+check("topRightSearchIcon(root, profile)" in sen,
+      "searchEntryNode 配置都命中不到时，兜底找右上角放大镜图标")
+tri = fn_body(nq, "topRightSearchIcon")
+check("isClickable" in tri and "ImageView" in tri and "rightStart" in tri and "topLimit" in tri,
+      "topRightSearchIcon 按「顶栏右上角、近似正方形、可点 ImageView」的形状找放大镜")
+mtn = fn_body(nq, "messageTabNode")
+check("profile.messageTab.any { it.matches(n) }" in mtn and "clickableAnchor(hit)" in mtn,
+      "messageTabNode 按配置找底部「消息」tab")
+mlp = fn_body(nq, "messageListPage")
+check("hasComposer(root, profile)" in mlp and "jobList(root, profile)" in mlp
+      and "jobChatButton(root, profile)" in mlp and "searchInputNode(root, profile)" in mlp
+      and "profile.messageTab" in mlp and "profile.listItem" in mlp,
+      "messageListPage 用「底部 tab + 会话行」认消息页，并排掉聊天/结果/详情/搜索输入页")
+cvr = fn_body(nq, "convRows")
+check("profile.listItem.any { it.matches(n) }" in cvr
+      and "nodeTextIn(row, profile.convPosition)" in cvr
+      and "nodeTextIn(row, profile.convLast)" in cvr
+      and "nodeTextIn(row, profile.convStatus)" in cvr
+      and "convRowOf(nameNode)" in cvr,
+      "convRows 从 #tv_name 往上找可点行容器，读职位/最后一条/状态")
 csz = fn_body(nq, "looksLikeContactSearch")
 check("profile.searchInputIgnore" in csz and "hintText" in csz and "contentDescription" in csz,
       "looksLikeContactSearch 按配置的提示词查 text/hint/desc，并往上覆盖容器")
@@ -289,6 +321,12 @@ check("cfg.feature(Feature.BOSS_SEARCH)" not in cap,
 bs = fn_body(cap, "bossSearchStep", 6000)
 check("if (!demoActive) return" in bs, "bossSearchStep 自己开头也有 demoActive 硬闸")
 check("bossSearchBusyUntil" in bs, "上一动作冷却期内不重复点同一张卡片")
+check("bossReplyPhase != BOSS_REPLY_PHASE_OFF" in bs and "bossSearchReplyStep(" in bs,
+      "复盘流程（每 30 个招呼去消息页）挂进搜索主循环")
+i_reply = bs.find("bossReplyPhase != BOSS_REPLY_PHASE_OFF")
+i_limit = bs.find("bossSearchGreeted >= demoLimit")
+check(0 <= i_reply < i_limit,
+      "查回复分支排在 demoLimit 停止之前（第 30 个刚好是上限时也先查完回复）")
 check("bossSearchGreeted >= demoLimit" in bs and "stopDemo(" in bs,
       "打够 demoLimit 个岗位就停（不许无限点）")
 check("bossSearchIdx >= keywords.size" in bs, "所有关键词搜完就停")
@@ -332,10 +370,85 @@ imm = between(det, 'label.contains("立即")', "else ->", "立即分支")
 i_inc = imm.find("bossSearchGreeted++")
 check(i_inc > 0 and "bossSearchMarkDone()" in imm[i_inc:i_inc + 140],
       "点完立即沟通（立即分支里）立刻记落盘（不等确认，防重复点）")
-check("bossSearchAwaitingGreet" in det and "bossSearchGreetWaitTries" in det,
-      "点了之后等界面反应，多次没变化也不重复点")
+check("bossSearchAwaitingGreet" in imm and "bossSearchGoBack(root, profile, \"打完招呼直接回结果列表\")" in imm,
+      "点完立即沟通不等界面/回复，下一拍直接点返回结果列表")
+check("BOSS_SEARCH_GREET_WAIT_TRIES" not in cap and "bossSearchGreetWaitTries" not in cap,
+      "不再有「点了立即沟通后反复等按钮变化」的等待计数")
+check("bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0" in imm
+      and "BOSS_REPLY_PHASE_LEAVE_SEARCH" in imm,
+      "每打满 30 个招呼就进入「退出搜索页查回复」阶段")
+check("bossReplyGreetedTitles.add(bossSearchPendingTitle)" in imm,
+      "打招呼时记下岗位名（查回复时按消息行「公司 | 职位」认回会话）")
 check("bossSearchNextGreetAt = now + BOSS_SEARCH_GAP_MIN_MS" in det,
       "每个岗位之间排 60~150 秒随机间隔")
+
+print("\n[6b] 查回复三件事：退出搜索→消息页→固定一句→换微信")
+rep = fn_body(cap, "bossSearchReplyStep", 1200)
+check("BOSS_REPLY_PHASE_LEAVE_SEARCH" in rep and "BOSS_REPLY_PHASE_LIST" in rep
+      and "BOSS_REPLY_PHASE_CHAT" in rep and "BOSS_REPLY_PHASE_BACK" in rep,
+      "查回复流程按阶段分发")
+nav = fn_body(cap, "bossSearchReplyNavStep", 4000)
+check("NodeQuery.messageListPage(root, profile)" in nav
+      and "NodeQuery.messageTabNode(root, profile)" in nav
+      and "NodeQuery.jobBackNode(root, profile)" in nav,
+      "退出搜索页：到消息页/点底部「消息」tab/点返回退出去，三级路都接上")
+check("BOSS_SEARCH_REPLY_NAV_MAX" in nav, "退出搜索页有连续步数上限（不会原地空转）")
+lst = fn_body(cap, "bossSearchReplyListStep", 3500)
+check("NodeQuery.convRows(root, profile)" in lst
+      and "convMatchesGreeted(row.position)" in lst
+      and "bossReplyDoneKeys" in lst,
+      "消息列表只点「公司 | 职位」对得上本场打过招呼岗位的会话，且同一轮不重复进")
+check("bossReplyWaitStep = 0" in lst and "BOSS_REPLY_PHASE_CHAT" in lst
+      and "NodeQuery.messageListPage" in lst,
+      "点开会话进会话阶段；不在消息页时回导航")
+cmg = fn_body(cap, "convMatchesGreeted", 700)
+check("bossReplyGreetedTitles.any" in cmg and "substringAfter('|')" in cmg,
+      "会话行按职位名匹配打过招呼的岗位（不碰历史无关会话）")
+chat = fn_body(cap, "bossSearchReplyChatStep", 1800)
+check("NodeQuery.hasComposer(root, profile)" in chat,
+      "会话阶段先确认真的在聊天页")
+judge = fn_body(cap, "bossSearchReplyJudgeStep", 2200)
+check("last == null || !last.fromOther" in judge or "!last.fromOther" in judge,
+      "只有最后一条是对方发的才当有 BOSS 回复")
+check("cfg.fixedReplyLines.firstOrNull" in judge
+      and "TextWriter.write(this, profile, line)" in judge,
+      "有回复就写固定回复库第一句（设置好的那一句话）")
+sendtap = fn_body(cap, "bossSearchReplySendTapStep", 2600)
+check("NodeQuery.sendTextButton(root, profile)" in sendtap
+      and "NodeQuery.sendTarget(root, profile)" in sendtap
+      and "tapNode(btn, \"发送固定回复\")" in sendtap,
+      "固定句写入后点发送（文案按钮优先、自绘发送位兜底）")
+sendok = fn_body(cap, "bossSearchReplySendConfirmStep", 2000)
+check("GreetingProgress.similar(bossReplyLine, lastOwn)" in sendok
+      and "input != null && input.isBlank()" in sendok
+      and "BOSS_SEARCH_REPLY_SEND_MAX" in sendok,
+      "发送后确认真的发出（消息区出现该句或输入框清空，有重试上限）")
+exs = fn_body(cap, "bossSearchReplyExchangeStep", 3000)
+check("NodeQuery.exchangeAcceptNode(root, profile)" in exs
+      and "NodeQuery.exchangeAskNode(root, profile)" in exs
+      and "Feature.EXCHANGE_ASK" in exs and "Feature.EXCHANGE_ACCEPT" in exs,
+      "发完固定句点换微信：对方请求优先同意，否则点顶部「换微信」")
+exc = fn_body(cap, "bossSearchReplyExchangeConfirmStep", 1300)
+check("NodeQuery.exchangeConfirmNode(root, profile)" in exc
+      and "exchangeCancelNode(root)" in exc,
+      "换微信弹窗标题对得上才点「确认」，对不上点「取消」收掉")
+backf = fn_body(cap, "bossSearchReplyBackStep", 2400)
+check("NodeQuery.messageListPage(root, profile)" in backf
+      and "NodeQuery.jobBackNode(root, profile)" in backf,
+      "会话处理完点 #iv_back 回消息列表，确认回到消息页再继续")
+fin = fn_body(cap, "bossSearchReplyFinish", 2000)
+check("NodeQuery.searchTabNode(root, profile)" in fin
+      and "bossReplyPhase = BOSS_REPLY_PHASE_OFF" in fin,
+      "一轮回复查完切回「职位」tab，退出查回复阶段")
+reset = fn_body(cap, "bossSearchReset", 1400)
+check("bossReplyPhase = BOSS_REPLY_PHASE_OFF" in reset
+      and "bossReplyDoneKeys.clear()" in reset
+      and "bossReplyGreetedTitles.clear()" in reset,
+      "bossSearchReset 把查回复状态清零（上一场不带到下一场）")
+check("BOSS_SEARCH_REPLY_EVERY = 30" in cap,
+      "每 30 个招呼查一次回复（常量是 30）")
+check("scheduleBossSearch(" in rep + chat + judge + exs,
+      "查回复流程全部走 scheduleBossSearch 排程（停止撤得掉、心跳认得出）")
 
 sched = fn_body(cap, "scheduleBossSearch", 700)
 check("if (!demoActive) return" in sched, "排程前再查 demoActive（停了就别再排）")

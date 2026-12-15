@@ -26,6 +26,11 @@ R18 启动自检不豁免搜索模式：BOSS 永远开不了演示
 R19 返回不按配置找 #iv_back：退回全局返回/找不到按钮空转
 R20 搜索输入页不排聊天输入框与消息搜索框：关键词写到错的地方
 R21 点搜索入口/职位 tab/结果页搜索框没有次数上限：点不动就无限空点
+R22 打满 30 个招呼不触发查回复：消息页的 BOSS 回复永远没人回
+R23 会话不核对最后一条是不是对方发的：我方刚发的招呼也被当回复再发一句
+R24 换微信不等「确定与对方交换微信吗」弹窗就按确认：可能按到别处
+R25 消息列表不按岗位名匹配：把历史无关会话全点开
+R26 放大镜入口形状兜底没接上：职位页右上角纯图标进不了搜索
 """
 import os
 import shutil
@@ -165,6 +170,31 @@ CASES = [
      "            if (profile.input.any { it.matches(n) }) return@collect false\n"
      "            !looksLikeContactSearch(n, profile)\n",
      "            true\n"),
+
+    ("R22 打满 30 个招呼不触发查回复",
+     CAP,
+     "                if (bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0) {",
+     "                if (false) {"),
+
+    ("R23 不核对最后一条是不是对方发的",
+     CAP,
+     "        if (last == null || !last.fromOther) {",
+     "        if (last == null) {"),
+
+    ("R24 换微信不等确认弹窗就点",
+     CAP,
+     "        val confirm = NodeQuery.exchangeConfirmNode(root, profile)",
+     "        val confirm: AccessibilityNodeInfo? = null"),
+
+    ("R25 消息列表不按岗位名匹配（点开所有历史会话）",
+     CAP,
+     "            row.key !in bossReplyDoneKeys && convMatchesGreeted(row.position)",
+     "            row.key !in bossReplyDoneKeys"),
+
+    ("R26 放大镜形状兜底没接上",
+     NQ,
+     "        }.minByOrNull { r(it).top } ?: return topRightSearchIcon(root, profile)",
+     "        }.minByOrNull { r(it).top } ?: return null"),
 ]
 
 
