@@ -561,6 +561,39 @@ class CaptureService : AccessibilityService() {
     fun notesVersion(): Int = notesSeq
 
     /**
+     * 首页的「流动倒计时」：距下一个动作（下一条招呼 / 下一步）还剩多久。
+     *
+     * 为什么要有：BOSS 搜索两个招呼之间要隔 60~150 秒，页面上只有一句静态的
+     * 「下一个岗位约 87 秒后」，用户盯几秒就分不清是卡死了还是还在等。
+     * 界面每秒调它一次，把剩余时间实时往下走；不在跑或没有等待时返回空串。
+     */
+    fun autoCountdownText(): String {
+        if (!demoActive && !batchActive) return ""
+        val now = SystemClock.elapsedRealtime()
+        val greetLeft = if (demoActive && bossSearchNextGreetAt > now) {
+            bossSearchNextGreetAt - now
+        } else {
+            0L
+        }
+        val busyLeft = if (bossSearchBusyUntil > now) bossSearchBusyUntil - now else 0L
+        val (label, left) = when {
+            bossReplyPhase != BOSS_REPLY_PHASE_OFF && busyLeft > 0L -> "查回复的下一步" to busyLeft
+            greetLeft > 1_500L -> "下一条招呼" to greetLeft
+            busyLeft > 0L -> "下一步" to busyLeft
+            else -> return ""
+        }
+        val sec = (left + 999L) / 1000L
+        val clock = String.format(Locale.US, "%02d:%02d", sec / 60L, sec % 60L)
+        val tail = if (demoActive && (bossSearchGreeted > 0 || bossSearchNextGreetAt > 0L)) {
+            val leftToCheck = BOSS_SEARCH_REPLY_EVERY - bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY
+            " · 已打招呼 $bossSearchGreeted/$demoLimit 个 · 还差 $leftToCheck 个查回复"
+        } else {
+            ""
+        }
+        return "⏳ 距$label $clock$tail"
+    }
+
+    /**
      * 问答助手用的完整近况（不给界面用）。
      *
      * 界面只画 4 条是因为位置不够；模型没有这个限制，而"上次为什么停"

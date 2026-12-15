@@ -554,6 +554,34 @@ class MainActivity : Activity() {
     private var seenNotes = -1
 
     /**
+     * 首页「流动倒计时」：每秒只改倒计时那一行，不重建整页。
+     *
+     * 演示在跑时每 1 秒走一次字（等待 60~150 秒的间隔也看得出在动）；
+     * 不在跑时降成 3 秒一次，发现服务已停就把它藏起来。
+     */
+    private val countdownTick = object : Runnable {
+        override fun run() {
+            val svc = CaptureService.instance
+            val text = svc?.autoCountdownText().orEmpty()
+            val view = findViewById<TextView>(R.id.status_countdown)
+            if (view != null) {
+                if (text.isEmpty()) {
+                    if (view.visibility != android.view.View.GONE) {
+                        view.visibility = android.view.View.GONE
+                    }
+                } else {
+                    if (view.visibility != android.view.View.VISIBLE) {
+                        view.visibility = android.view.View.VISIBLE
+                    }
+                    if (view.text.toString() != text) view.text = text
+                }
+            }
+            val busy = svc?.demoActive == true || svc?.batchActive == true
+            view?.postDelayed(this, if (busy) 1_000L else 3_000L)
+        }
+    }
+
+    /**
      * 演示/连点在跑时，界面自己跟着动。
      *
      * 只在这两种状态下跑：平时逐秒重画会把「首次使用清单」反复重建，
@@ -587,6 +615,10 @@ class MainActivity : Activity() {
         seenNotes = CaptureService.instance?.notesVersion() ?: -1
         findViewById<android.view.View>(R.id.btn_demo)?.removeCallbacks(notesTick)
         findViewById<android.view.View>(R.id.btn_demo)?.postDelayed(notesTick, 1_500L)
+        findViewById<TextView>(R.id.status_countdown)?.let {
+            it.removeCallbacks(countdownTick)
+            it.postDelayed(countdownTick, 300L)
+        }
         runCatching {
             contentResolver.registerContentObserver(
                 Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD),
@@ -603,6 +635,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         findViewById<android.view.View>(R.id.btn_demo)?.removeCallbacks(notesTick)
+        findViewById<TextView>(R.id.status_countdown)?.removeCallbacks(countdownTick)
         super.onStop()
     }
 
@@ -883,6 +916,12 @@ class MainActivity : Activity() {
             append(" · 已发 ").append(ps.usedThisHour).append('/').append(ps.hourlyCap)
             append(" · 连续 ").append(ps.burstCount).append('/').append(ps.burstLimit)
             if (batchActive) append(" · 剩 ").append(CaptureService.instance?.batchLeft ?: 0).append(" 个")
+        }
+        // 倒计时先按当前值画一次（之后由 countdownTick 每秒走字）；停着就藏掉。
+        val countdownText = CaptureService.instance?.autoCountdownText().orEmpty()
+        findViewById<TextView>(R.id.status_countdown)?.let {
+            it.text = countdownText
+            it.visibility = if (countdownText.isEmpty()) View.GONE else View.VISIBLE
         }
 
         // ---- 01 日志：只留最新一条，重复的折成"同上 ×N" ----

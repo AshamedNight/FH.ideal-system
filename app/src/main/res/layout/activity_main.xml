@@ -167,6 +167,18 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp" />
 
+            <!-- 运行中的流动倒计时（每秒自己走字）：招呼间隔 60~150 秒，静态日志
+                 分不清是卡住还是还在等。只在演示/连点真在跑且有等待时显示。 -->
+            <TextView
+                android:id="@+id/status_countdown"
+                style="@style/TextMono"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textColor="@color/brand_dark"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
             <!-- 日志：纸底 + 左侧 2dp 品牌色导轨（bg_log_rail），不再是告警卡片 -->
             <LinearLayout
                 android:id="@+id/status_log_box"

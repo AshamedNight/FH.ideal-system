@@ -537,6 +537,21 @@ check("fun isDone(" in store_src and "fun markDone(" in store_src and "fun keyOf
 check('getSharedPreferences("boss_search_jobs"' in store_src,
       "去重账本用独立 SP 文件，不污染其他配置")
 
+# 11.12 首页流动倒计时：等待 60~150 秒也不能像卡死
+main_src = read(path("ui", "MainActivity.kt"))
+layout_src = read(os.path.join(ROOT, "app", "src", "main", "res", "layout", "activity_main.xml"))
+cd = fn_body(cap, "autoCountdownText", 1800)
+check("bossSearchNextGreetAt" in cd and "bossSearchBusyUntil" in cd
+      and "%02d:%02d" in cd and "已打招呼" in cd and "还差" in cd,
+      "autoCountdownText 实时算出 mm:ss 倒计时并带「已打招呼 X/Y / 还差几个查回复」")
+check('android:id="@+id/status_countdown"' in layout_src,
+      "首页布局有 status_countdown 这一行")
+ct = between(main_src, "private val countdownTick", "override fun onResume", "countdownTick")
+check("autoCountdownText()" in ct and "1_000L" in ct and "GONE" in ct,
+      "countdownTick 每 1 秒刷新倒计时，停跑/无等待时隐藏")
+check("postDelayed(countdownTick" in main_src and "removeCallbacks(countdownTick)" in main_src,
+      "倒计时 tick 在 onResume 挂上、onStop 撤掉")
+
 print()
 if fails:
     print(f"{len(fails)} 项不通过。")
