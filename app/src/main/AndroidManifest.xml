@@ -41,10 +41,27 @@
         <package android:name="com.netease.moyi" />
         <!-- 同城夜聊 -->
         <package android:name="com.huwei.fox" />
+        <!-- 欢友 -->
+        <package android:name="com.pangdaishu.huanyou" />
         <!-- 他趣 -->
         <package android:name="com.xingjiabi.shengsheng" />
         <!-- 爱聊 -->
         <package android:name="com.mosheng" />
+        <!-- 伊对 -->
+        <package android:name="me.yidui" />
+        <!-- 觅友 -->
+        <package android:name="com.jiaoliuqu.fengyue" />
+        <!-- BOSS 直聘 -->
+        <package android:name="com.hpbr.bosszhipin" />
+        <!--
+          再兜一层「所有带启动图标的 App」：用户手填的包名不一定在 profiles.json 里
+          （企业版 / 分身 / 以后新接的平台），只列固定包名的话，表现又是
+          「软件明明装了，点打开却说没有」。有这条之后，任何能启动的包都看得见。
+        -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <!--
           系统语音识别服务（Android 11+ 包可见性）。不声明这个，
           SpeechRecognizer.isRecognitionAvailable() 恒为 false ——
