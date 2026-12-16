@@ -345,6 +345,14 @@ class CaptureService : AccessibilityService() {
         private const val BOSS_SEARCH_REPLY_SEND_MAX = 3
 
         /**
+         * 切到消息页后，会话行还没加载出来时的等待拍数（每拍 1.2 秒）。
+         *
+         * 2026-12-16：刚切进消息页时 `#tv_name` 行可能还没渲染；以前直接按
+         * 「没有会话可点」切回职位页，看起来像「从没回消息页看过」。
+         */
+        private const val BOSS_SEARCH_REPLY_LIST_WAIT_MAX = 4
+
+        /**
          * 58 同城「搜索并投递」的节奏常量。
          *
          * 两个岗位之间的间隔沿用 BOSS 那套 60~150 秒随机：投简历同样是对外动作
@@ -649,8 +657,9 @@ class CaptureService : AccessibilityService() {
         val clock = String.format(Locale.US, "%02d:%02d", sec / 60L, sec % 60L)
         val tail = when {
             demoActive && (bossSearchGreeted > 0 || bossSearchNextGreetAt > 0L) -> {
-                val leftToCheck = BOSS_SEARCH_REPLY_EVERY - bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY
-                " · 已打招呼 $bossSearchGreeted/$demoLimit 个 · 还差 $leftToCheck 个查回复"
+                val leftToCheck = bossReplyCheckLeft(bossSearchGreeted, demoLimit)
+                " · 已打招呼 $bossSearchGreeted/$demoLimit 个 · " +
+                    if (leftToCheck > 0) "还差 $leftToCheck 个查回复" else "马上回消息页查回复"
             }
             demoActive && (wubaApplied > 0 || wubaNextApplyAt > 0L) ->
                 " · 已投递 $wubaApplied/$demoLimit 个"
@@ -3533,6 +3542,25 @@ class CaptureService : AccessibilityService() {
     }
 
     /**
+     * 打完招呼后这一拍要不要回消息页查回复。
+     *
+     * 每满 [BOSS_SEARCH_REPLY_EVERY] 个查一次；**达到本场上限时也查一次**
+     * （收工前最后看一遍已经打过招呼的 JD）。只认 `% every == 0` 的话，
+     * demoLimit 小于 30（例如 15）永远凑不满 30 —— 表现就是一直不回去看消息、
+     * 到上限直接停（2026-12-16 用户反馈）。
+     */
+    private fun bossReplyCheckDue(greeted: Int, limit: Int): Boolean =
+        greeted > 0 && (greeted % BOSS_SEARCH_REPLY_EVERY == 0 || greeted >= limit)
+
+    /** 距下一次回消息页查回复还差几个招呼（上限先到就按上限算，0 = 马上查 / 正在查）。 */
+    private fun bossReplyCheckLeft(greeted: Int, limit: Int): Int {
+        if (bossReplyCheckDue(greeted, limit)) return 0
+        val every = BOSS_SEARCH_REPLY_EVERY
+        val next = minOf((greeted / every + 1) * every, limit)
+        return (next - greeted).coerceAtLeast(0)
+    }
+
+    /**
      * 运行日志里的搜索进度：已打招呼几个、还差几个回消息页查一次回复。
      *
      * 首页只显示最近 4 条，光在「已打满 30 个」那一刻喊一声，用户看不到当前进度、
@@ -3540,9 +3568,13 @@ class CaptureService : AccessibilityService() {
      */
     private fun bossSearchProgressNote(): String {
         val every = BOSS_SEARCH_REPLY_EVERY
-        val left = every - bossSearchGreeted % every
-        return "已打招呼 $bossSearchGreeted/$demoLimit 个" +
-            "（每满 $every 个回消息页查一次回复，还差 $left 个）"
+        val left = bossReplyCheckLeft(bossSearchGreeted, demoLimit)
+        val tail = if (left <= 0) {
+            "马上回消息页查回复"
+        } else {
+            "还差 $left 个回消息页查回复（每满 $every 个或打完本场上限时查一次）"
+        }
+        return "已打招呼 $bossSearchGreeted/$demoLimit 个（$tail）"
     }
 
     private fun bossSearchAdvanceKeyword() {
@@ -3979,18 +4011,24 @@ class CaptureService : AccessibilityService() {
                 val now = SystemClock.elapsedRealtime()
                 bossSearchNextGreetAt = now + BOSS_SEARCH_GAP_MIN_MS +
                     kotlin.random.Random.nextLong(BOSS_SEARCH_GAP_MAX_MS - BOSS_SEARCH_GAP_MIN_MS + 1)
+                val replyDue = bossReplyCheckDue(bossSearchGreeted, demoLimit)
                 logAuto(
                     "演示：BOSS 搜索 —— 已点「立即沟通」：「$title」｜ " +
                         "已打招呼 $bossSearchGreeted/$demoLimit 个，" +
-                        if (bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0) {
-                            "已满 $BOSS_SEARCH_REPLY_EVERY 个，马上回消息页查回复"
+                        if (replyDue) {
+                            if (bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0) {
+                                "已满 $BOSS_SEARCH_REPLY_EVERY 个，马上回消息页查回复"
+                            } else {
+                                "已到本场上限 $demoLimit 个，收工前先回消息页查回复"
+                            }
                         } else {
-                            "还差 ${BOSS_SEARCH_REPLY_EVERY - bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY} 个" +
-                                "回消息页查回复（每满 $BOSS_SEARCH_REPLY_EVERY 个查一次）"
+                            "还差 ${bossReplyCheckLeft(bossSearchGreeted, demoLimit)} 个" +
+                                "回消息页查回复（每满 $BOSS_SEARCH_REPLY_EVERY 个或打完上限时查一次）"
                         }
                 )
-                // 每打满 30 个招呼：先记下待查回复，下一拍先点返回退出搜索页，再去消息页。
-                if (bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0) {
+                // 每打满 30 个招呼、或打完本场上限（上限不足 30 时也能查）：先记下待查回复，
+                // 下一拍先点返回退出搜索页，再去消息页看有没有 BOSS 回复。
+                if (replyDue) {
                     bossReplyPhase = BOSS_REPLY_PHASE_LEAVE_SEARCH
                     bossReplyTries = 0
                     bossReplyDoneKeys.clear()
@@ -4110,8 +4148,22 @@ class CaptureService : AccessibilityService() {
             bossSearchReplyFinish(root, profile)
             return
         }
-        bossReplyTries = 0
         val rows = NodeQuery.convRows(root, profile)
+        if (rows.isEmpty()) {
+            // 消息页刚切过来、会话行还在渲染：等几拍再看。直接按「没有会话」切回职位页
+            // 会让人以为从没去看过消息（2026-12-16）。
+            bossReplyTries++
+            if (bossReplyTries <= BOSS_SEARCH_REPLY_LIST_WAIT_MAX) {
+                scheduleBossSearch(1_200L)
+                return
+            }
+            logAuto(
+                "演示：BOSS 回复检查 —— 消息页等了 $BOSS_SEARCH_REPLY_LIST_WAIT_MAX 拍仍没有会话行，回职位页"
+            )
+            bossSearchReplyFinish(root, profile)
+            return
+        }
+        bossReplyTries = 0
         val candidates = rows.filter { row ->
             row.key !in bossReplyDoneKeys && convMatchesGreeted(row.position)
         }
@@ -4185,6 +4237,36 @@ class CaptureService : AccessibilityService() {
         peer: String,
     ) {
         val label = peer.ifEmpty { "这个会话" }
+        // 0) 对方已经主动发来「交换微信」请求卡片：不再发固定的那一条话术，
+        //    直接点「同意」交换微信，然后返回消息列表看下一位（2026-12-16 用户要求）。
+        //    同意动作仍受「同意交换请求」插件闸门约束；闸门关着或认不出「同意」时
+        //    也不发固定话术 —— 对方已经在等交换，再补一句固定话是多余的。
+        val acceptOn = cfg.featureOn(Feature.EXCHANGE_ACCEPT, profile.pkg)
+        val acceptReq = NodeQuery.exchangeAcceptNode(root, profile)
+        if (acceptReq != null || NodeQuery.exchangeRequestShown(root, profile)) {
+            if (acceptOn && acceptReq != null) {
+                if (!tapNode(acceptReq, "交换请求卡片上的「同意」")) {
+                    logAuto("演示：BOSS 回复检查 —— 「$label」的交换请求「同意」点不动，跳过这一位")
+                    bossSearchReplyLeaveChat()
+                    return
+                }
+                exchangeDonePeer = peer
+                logAuto(
+                    "演示：BOSS 回复检查 —— 「$label」主动发来交换微信请求，已直接点「同意」，" +
+                        "不再发固定回复，返回消息列表看下一个"
+                )
+                bossReplyWaitStep = 5
+                scheduleBossSearch(1_500L)
+                return
+            }
+            logAuto(
+                "演示：BOSS 回复检查 —— 「$label」有交换微信请求，但" +
+                    (if (!acceptOn) "「同意交换请求」没开" else "没认出「同意」按钮") +
+                    "，不点同意也不发固定回复，跳过这一位"
+            )
+            bossSearchReplyLeaveChat()
+            return
+        }
         val msgs = NodeQuery.readMessages(root, profile, scrollToBottom = false)
         val last = msgs.lastOrNull()
         if (last == null || !last.fromOther) {

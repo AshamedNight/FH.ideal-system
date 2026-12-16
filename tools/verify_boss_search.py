@@ -417,9 +417,16 @@ check("bossSearchAwaitingGreet" in imm and "bossSearchGoBack(root, profile, \"�
       "点完立即沟通不等界面/回复，下一拍直接点返回结果列表")
 check("BOSS_SEARCH_GREET_WAIT_TRIES" not in cap and "bossSearchGreetWaitTries" not in cap,
       "不再有「点了立即沟通后反复等按钮变化」的等待计数")
-check("bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0" in imm
-      and "BOSS_REPLY_PHASE_LEAVE_SEARCH" in imm,
-      "每打满 30 个招呼就进入「退出搜索页查回复」阶段")
+check("bossReplyCheckDue(bossSearchGreeted, demoLimit)" in imm
+      and "BOSS_REPLY_PHASE_LEAVE_SEARCH" in imm
+      and "if (replyDue)" in imm,
+      "每打满 30 个招呼或到达本场上限时进入「退出搜索页查回复」阶段（上限 15 也能触发）")
+due = fn_body(cap, "bossReplyCheckDue", 500)
+check("greeted % BOSS_SEARCH_REPLY_EVERY == 0" in due and "greeted >= limit" in due,
+      "bossReplyCheckDue：每满 30 个或达到本场上限都算到期")
+leftf = fn_body(cap, "bossReplyCheckLeft", 700)
+check("bossReplyCheckDue(greeted, limit)" in leftf and "minOf(" in leftf and "limit" in leftf,
+      "bossReplyCheckLeft：倒计时按上限封顶（上限先到就按上限算）")
 check("bossReplyGreetedTitles.add(bossSearchPendingTitle)" in imm,
       "打招呼时记下岗位名（查回复时按消息行「公司 | 职位」认回会话）")
 else_blk = between(det, "else ->", "}", "else")
@@ -430,8 +437,9 @@ check("bossSearchNextGreetAt = now + BOSS_SEARCH_GAP_MIN_MS" in det,
       "每个岗位之间排 60~150 秒随机间隔")
 prog = fn_body(cap, "bossSearchProgressNote", 700)
 check("bossSearchGreeted" in prog and "BOSS_SEARCH_REPLY_EVERY" in prog
+      and "bossReplyCheckLeft(bossSearchGreeted, demoLimit)" in prog
       and "还差" in prog,
-      "进度文案带「已打招呼 X/Y 个 / 每满 30 个回消息页查一次 / 还差几个」")
+      "进度文案带「已打招呼 X/Y 个 / 每满 30 个或到上限查一次 / 还差几个」")
 check("bossSearchProgressNote()" in imm
       and cap.count("bossSearchProgressNote()") >= 5,
       "点立即沟通、等间隔、点开卡片、上滑翻页的日志都带进度（首页只露 4 条也能看到）")
@@ -447,11 +455,15 @@ check("NodeQuery.messageListPage(root, profile)" in nav
       and "NodeQuery.jobBackNode(root, profile)" in nav,
       "退出搜索页：到消息页/点底部「消息」tab/点返回退出去，三级路都接上")
 check("BOSS_SEARCH_REPLY_NAV_MAX" in nav, "退出搜索页有连续步数上限（不会原地空转）")
-lst = fn_body(cap, "bossSearchReplyListStep", 3500)
+lst = fn_body(cap, "bossSearchReplyListStep", 4500)
 check("NodeQuery.convRows(root, profile)" in lst
       and "convMatchesGreeted(row.position)" in lst
       and "bossReplyDoneKeys" in lst,
       "消息列表只点「公司 | 职位」对得上本场打过招呼岗位的会话，且同一轮不重复进")
+check("rows.isEmpty()" in lst and "BOSS_SEARCH_REPLY_LIST_WAIT_MAX" in lst
+      and "scheduleBossSearch(1_200L)" in lst
+      and "BOSS_SEARCH_REPLY_LIST_WAIT_MAX = 4" in cap,
+      "消息页行还没加载出来时等几拍再判，不直接当「没有会话」切回职位页")
 check("bossReplyWaitStep = 0" in lst and "BOSS_REPLY_PHASE_CHAT" in lst
       and "NodeQuery.messageListPage" in lst,
       "点开会话进会话阶段；不在消息页时回导航")
@@ -461,12 +473,32 @@ check("bossReplyGreetedTitles.any" in cmg and "substringAfter('|')" in cmg,
 chat = fn_body(cap, "bossSearchReplyChatStep", 1800)
 check("NodeQuery.hasComposer(root, profile)" in chat,
       "会话阶段先确认真的在聊天页")
-judge = fn_body(cap, "bossSearchReplyJudgeStep", 2200)
+judge = fn_body(cap, "bossSearchReplyJudgeStep", 4000)
 check("last == null || !last.fromOther" in judge or "!last.fromOther" in judge,
       "只有最后一条是对方发的才当有 BOSS 回复")
 check("cfg.fixedReplyLines.firstOrNull" in judge
       and "TextWriter.write(this, profile, line)" in judge,
       "有回复就写固定回复库第一句（设置好的那一句话）")
+i_acc = judge.find("NodeQuery.exchangeAcceptNode(root, profile)")
+i_send = judge.find("cfg.fixedReplyLines.firstOrNull")
+check(i_acc >= 0 and i_send > i_acc
+      and "NodeQuery.exchangeRequestShown(root, profile)" in judge
+      and 'Feature.EXCHANGE_ACCEPT' in judge
+      and re.search(
+          r'if\s*\(\s*acceptOn\s*&&\s*acceptReq\s*!=\s*null\s*\)\s*\{\s*'
+          r'if\s*\(\s*!tapNode\(\s*acceptReq\s*,\s*"交换请求卡片上的「同意」"\s*\)\s*\)',
+          judge) is not None
+      and re.search(
+          r'if\s*\(\s*!tapNode\(\s*acceptReq[^)]*\)\s*\).*?exchangeDonePeer = peer',
+          judge, re.S) is not None
+      and "bossReplyWaitStep = 5" in judge,
+      "对方主动发来交换微信请求：排在固定话术之前，直接同意后返回消息列表（不再发固定回复）")
+i_fail_log = judge.find("不点同意也不发固定回复")
+i_msgs = judge.find("val msgs = NodeQuery.readMessages")
+check(i_fail_log > 0 and i_msgs > i_fail_log
+      and "bossSearchReplyLeaveChat()" in judge[i_fail_log:i_msgs]
+      and "return" in judge[i_fail_log:i_msgs],
+      "有交换请求但闸门关着/认不出「同意」时不发固定话术：直接离开会话跳过这一位")
 sendtap = fn_body(cap, "bossSearchReplySendTapStep", 2600)
 check("NodeQuery.sendTextButton(root, profile)" in sendtap
       and "NodeQuery.sendTarget(root, profile)" in sendtap
@@ -546,7 +578,8 @@ main_src = read(path("ui", "MainActivity.kt"))
 layout_src = read(os.path.join(ROOT, "app", "src", "main", "res", "layout", "activity_main.xml"))
 cd = fn_body(cap, "autoCountdownText", 1800)
 check("bossSearchNextGreetAt" in cd and "bossSearchBusyUntil" in cd
-      and "%02d:%02d" in cd and "已打招呼" in cd and "还差" in cd,
+      and "%02d:%02d" in cd and "已打招呼" in cd and "还差" in cd
+      and "bossReplyCheckLeft(bossSearchGreeted, demoLimit)" in cd,
       "autoCountdownText 实时算出 mm:ss 倒计时并带「已打招呼 X/Y / 还差几个查回复」")
 check('android:id="@+id/status_countdown"' in layout_src,
       "首页布局有 status_countdown 这一行")

@@ -42,6 +42,10 @@ R34 详情页按钮不认识就写进永久去重账本：该岗位以后永远�
 R35 详情页按钮认不出 id 时没有按「立即沟通/继续沟通」文案兜底
 R36 BOSS 搜索点「立即沟通」后不记发出：后台检测页把正在跑的设备标成「卡住 · 本次已发 0」
 R37 固定回复确认发出后不记发出：同上，心跳 sent / idleSec 停在原地
+R38 查回复只认「打满 30 个」：上限 15 时永远不回去看消息、到上限直接停
+R39 对方主动发来交换微信请求仍先发固定话术：不直接同意交换
+R40 消息页会话行还没加载就切回职位页：看着像从没查过消息
+R41 倒计时仍按固定 30 算还差几个：上限小于 30 时显示自相矛盾
 """
 import os
 import shutil
@@ -188,8 +192,8 @@ CASES = [
 
     ("R22 打满 30 个招呼不触发查回复",
      CAP,
-     "                if (bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0) {",
-     "                if (false) {"),
+     "                val replyDue = bossReplyCheckDue(bossSearchGreeted, demoLimit)",
+     "                val replyDue = bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY == 0"),
 
     ("R23 不核对最后一条是不是对方发的",
      CAP,
@@ -267,6 +271,26 @@ CASES = [
      CAP,
      "        // 固定回复也是真的发出去了：同样推进心跳的 sent / idleSec（检测页状态要跟得上）。\n        noteSentOk()",
      "        // 固定回复也是真的发出去了（移除）"),
+
+    ("R38 查回复只认「打满 30 个」：上限 15 时永远不回去看消息",
+     CAP,
+     "greeted > 0 && (greeted % BOSS_SEARCH_REPLY_EVERY == 0 || greeted >= limit)",
+     "greeted > 0 && (greeted % BOSS_SEARCH_REPLY_EVERY == 0)"),
+
+    ("R39 对方主动发来交换微信请求仍先发固定话术",
+     CAP,
+     "if (acceptReq != null || NodeQuery.exchangeRequestShown(root, profile)) {",
+     "if (false) {"),
+
+    ("R40 消息页会话行还没加载就切回职位页",
+     CAP,
+     "        val rows = NodeQuery.convRows(root, profile)\n        if (rows.isEmpty()) {",
+     "        val rows = NodeQuery.convRows(root, profile)\n        if (false) {"),
+
+    ("R41 倒计时仍按固定 30 算还差几个",
+     CAP,
+     "                val leftToCheck = bossReplyCheckLeft(bossSearchGreeted, demoLimit)",
+     "                val leftToCheck = BOSS_SEARCH_REPLY_EVERY - bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY"),
 ]
 
 

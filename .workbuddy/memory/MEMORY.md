@@ -131,6 +131,12 @@
 - **只查名字存在，不查是否真在传值/在哪个分支**：查完整条件、赋值链、分支体（大括号配对）。`seq()` 返回 None 才是「顺序正确」（写反过，12 项全绿还改不红）。
 - **每个新 verify 写完必须做反向验证**（≥3 向），不做就等于没写。
 
+## BOSS 搜索演示（查回复 / 交换微信）
+
+- 查回复触发 = **每满 30 个招呼或达到本场上限**（`bossReplyCheckDue(greeted, limit)`）。只认 `% 30` 时 demoLimit 15 永远不触发；进度/倒计时统一用 `bossReplyCheckLeft`，不许另写一套公式。
+- 对方主动发来交换微信请求（`exchangeRequestShown` / `exchangeAcceptNode`）：**先于固定话术**处理——`EXCHANGE_ACCEPT` 开着且认出「同意」就点同意记 `exchangeDonePeer`、不再发固定回复、返回消息列表；闸门关或认不出也不发固定话术，直接跳过。
+- 消息页 `convRows` 为空时先等 `BOSS_SEARCH_REPLY_LIST_WAIT_MAX` 拍（1.2s），别把加载中当「没有会话」切回职位页。
+
 ## 本机模拟器坑
 
 - `pm clear` / `am force-stop` 会**解绑无障碍** → 点「演示」只弹 toast。跑之前 `bash tools/local-dev.sh wire`，且**App 进程起来之后再 wire**。
