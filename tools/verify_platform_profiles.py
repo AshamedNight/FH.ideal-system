@@ -619,6 +619,13 @@ if wuba:
     check(any(s.get("by") == "viewId" and s.get("value") == "ivClose" for s in (wuba.get("applySuccessClose") or [])),
           "applySuccessClose 认 #ivClose —— 投递成功后必须关掉弹页才能继续下一个岗位")
 
+    # 返回键必须覆盖两个页面：投递成功页关掉 X 后可能回详情页（#ivBack），
+    # 也可能直接回搜索结果页（#sys_actb_back_nav）。只配一个会在另一页报「找不到返回按钮」停演示。
+    jb_vals = {s.get("value") for s in (wuba.get("jobBack") or []) if s.get("by") == "viewId"}
+    check("ivBack" in jb_vals and "sys_actb_back_nav" in jb_vals,
+          "jobBack 同时认详情页 #ivBack 和结果页 #sys_actb_back_nav —— "
+          "投递成功关掉弹页后可能直接回结果页，只配 ivBack 会停演示")
+
     # 接线判据：字段真被解析、成功页判定真用了它、投递真靠成功页计数。
     nq_src = NQ_SRC
     check("fun applySuccessPage(" in nq_src and "profile.applySuccess" in nq_src,

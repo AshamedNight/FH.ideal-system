@@ -4520,10 +4520,11 @@ class CaptureService : AccessibilityService() {
     }
 
     /**
-     * 点 58 同城自己的返回键（详情页 `#ivBack`）回去（**不用系统全局返回**）。
+     * 点 58 同城自己的返回键回去（**不用系统全局返回**）。
      *
      * 和 BOSS 同一条理由：系统返回是全局动作，用户中途切到别的 App 时会把别人
-     * 正在看的页面按掉。只用这个包里的 `#ivBack`。
+     * 正在看的页面按掉。按 jobBack 配置找屏上可见的返回键：详情页 `#ivBack`、
+     * 搜索结果页 `#sys_actb_back_nav`（投递成功页点 X 后可能直接回结果页，不在详情页）。
      */
     private fun wubaSearchGoBack(root: AccessibilityNodeInfo, profile: PlatformProfile, why: String) {
         wubaBackTries++
