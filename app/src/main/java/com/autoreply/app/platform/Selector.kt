@@ -375,6 +375,19 @@ data class PlatformProfile(
      * 留空 = 这个平台不做结果页标记判定（不影响老平台）。
      */
     val jobResults: List<Selector> = emptyList(),
+    /**
+     * 结果页上的**标签栏容器**（58 同城的 `#tab_layout`：全部/找工作/法律咨询）。
+     * 只用来限定 [jobTab] 的查找范围 —— 页面上别处出现「找工作」文案不会被当成 tab。
+     */
+    val jobTabBar: List<Selector> = emptyList(),
+    /**
+     * 搜索结果页里切到「职位结果页」的那个标签（58 同城「找工作」）。
+     *
+     * 58 搜索后默认落在「全部」标签页（带标签栏），只有切到「找工作」页才有真正的
+     * 职位详情和「申请职位」按钮。配置了它：结果页上若这个 tab 还没选中，先点它切过去；
+     * 切过去之前不点卡片、不点搜索、不点返回。留空 = 这个平台的结果页没有这种标签栏。
+     */
+    val jobTab: List<Selector> = emptyList(),
     val jobCard: List<Selector> = emptyList(),
     val jobTitle: List<Selector> = emptyList(),
     val jobCompany: List<Selector> = emptyList(),
@@ -480,6 +493,8 @@ object Profiles {
                     searchSubmit = o.selectors("searchSubmit"),
                     jobList = o.selectors("jobList"),
                     jobResults = o.selectors("jobResults"),
+                    jobTabBar = o.selectors("jobTabBar"),
+                    jobTab = o.selectors("jobTab"),
                     jobCard = o.selectors("jobCard"),
                     jobTitle = o.selectors("jobTitle"),
                     jobCompany = o.selectors("jobCompany"),

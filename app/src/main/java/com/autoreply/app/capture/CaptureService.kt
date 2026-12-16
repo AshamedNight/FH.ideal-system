@@ -385,6 +385,15 @@ class CaptureService : AccessibilityService() {
         /** 认出详情页（JD 可见）但底部「申请职位」按钮还没加载出来时的等待次数。 */
         private const val WUBA_SEARCH_DETAIL_WAIT_MAX = 4
 
+        /**
+         * 搜索结果页上点「找工作」标签的次数上限。
+         *
+         * 58 搜索后默认落在「全部」标签页（#tab_layout：全部/找工作/法律咨询），那页不能投递；
+         * 必须点「找工作」切到职位结果页（#215 跑通的那页）。点满上限还没切过去就停下说清，
+         * 绝不在「全部」页点卡片。
+         */
+        private const val WUBA_SEARCH_TAB_MAX = 3
+
         /** 点了「申请职位」后等「投递成功」提示页出现的轮询次数（每拍 1.2 秒）。 */
         private const val WUBA_APPLY_WAIT_MAX = 5
 
@@ -1730,6 +1739,8 @@ class CaptureService : AccessibilityService() {
     private var wubaSubmitTries = 0
     /** 结果页刚打开、卡片还没刷出来的等待拍数。 */
     private var wubaEmptyWaitTries = 0
+    /** 在搜索结果页点「找工作」标签的次数（换关键词 / 确认不在「全部」页后清零）。 */
+    private var wubaTabTries = 0
     /** 下一个岗位允许点开/投递的最早时刻（elapsedRealtime）。 */
     private var wubaNextApplyAt = 0L
     /** 上一个动作的冷却截止：到点前任何路径再叫 batchStep 都不许重复点同一张卡片。 */
@@ -4477,6 +4488,7 @@ class CaptureService : AccessibilityService() {
         wubaApplyWaitTries = 0
         wubaSubmitTries = 0
         wubaEmptyWaitTries = 0
+        wubaTabTries = 0
         wubaNextApplyAt = 0L
         wubaBusyUntil = 0L
         wubaSkipKeys.clear()
@@ -4526,6 +4538,7 @@ class CaptureService : AccessibilityService() {
         wubaApplyWaitTries = 0
         wubaSubmitTries = 0
         wubaEmptyWaitTries = 0
+        wubaTabTries = 0
         wubaSkipKeys.clear()
         scheduleWubaSearch(1_500L)
     }
@@ -4643,6 +4656,28 @@ class CaptureService : AccessibilityService() {
         //    不点返回（会退到上一页），也不点搜索（会重新加载）。
         if (NodeQuery.jobResultsPage(root, profile)) {
             wubaDetailTries = 0
+            // 58 搜索结果页有两个标签页（2026-12-16 用户确认）：搜索后默认落在「全部」页
+            // （#tab_layout：全部/找工作/法律咨询），那页不能投递；必须先点「找工作」标签
+            // 切到真正的职位结果页（#215 跑通的那页）。切过去之前不点卡片、不点搜索、不点返回。
+            val tab = NodeQuery.jobTabNode(root, profile)
+            if (tab != null && !NodeQuery.jobTabSelected(root, profile)) {
+                if (wubaTabTries >= WUBA_SEARCH_TAB_MAX) {
+                    stopDemo(
+                        "演示停下：在 58同城 搜索结果页点了 $wubaTabTries 次「找工作」标签也没切到职位结果页 —— " +
+                            "先手动点「找工作」标签再点开始演示，并把这一屏「抓取界面」存一份"
+                    )
+                    return
+                }
+                wubaTabTries++
+                logAuto("演示：58 投递 —— 搜索结果页默认在「全部」标签，先点「找工作」标签切到职位结果页")
+                if (!tapNode(tab, "「找工作」标签")) {
+                    stopDemo("演示停下：「找工作」标签点不动（检查无障碍手势权限）")
+                    return
+                }
+                scheduleWubaSearch(1_800L)
+                return
+            }
+            wubaTabTries = 0
             val list = NodeQuery.jobList(root, profile)
             val cards = if (list != null) NodeQuery.jobCards(root, profile) else emptyList()
             wubaSearchOnResults(root, profile, keyword, cards)
@@ -4767,6 +4802,7 @@ class CaptureService : AccessibilityService() {
                 wubaDetailTries = 0
                 wubaSubmitTries = 0
                 wubaEmptyWaitTries = 0
+                wubaTabTries = 0
                 logAuto(
                     "演示：58 投递 —— 结果页已经是对「$keyword」的搜索" +
                         when {

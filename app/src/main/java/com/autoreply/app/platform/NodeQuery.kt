@@ -3080,6 +3080,46 @@ object NodeQuery {
     }
 
     /**
+     * 搜索结果页标签栏里的「找工作」tab（58 同城 `#tab_layout` > 可点 RelativeLayout >
+     * `#tv_tab_title "找工作"`）。
+     *
+     * 58 搜索后默认落在「全部」页（带标签栏），那页不能投递；必须先点这个 tab 切到
+     * 「找工作」结果页（#215 跑通的那页）。只在 [PlatformProfile.jobTabBar] 命中的容器里找，
+     * 避免把页面别处的「找工作」文案当成 tab；返回可点祖先（真正 click 的是外层 RelativeLayout）。
+     */
+    fun jobTabNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.jobTab.isEmpty()) return null
+        val scopes = if (profile.jobTabBar.isEmpty()) {
+            listOf(root)
+        } else {
+            collect(root) { n -> n.isVisibleToUser && profile.jobTabBar.any { it.matches(n) } }
+        }
+        for (scope in scopes) {
+            val hit = collect(scope, maxDepth = 12) { n ->
+                n.isVisibleToUser && profile.jobTab.any { it.matches(n) }
+            }.firstOrNull() ?: continue
+            return clickableAnchor(hit) ?: hit
+        }
+        return null
+    }
+
+    /**
+     * 「找工作」tab 当前是否已选中。isSelected 可能挂在文字节点、标签项容器或子布局上，
+     * 也可能挂在外层；所以上下各看几层。都没有就是 false（调用方去点它切页）。
+     */
+    fun jobTabSelected(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        val tab = jobTabNode(root, profile) ?: return false
+        var cur: AccessibilityNodeInfo? = tab
+        var depth = 0
+        while (cur != null && depth <= 3) {
+            if (cur.isSelected) return true
+            cur = cur.parent
+            depth++
+        }
+        return collect(tab, maxDepth = 3) { n -> n.isSelected }.isNotEmpty()
+    }
+
+    /**
      * 结果页搜索条上显示的当前关键词（`#tv_search_hint`）。
      *
      * 新版搜索栏把关键词留在 `#et_search`（输入框自身）里、没有 `#tv_search_hint`：

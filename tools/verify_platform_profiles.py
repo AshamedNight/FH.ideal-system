@@ -76,8 +76,8 @@ SELECTOR = ROOT / "app/src/main/java/com/autoreply/app/platform/Selector.kt"
 # 少一半照样红。少这道两头夹，任何人往表里丢一个包名就能让缺配置的平台蒙混过关。
 SEARCH_ONLY = {
     "com.wuba": (
-        ("searchEntry", "searchInput", "jobList", "jobResults", "jobCard", "jobTitle",
-         "jobChatButton", "jobDetail", "applySuccess", "applySuccessClose"),
+        ("searchEntry", "searchInput", "jobList", "jobResults", "jobTabBar", "jobTab",
+         "jobCard", "jobTitle", "jobChatButton", "jobDetail", "applySuccess", "applySuccessClose"),
         "wubaSearchStep", "WUBA_SEARCH", "WUBA_PKGS",
     ),
 }
@@ -186,7 +186,7 @@ def search_only_gaps(pkg, p):
     if f"val {pkgs_const}" not in feat_src or f'"{pkg}"' not in feat_src:
         gaps.append(f"Features.{pkgs_const} 没登记 {pkg}")
     # 新字段必须真的被解析（写了字段不解析 = 摆设，listItem 就是这么栽的）
-    for k in ("applySuccess", "applySuccessClose", "jobResults"):
+    for k in ("applySuccess", "applySuccessClose", "jobResults", "jobTabBar", "jobTab"):
         if f'{k} = o.selectors("{k}")' not in sel_src:
             gaps.append(f"Selector 没解析 {k}")
     return gaps
@@ -719,7 +719,21 @@ if wuba:
           "searchHint 同时认布局 B 当前关键词 #search_text 和布局 A #sys_sach_search_hint")
     se_vals = {s.get("value") for s in (wuba.get("searchEntry") or []) if s.get("by") == "viewId"}
     check("search_text" in se_vals,
-          "searchEntry 登记布局 B 顶部关键词 #search_text（可点重进输入页；换词重搜时要有入口）")
+          "searchEntry 登记全部页顶部关键词 #search_text（可点重进输入页；换词重搜时要有入口）")
+
+    # ---- 两个标签页：全部（默认落地）→ 点「找工作」标签切到职位结果页（2026-12-16 用户确认）----
+    # 上一版 #215 跑通的是「找工作」页；搜索后默认显示的「全部」页不能投递，必须切 tab。
+    # 两套页面标记都要保留：全部页要被认出来才有机会切 tab，找工作页才是实际投递的页。
+    jtbar_vals = {s.get("value") for s in (wuba.get("jobTabBar") or []) if s.get("by") == "viewId"}
+    check("tab_layout" in jtbar_vals,
+          "jobTabBar 登记全部页标签栏 #tab_layout —— 只在标签栏里找「找工作」，别处同文案不算 tab")
+    jt_sel = wuba.get("jobTab") or []
+    check(any(s.get("by") == "text" and s.get("value") == "找工作" for s in jt_sel),
+          "jobTab 登记文案「找工作」（#tab_layout 里 #tv_tab_title 的文本；#15:33 dump 确认）")
+    check("jobTab" in sel_src and "jobTabBar" in sel_src
+          and 'jobTabBar = o.selectors("jobTabBar")' in sel_src
+          and 'jobTab = o.selectors("jobTab")' in sel_src,
+          "Selector 解析 jobTabBar / jobTab")
     # 新版结果页卡片上有 #tv_job_name（和详情页同名）—— jobDetail 若含它，
     # jobDetailPage 会在结果页为 true → wubaSearchOnDetailWait 等 4 拍 → 找不到返回按钮停演示。
     jd_vals = {s.get("value") for s in (wuba.get("jobDetail") or []) if s.get("by") == "viewId"}
@@ -774,6 +788,40 @@ if wuba:
           "认下结果页后卡片没出来只等（不点搜索条），等满上限才换下一个关键词")
     check(res_body.count("searchEntryNode") == 1,
           "结果页搜索条只在一处被碰：顶部显示的是别的关键词时的重搜分支")
+
+    # ---- 「找工作」标签切页（2026-12-16 用户确认：58 搜索后默认在「全部」页，须切到「找工作」）----
+    jt_body = _kt_fun_body(nq_nc, "jobTabNode")
+    check("profile.jobTab" in jt_body and "if (profile.jobTabBar.isEmpty())" in jt_body
+          and "profile.jobTabBar.any" in jt_body and "listOf(root)" in jt_body
+          and "clickableAnchor" in jt_body,
+          "NodeQuery.jobTabNode：在 jobTabBar 容器内按 jobTab 文案找 tab，返回可点祖先")
+    jts_body = _kt_fun_body(nq_nc, "jobTabSelected")
+    check("jobTabNode(root, profile)" in jts_body and "while (cur != null" in jts_body
+          and "cur.isSelected" in jts_body
+          and re.search(r"collect\(tab[^)]*\)\s*\{[^}]*isSelected", jts_body, re.S) is not None,
+          "NodeQuery.jobTabSelected：通过 isSelected（自身/祖先/子节点）判「找工作」是否已选中")
+    i_tab = step_body.find("NodeQuery.jobTabNode(root, profile)")
+    i_rescall = step_body.find("wubaSearchOnResults(")
+    check(i_res < i_tab < i_rescall,
+          "wubaSearchStep：结果页分支先查 jobTabNode（找工作标签），再走 wubaSearchOnResults")
+    tab_part = step_body[i_tab:i_rescall] if 0 < i_tab < i_rescall else ""
+    switch_guarded = re.search(
+        r"if\s*\(\s*tab\s*!=\s*null\s*&&\s*!NodeQuery\.jobTabSelected\(root, profile\)\s*\)\s*\{",
+        tab_part) is not None
+    switch_returns = re.search(
+        r"scheduleWubaSearch\([^)]*\)\s*return\s*\}", tab_part, re.S) is not None
+    check(switch_guarded and "tapNode(tab," in tab_part and "wubaTabTries++" in tab_part
+          and switch_returns and "wubaSearchOnResults(" not in tab_part,
+          "未选中「找工作」tab 时：点标签 → 排下一拍 → return，不点卡片/不点搜索/不点返回")
+    limit_ok = re.search(
+        r"if\s*\(\s*wubaTabTries\s*>=\s*WUBA_SEARCH_TAB_MAX\s*\)\s*\{[^}]*stopDemo\([^)]*\)[^}]*return",
+        tab_part, re.S) is not None
+    check(limit_ok and "WUBA_SEARCH_TAB_MAX" in tab_part,
+          "点「找工作」标签有上限（WUBA_SEARCH_TAB_MAX），切不过去就 stopDemo 停下")
+    rst_body = _kt_fun_body(cs_nc, "wubaSearchReset")
+    adv_body = _kt_fun_body(cs_nc, "wubaSearchAdvanceKeyword")
+    check("wubaTabTries = 0" in rst_body and "wubaTabTries = 0" in adv_body,
+          "wubaTabTries 在 wubaSearchReset / wubaSearchAdvanceKeyword 里清零")
 
     gb_body = _kt_fun_body(cs_nc, "wubaSearchGoBack")
     i_guard = gb_body.find("NodeQuery.jobResultsPage(root, profile)")
