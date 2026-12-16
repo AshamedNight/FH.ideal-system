@@ -2897,6 +2897,21 @@ object NodeQuery {
     }
 
     /**
+     * 这一屏是不是**搜索结果页**（按 [PlatformProfile.jobResults] 的页面标记认）。
+     *
+     * 不能只看 [jobList]：结果页刚提交、还在加载或没有命中职位时 `#recycler_list`
+     * 可能还不在树里（整屏只剩顶栏搜索条），而顶栏关键词框 `#sys_sach_search_hint`
+     * 本身是 EditText —— 只认列表会把结果页误判成搜索输入页，反复点搜索提交，
+     * 页面永远停在加载中（2026-12-16 真机）。
+     */
+    fun jobResultsPage(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        if (profile.jobResults.isEmpty()) return false
+        return collect(root) { n ->
+            n.isVisibleToUser && profile.jobResults.any { it.matches(n) }
+        }.isNotEmpty()
+    }
+
+    /**
      * 这一屏**完整露出来**的职位卡片（按屏幕从上到下）。
      *
      * 两条过滤不能省（上层 BossRunner 真机踩过）：
@@ -3320,6 +3335,9 @@ object NodeQuery {
             val cls = n.className?.toString().orEmpty()
             if (!n.isEditable && !cls.endsWith("EditText")) return@collect false
             if (profile.input.any { it.matches(n) }) return@collect false
+            // 结果页顶栏那个「当前关键词」框（searchHint）也是 EditText，但它不是输入框：
+            // 把它当输入框会在结果页上走「填词→提交」分支（2026-12-16 真机反复点搜索）。
+            if (profile.searchHint.any { it.matches(n) }) return@collect false
             !looksLikeContactSearch(n, profile)
         }
         return edits.minByOrNull { r(it).top }

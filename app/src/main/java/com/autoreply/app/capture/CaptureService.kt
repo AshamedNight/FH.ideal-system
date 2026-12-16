@@ -373,8 +373,14 @@ class CaptureService : AccessibilityService() {
         /** 搜索页没有「搜索」按钮，靠键盘搜索键提交；连续提交不上就停，别无限重试。 */
         private const val WUBA_SEARCH_SUBMIT_MAX = 3
 
-        /** 结果页刚出来、岗位卡片还没渲染时的等待拍数（每拍 1.5 秒）。 */
-        private const val WUBA_SEARCH_EMPTY_WAIT_MAX = 4
+        /**
+         * 结果页已认出来、岗位卡片还没渲染时的等待拍数（每拍 1.5 秒 → 12 秒）。
+         *
+         * 2026-12-16 真机：结果页刚提交时只剩顶栏（列表在加载），原来 4 拍（6 秒）不够，
+         * 而且那时会被误判成输入页反复重搜。现在只等不重搜，给足加载时间；
+         * 等满仍没有卡片才按「这个词没结果」换下一个关键词。
+         */
+        private const val WUBA_SEARCH_EMPTY_WAIT_MAX = 8
 
         /** 认出详情页（JD 可见）但底部「申请职位」按钮还没加载出来时的等待次数。 */
         private const val WUBA_SEARCH_DETAIL_WAIT_MAX = 4
@@ -4436,6 +4442,11 @@ class CaptureService : AccessibilityService() {
     // 也不碰聊天输入框。列表连续翻 4 屏没有新岗位就换下一个关键词；全部词搜完 /
     // 投满 demoLimit 个岗位就停。
     //
+    // **结果页的规矩**（2026-12-16 真机）：结果页按页面标记认（NodeQuery.jobResultsPage，
+    // 不是只看 #recycler_list —— 加载中列表容器还不在树里）。在结果页上只等卡片 / 点卡片：
+    //   不点返回（会退回上一页）、不点搜索条/不重搜（会把页面打回加载态）。
+    // 结果页的判定排在详情页/搜索输入页之前，防止顶栏关键词框（EditText）被当成输入框。
+    //
     // **只在演示里跑**：点「申请职位」= 把简历投给招聘方，和 Feature.DEMO /
     // Feature.WUBA_SEARCH 是同一道闸（两个都出厂关、都过首页二次确认）。
 
@@ -4525,8 +4536,17 @@ class CaptureService : AccessibilityService() {
      * 和 BOSS 同一条理由：系统返回是全局动作，用户中途切到别的 App 时会把别人
      * 正在看的页面按掉。按 jobBack 配置找屏上可见的返回键：详情页 `#ivBack`、
      * 搜索结果页 `#sys_actb_back_nav`（投递成功页点 X 后可能直接回结果页，不在详情页）。
+     *
+     * **已经在搜索结果页时绝不点返回**（2026-12-16 用户明确要求：结果页上该做的是
+     * 逐个点开 JD 卡片，不是点返回退回上一页）。这里什么都不点，交给下一拍按结果页流程走。
      */
     private fun wubaSearchGoBack(root: AccessibilityNodeInfo, profile: PlatformProfile, why: String) {
+        if (NodeQuery.jobResultsPage(root, profile)) {
+            wubaBackTries = 0
+            logAuto("演示：58 投递 —— 当前已经在搜索结果页，不点返回（$why），直接看岗位卡片")
+            scheduleWubaSearch(800L)
+            return
+        }
         wubaBackTries++
         if (wubaBackTries > WUBA_SEARCH_BACK_MAX) {
             stopDemo(
@@ -4614,27 +4634,32 @@ class CaptureService : AccessibilityService() {
         }
         val keyword = keywords[wubaSearchIdx]
 
-        // 1) 职位详情页：底部有「申请职位」按钮（#job_detail_contact_apply_button）
+        // 1) 搜索结果页：按**页面标记**认（#sys_actb_back_nav / #sys_actb_search_bar /
+        //    筛选栏 / #recycler_list，见 profiles.json 的 jobResults）—— 不能只看 #recycler_list：
+        //    刚提交 / 还在加载 / 空结果时列表容器还不在树里（整屏只剩顶栏），而顶栏
+        //    #sys_sach_search_hint 也是 EditText，只认列表会把结果页当成搜索输入页
+        //    → 反复点搜索提交、页面永远停在加载中（2026-12-16 真机）。
+        //    **结果页排在详情页和输入页之前**：在结果页上只做两件事 —— 等卡片 / 点开卡片；
+        //    不点返回（会退到上一页），也不点搜索（会重新加载）。
+        if (NodeQuery.jobResultsPage(root, profile)) {
+            wubaDetailTries = 0
+            val list = NodeQuery.jobList(root, profile)
+            val cards = if (list != null) NodeQuery.jobCards(root, profile) else emptyList()
+            wubaSearchOnResults(root, profile, keyword, cards)
+            return
+        }
+
+        // 2) 职位详情页：底部有「申请职位」按钮（#job_detail_contact_apply_button）
         val applyBtn = NodeQuery.jobChatButton(root, profile)
         if (applyBtn != null) {
             wubaDetailTries = 0
             wubaSearchOnDetail(root, profile, applyBtn)
             return
         }
-        // 1b) 详情页 JD 已可见但底部按钮还没加载/认不出：
-        //     必须排在结果列表之前，绝不能把 JD 滚动容器当成结果列表去滑。
+        // 2b) 详情页 JD 已可见但底部按钮还没加载/认不出：
+        //     等它加载，绝不能把 JD 滚动容器当成结果列表去滑。
         if (NodeQuery.jobDetailPage(root, profile)) {
             wubaSearchOnDetailWait(root, profile)
-            return
-        }
-
-        // 2) 搜索结果页 / 职位页：有列表容器（#recycler_list）就先按结果页处理 ——
-        //    **排在搜索输入页之前**：结果页顶部的 #sys_sach_search_hint 也是 EditText，
-        //    先认输入框会把结果页当成搜索输入页，拿着旧词再提交一次。
-        val list = NodeQuery.jobList(root, profile)
-        val cards = if (list != null) NodeQuery.jobCards(root, profile) else emptyList()
-        if (list != null) {
-            wubaSearchOnResults(root, profile, keyword, cards)
             return
         }
 
@@ -4700,7 +4725,16 @@ class CaptureService : AccessibilityService() {
         wubaSearchGoBack(root, profile, "详情页按钮认不出，回结果列表")
     }
 
-    /** 搜索结果页：先确认搜的是当前关键词，再逐个点开没投递过的岗位。 */
+    /**
+     * 搜索结果页：确认当前结果对应的是当前关键词，再逐个点开没投递过的岗位。
+     *
+     * 这一页的规矩（2026-12-16 真机 bug）：
+     *   · **绝不点返回** —— 结果页的返回会退到上一页；用户明确说这页该点 JD 卡片。
+     *   · **绝不反复点搜索提交** —— 结果页顶栏的关键词框读不到、或刚提交还没刷新时，
+     *     就按当前结果处理它；掉头重搜会把页面打回加载态，永远出不来。
+     *     只有「顶部明确写着另一个关键词」（换关键词后结果页还是上一词）才回搜索条重搜，
+     *     而且次数有上限（wubaEntryTries 只在认下结果页时清零）。
+     */
     private fun wubaSearchOnResults(
         root: AccessibilityNodeInfo,
         profile: PlatformProfile,
@@ -4714,14 +4748,17 @@ class CaptureService : AccessibilityService() {
                 elapsedSubmit < WUBA_SEARCH_SUBMIT_WAIT_MS
             val shownNorm = shown.replace('\u00A0', ' ').trim()
             val keywordNorm = keyword.trim()
-            val hintMatches = shownNorm.isNotEmpty() && (
+            val hintMatches = shownNorm.isNotEmpty() && keywordNorm.isNotEmpty() && (
                 shownNorm.equals(keywordNorm, ignoreCase = true) ||
                     shownNorm.contains(keywordNorm, ignoreCase = true) ||
                     keywordNorm.contains(shownNorm, ignoreCase = true)
                 )
-            val acceptedWithoutHint = shownNorm.isEmpty() && justSubmitted &&
-                elapsedSubmit >= 1_200L && cards.isNotEmpty()
-            if (hintMatches || acceptedWithoutHint) {
+            // 认下这一屏是「当前关键词的结果」：
+            //   · 顶部关键词对得上 → 就是；
+            //   · 顶部读不到（空）→ 这台设备/版本读不出关键词，按结果页处理，不再重搜；
+            //   · 刚提交过（8 秒内）→ 结果还没刷新/关键词还没显示也按这个词算。
+            val accept = hintMatches || shownNorm.isEmpty() || justSubmitted
+            if (accept) {
                 wubaActiveKeyword = keyword
                 wubaSubmittedKeyword = ""
                 wubaSwipeStreak = 0
@@ -4732,18 +4769,18 @@ class CaptureService : AccessibilityService() {
                 wubaEmptyWaitTries = 0
                 logAuto(
                     "演示：58 投递 —— 结果页已经是对「$keyword」的搜索" +
-                        (if (hintMatches) "" else "（读不到顶部关键词，按刚提交处理）") +
-                        "，开始逐个看岗位（不按 JD / 标题是否含关键词筛岗位）｜ " +
+                        when {
+                            hintMatches -> ""
+                            shownNorm.isEmpty() -> "（顶部关键词框读不到，按当前结果页处理）"
+                            else -> "（刚提交过，按这个词的结果处理）"
+                        } +
+                        "，开始逐个点开岗位（不按 JD / 标题是否含关键词筛岗位）｜ " +
                         wubaApplyProgressNote()
                 )
                 scheduleWubaSearch(1_000L)
                 return
             }
-            if (justSubmitted) {
-                // 刚提交、结果可能还没刷新：等它一下，别马上又点搜索框
-                scheduleWubaSearch(1_200L)
-                return
-            }
+            // 顶部明确写着别的词（换关键词后结果页还是上一词的）：点搜索条进输入页重搜。
             val entry = NodeQuery.searchEntryNode(root, profile)
             if (entry == null) {
                 stopDemo(
@@ -4755,12 +4792,16 @@ class CaptureService : AccessibilityService() {
             wubaEntryTries++
             if (wubaEntryTries > WUBA_SEARCH_ENTRY_MAX) {
                 stopDemo(
-                    "演示停下：点了 $wubaEntryTries 次结果页搜索框也没搜成「$keyword」—— " +
-                        "把搜索输入页「抓取界面」存一份，按它补 searchInput"
+                    "演示停下：点了 $wubaEntryTries 次结果页搜索框也没搜成「$keyword」" +
+                        "（结果页顶部一直显示「$shownNorm」）—— " +
+                        "把搜索输入页「抓取界面」存一份，按它补 searchInput / searchHint"
                 )
                 return
             }
-            logAuto("演示：58 投递 —— 点结果页顶部搜索条，准备搜「$keyword」")
+            logAuto(
+                "演示：58 投递 —— 结果页顶部显示的是「$shownNorm」（不是「$keyword」），" +
+                    "点搜索条重搜「$keyword」"
+            )
             if (!tapNode(entry, "58 搜索入口")) {
                 stopDemo("演示停下：结果页搜索框点不动（检查无障碍手势权限）")
                 return
@@ -4773,16 +4814,16 @@ class CaptureService : AccessibilityService() {
         wubaBackTries = 0
         wubaUnknownTries = 0
         if (cards.isEmpty()) {
-            // 刚提交 / 页面还在渲染：先等卡片出来，别把"加载中"当成"这一屏没岗位"去上滑。
-            // 等满上限还是没有，就按这个词没结果处理，换下一个词。
+            // 刚提交 / 页面还在加载（只剩顶栏）：先等卡片出来，别把"加载中"当成"这一屏没岗位"去上滑，
+            // 更不许回去点搜索条重搜（会把页面打回加载态）。等满上限还是没有，才按这个词没结果换词。
             wubaEmptyWaitTries++
             if (wubaEmptyWaitTries <= WUBA_SEARCH_EMPTY_WAIT_MAX) {
                 scheduleWubaSearch(1_500L)
                 return
             }
             logAuto(
-                "演示：58 投递 —— 「$keyword」结果页等了 $WUBA_SEARCH_EMPTY_WAIT_MAX 拍仍没有岗位卡片，" +
-                    "按这个词没有结果换下一个关键词｜ ${wubaApplyProgressNote()}"
+                "演示：58 投递 —— 「$keyword」结果页等了 $WUBA_SEARCH_EMPTY_WAIT_MAX 拍仍没有岗位卡片" +
+                    "（只等不重搜），按这个词没有结果换下一个关键词｜ ${wubaApplyProgressNote()}"
             )
             wubaSearchAdvanceKeyword()
             return
@@ -4911,7 +4952,9 @@ class CaptureService : AccessibilityService() {
         wubaSubmittedKeyword = keyword
         wubaSubmittedAt = SystemClock.elapsedRealtime()
         wubaSwipeStreak = 0
-        wubaEntryTries = 0
+        // **不清 wubaEntryTries**：它记的是「点了几次搜索入口/搜索条」。
+        // 在这里清零的话，结果页没被认下 → 点搜索条 → 提交 → 再没认下 … 会变成无限循环；
+        // 只有在结果页被认下（wubaSearchOnResults 里）才清零。
         scheduleWubaSearch(3_000L)
     }
 

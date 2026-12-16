@@ -76,7 +76,7 @@ SELECTOR = ROOT / "app/src/main/java/com/autoreply/app/platform/Selector.kt"
 # 少一半照样红。少这道两头夹，任何人往表里丢一个包名就能让缺配置的平台蒙混过关。
 SEARCH_ONLY = {
     "com.wuba": (
-        ("searchEntry", "searchInput", "jobList", "jobCard", "jobTitle",
+        ("searchEntry", "searchInput", "jobList", "jobResults", "jobCard", "jobTitle",
          "jobChatButton", "jobDetail", "applySuccess", "applySuccessClose"),
         "wubaSearchStep", "WUBA_SEARCH", "WUBA_PKGS",
     ),
@@ -89,6 +89,75 @@ def check(ok, msg):
     print(("  ok   " if ok else "  FAIL ") + msg)
     if not ok:
         fails.append(msg)
+
+
+def _strip_kotlin(text):
+    """剥掉 Kotlin 的行注释/块注释与字符串内容，只留代码骨架用来判分支/顺序。
+
+    判据必须查**代码**而不是注释：这一项目里注释写得比代码长，不剥的话
+    「注释里提过这个词」会让一条本来该红的判据变绿。
+    """
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            i = text.find("\n", i)
+            if i < 0:
+                break
+            continue
+        if c == "/" and nxt == "*":
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if c == '"':
+            if text[i:i + 3] == '"""':
+                j = text.find('"""', i + 3)
+                i = n if j < 0 else j + 3
+            else:
+                i += 1
+                while i < n and text[i] != '"':
+                    i += 2 if text[i] == "\\" else 1
+                i += 1
+            out.append('""')
+            continue
+        if c == "'":
+            i += 1
+            while i < n and text[i] != "'":
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            out.append("''")
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _kt_fun_body(code, name):
+    """取 Kotlin 函数 `fun <name>(...) { ... }` 的花括号内代码（配对大括号）。
+
+    code 需先经 [_strip_kotlin] 处理。找不到返回空串。
+    """
+    m = re.search(r"fun\s+" + re.escape(name) + r"\s*\(", code)
+    if not m:
+        return ""
+    i = code.find("{", m.end())
+    if i < 0:
+        return ""
+    depth, j = 0, i
+    while j < len(code):
+        if code[j] == "{":
+            depth += 1
+        elif code[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return code[i + 1:j]
+        j += 1
+    return ""
+
+
+# `search_only_gaps` 的字段解析检查也要覆盖 jobResults（2026-12-16 加）。
 
 
 data = json.loads(PROFILES.read_text(encoding="utf-8"))
@@ -117,7 +186,7 @@ def search_only_gaps(pkg, p):
     if f"val {pkgs_const}" not in feat_src or f'"{pkg}"' not in feat_src:
         gaps.append(f"Features.{pkgs_const} 没登记 {pkg}")
     # 新字段必须真的被解析（写了字段不解析 = 摆设，listItem 就是这么栽的）
-    for k in ("applySuccess", "applySuccessClose"):
+    for k in ("applySuccess", "applySuccessClose", "jobResults"):
         if f'{k} = o.selectors("{k}")' not in sel_src:
             gaps.append(f"Selector 没解析 {k}")
     return gaps
@@ -625,6 +694,76 @@ if wuba:
     check("ivBack" in jb_vals and "sys_actb_back_nav" in jb_vals,
           "jobBack 同时认详情页 #ivBack 和结果页 #sys_actb_back_nav —— "
           "投递成功关掉弹页后可能直接回结果页，只配 ivBack 会停演示")
+
+    # ---- 结果页识别 + 「不点返回 / 不点搜索」（2026-12-16 真机 bug）----
+    # 症状：结果页刚提交还在加载（只剩顶栏、整屏空白）时 #recycler_list 不在树里，
+    # 而顶栏关键词框 #sys_sach_search_hint 是 EditText → 被当成搜索输入页反复点搜索提交，
+    # 页面永远停在加载中；从首页进入的流程最后则撞「找不到返回按钮」停演示。
+    # 判据钉住四件事：配置有结果页标记、NodeQuery 有 jobResultsPage 且通用搜索框排掉
+    # searchHint、wubaSearchStep 把结果页判在详情页/输入页之前、结果页分支绝不点返回/重搜。
+    jr_vals = {s.get("value") for s in (wuba.get("jobResults") or []) if s.get("by") == "viewId"}
+    check({"sys_actb_back_nav", "sys_actb_search_bar", "recycler_list"} <= jr_vals,
+          "jobResults 登记了结果页标记 #sys_actb_back_nav / #sys_actb_search_bar / #recycler_list")
+    check(not any(s.get("value") in ("ll_search_container", "iv_back", "tv_search")
+                  for s in (wuba.get("jobResults") or [])),
+          "jobResults 不含首页/详情页的节点（ll_search_container / iv_back / tv_search）—— "
+          "认错会把首页当结果页")
+
+    nq_nc = _strip_kotlin(NQ_SRC)
+    jrp_body = _kt_fun_body(nq_nc, "jobResultsPage")
+    check("profile.jobResults" in jrp_body and "isVisibleToUser" in jrp_body,
+          "NodeQuery.jobResultsPage 真的按 profile.jobResults 的可见标记判结果页")
+    si_body = _kt_fun_body(nq_nc, "searchInputNode")
+    check("profile.searchHint.any" in si_body,
+          "searchInputNode 的通用兜底排掉 searchHint 节点 —— 结果页顶栏关键词框不能再被当成搜索输入框")
+
+    cs_nc = _strip_kotlin(CS)
+    step_body = _kt_fun_body(cs_nc, "wubaSearchStep")
+    i_res = step_body.find("NodeQuery.jobResultsPage(root, profile)")
+    i_det = step_body.find("NodeQuery.jobChatButton(root, profile)")
+    i_detp = step_body.find("NodeQuery.jobDetailPage(root, profile)")
+    i_inp = step_body.find("NodeQuery.searchInputNode(root, profile)")
+    i_ent = step_body.find("NodeQuery.searchEntryNode(root, profile)")
+    check(0 < i_res < i_det and 0 < i_res < i_detp and 0 < i_res < i_inp and 0 < i_res < i_ent,
+          "wubaSearchStep 先认结果页（jobResultsPage），排在详情页/详情等待/搜索输入页/搜索入口之前")
+    res_branch = step_body[i_res:i_det] if 0 < i_res < i_det else ""
+    check("wubaSearchOnResults(" in res_branch and "return" in res_branch,
+          "结果页分支直接走 wubaSearchOnResults 并 return（不会再落到详情/输入分支）")
+
+    res_body = _kt_fun_body(cs_nc, "wubaSearchOnResults")
+    i_acc = res_body.find("val accept =")
+    acc_expr = res_body[i_acc:res_body.find("\n", i_acc)] if i_acc >= 0 else ""
+    check(i_acc >= 0 and "hintMatches" in acc_expr and "shownNorm.isEmpty()" in acc_expr
+          and "justSubmitted" in acc_expr,
+          "wubaSearchOnResults：关键词读得到且对得上 / 读不到 / 刚提交过 都认下结果页 —— "
+          "只有明确显示的是别的词才重搜（否则又掉回反复点搜索）")
+    check("wubaSearchGoBack" not in res_body and "jobBackNode" not in res_body,
+          "wubaSearchOnResults 里不点返回（结果页上该点的是 JD 卡片）")
+    check("wubaSearchOnInput" not in res_body and "searchInputNode" not in res_body,
+          "wubaSearchOnResults 里不碰搜索输入页")
+    # 认下关键词之后（default 分支）绝不能再碰搜索条/提交：只允许「换关键词」那段点一次搜索条。
+    i_cards = res_body.find("if (cards.isEmpty())")
+    i_store = res_body.find("val store = wubaSearchStore()")
+    accepted_part = res_body[i_cards:i_store] if 0 < i_cards < i_store else ""
+    check(bool(accepted_part) and "searchEntryNode" not in accepted_part
+          and "searchSubmitNode" not in accepted_part and "tapNode" not in accepted_part
+          and "wubaSearchAdvanceKeyword()" in accepted_part,
+          "认下结果页后卡片没出来只等（不点搜索条），等满上限才换下一个关键词")
+    check(res_body.count("searchEntryNode") == 1,
+          "结果页搜索条只在一处被碰：顶部显示的是别的关键词时的重搜分支")
+
+    gb_body = _kt_fun_body(cs_nc, "wubaSearchGoBack")
+    i_guard = gb_body.find("NodeQuery.jobResultsPage(root, profile)")
+    i_back = gb_body.find("NodeQuery.jobBackNode(root, profile)")
+    check(0 < i_guard < i_back,
+          "wubaSearchGoBack：在结果页上直接跳过不点返回（jobResultsPage 判在 jobBackNode 之前）")
+
+    in_body = _kt_fun_body(cs_nc, "wubaSearchOnInput")
+    check("wubaEntryTries = 0" not in in_body,
+          "wubaSearchOnInput 提交后不清 wubaEntryTries —— 否则「结果页没认下→点搜索条→提交」会无限循环")
+    m_ew = re.search(r"WUBA_SEARCH_EMPTY_WAIT_MAX\s*=\s*(\d+)", cs_nc)
+    check(m_ew is not None and int(m_ew.group(1)) >= 8,
+          "WUBA_SEARCH_EMPTY_WAIT_MAX ≥ 8（每拍 1.5 秒 ≈ 12 秒）—— 结果页加载慢时给足时间等卡片")
 
     # 接线判据：字段真被解析、成功页判定真用了它、投递真靠成功页计数。
     nq_src = NQ_SRC

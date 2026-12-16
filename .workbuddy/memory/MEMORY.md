@@ -115,6 +115,13 @@
 - 续发三条判据：上次那条确认发出（Dice ≥0.55）+ 对方没回 + ≥8 分钟且同一天。**填入即推进**，不等确认。
 - 只跟**一个**会话。`verify_greeting_resume.py`：最容易错的是续发分支被写进 `!iSaidAlready` 门**里面**。
 
+## 58 同城「搜索并投递」（演示）
+
+- **结果页按页面标记认**（`jobResults`：`sys_actb_back_nav`/`sys_actb_search_bar`/筛选栏/`recycler_list`），不许只看 `#recycler_list`：刚提交/加载中列表容器还不在树里，整屏只剩顶栏；顶栏 `#sys_sach_search_hint` 是 EditText，会被 `searchInputNode` 通用兜底当搜索框 → 反复点搜索打回加载态死循环。
+- `wubaSearchStep` 结果页判定排在详情页/详情等待/搜索输入页/搜索入口**之前**；`searchInputNode` 通用兜底排掉 `searchHint` 节点。
+- **结果页上只等卡片 / 点卡片**：不点返回（`wubaSearchGoBack` 见 `jobResultsPage` 直接跳过）、不点搜索条（只有顶部明确是别的关键词才重搜；`wubaSearchOnInput` 不清 `wubaEntryTries`，否则次数上限失效）。关键词读不到/刚提交也认下结果页；等卡片 `WUBA_SEARCH_EMPTY_WAIT_MAX`≥8 拍≈12s。
+- 不同页面返回键 id 不同：详情 `#ivBack`、结果页 `#sys_actb_back_nav` —— `jobBack` 两个都登记。
+
 ## verify 脚本的通病
 
 - **读到了注释/文档字符串**：先剥注释（`strip_comments`）或走 AST。

@@ -363,6 +363,18 @@ data class PlatformProfile(
     val searchInputIgnore: List<String> = emptyList(),
     val searchSubmit: List<Selector> = emptyList(),
     val jobList: List<Selector> = emptyList(),
+    /**
+     * 搜索结果页的**页面标记**（只在结果页才会出现的节点，如 58 的 `#sys_actb_back_nav` /
+     * `#sys_actb_search_bar` / `#recy_job_filter`）。
+     *
+     * 为什么不能只看 [jobList]：结果页刚提交、还在加载或没有命中职位时，列表容器
+     * `#recycler_list` 可能还不在无障碍树里，而结果页顶栏搜索条里的关键词框也是
+     * EditText —— 只认列表会把结果页当成搜索输入页，反复点搜索提交，页面永远停在
+     * 加载中（2026-12-16 真机：白屏只剩顶栏、日志一直刷「点了搜索提交法务」）。
+     * 命中这里任何一个标记就按结果页处理：**不点返回、不点搜索，只等卡片出来点开**。
+     * 留空 = 这个平台不做结果页标记判定（不影响老平台）。
+     */
+    val jobResults: List<Selector> = emptyList(),
     val jobCard: List<Selector> = emptyList(),
     val jobTitle: List<Selector> = emptyList(),
     val jobCompany: List<Selector> = emptyList(),
@@ -467,6 +479,7 @@ object Profiles {
                     searchInputIgnore = o.strings("searchInputIgnore"),
                     searchSubmit = o.selectors("searchSubmit"),
                     jobList = o.selectors("jobList"),
+                    jobResults = o.selectors("jobResults"),
                     jobCard = o.selectors("jobCard"),
                     jobTitle = o.selectors("jobTitle"),
                     jobCompany = o.selectors("jobCompany"),
