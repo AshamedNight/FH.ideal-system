@@ -1435,7 +1435,8 @@ class CaptureService : AccessibilityService() {
     //
     // 和连点的关系：**同一套心跳（batchStep），多了三个动作** ——
     //   1. 填完自己点发送；
-    //   2. 一个会话只回一条，回完就走（连点会一直跟同一个人聊）；
+    //   2. 刚回过的会话如果对方又发来新话，先留下来再回一句；没有新话才「一个会话只回一条」切走
+    //      （连点会一直跟同一个人聊）；
     //   3. 「下一个未读」箭头不在（= 这个平台没未读了）就收工，不回列表。
     //
     // 为什么复用而不是另写一套循环：切会话、等渲染、验证"真的换过去了"、
@@ -1457,10 +1458,11 @@ class CaptureService : AccessibilityService() {
     private var demoDeadline = 0L
 
     /**
-     * 当前会话是否已经替它回过一条。
+     * 当前会话是否已经替它回过一条（**对方没有新消息**时）。
      *
-     * 演示必须"一个会话一条"，否则对方秒回一次就再也切不走 ——
-     * 整场演示会停在一个人身上，看起来像卡死。
+     * 原来演示一律"一个会话一条"，对方秒回一次也直接切走；
+     * 2026-12-16 改成：当前会话最后一条是对方发的新消息时留下来再回一句，
+     * 只有没有新话时才靠它跳过切下一个会话。
      */
     private var demoServedPeer = ""
 
@@ -4952,16 +4954,16 @@ class CaptureService : AccessibilityService() {
                 selfText = messages.lastOrNull { !it.fromOther }?.text.orEmpty(),
             )
 
-        // 演示：一个会话只回一条，回完立刻走。
-        //
-        // 不这么做的话，对方秒回一句就又被当成"还有没接的话"，
-        // 于是整场演示停在这一个人身上，永远轮不到下一个会话 ——
-        // 看起来就是"卡住了"，而这恰恰是演示最不该出现的状态。
+        // 演示：当前会话**又来了对方的新消息**（最后一条是对方发的）就留下来再回一句，
+        // 不急着切下一个会话（2026-12-16 用户要求：「哪怕在当前的会话多发一句」）。
+        // 只有「当前会话没有等我们回的新话」时，才按「一个会话只回一条」跳过并切下一个 ——
+        // 否则对方秒回一次整场演示会停在一个人身上（原来的一刀切做法）。
         //
         // 两条判据：读得到昵称就按昵称认人；读不到（profiles.json 没配 peerName）
         // 就只能按时间 —— 同一平台 5 分钟内不再回。宁可少回一条，
         // 也不要对着同一个人连发两句，后者在演示里最难解释。
-        val demoSkip = demoActive && when {
+        val peerSpokeAgain = messages.lastOrNull()?.fromOther == true
+        val demoSkip = demoActive && !peerSpokeAgain && when {
             peer.isNotEmpty() -> peer == demoServedPeer
             else -> demoServedAt > 0L &&
                 SystemClock.elapsedRealtime() - demoServedAt < DEMO_SAME_PEER_GUARD_MS
@@ -4992,7 +4994,7 @@ class CaptureService : AccessibilityService() {
                     "消息区一条都没读出来（重读了 $DEMO_EMPTY_RETRY_MAX 次仍是空的）"
                 lastOther == null ->
                     "读到 ${messages.size} 条，最后一句是我方说的"
-                demoSkip -> "这个会话刚替它回过一条（一个会话一条）"
+                demoSkip -> "这个会话刚替它回过一条（对方没有新消息）"
                 else -> "最后那句已经回过（30 分钟内不重复）"
             }
             logAuto("演示：这个会话不生成 —— $why，去看下一个")
@@ -5040,9 +5042,8 @@ class CaptureService : AccessibilityService() {
             val lastIsOther = messages.lastOrNull()?.fromOther == true
             val alreadyHandled = com.autoreply.app.core.guard.DraftQueue.size() > 0 ||
                 SystemClock.elapsedRealtime() - lastFillAt < 60_000L
-            // 演示：这个会话已经回过一条了（走到这里说明 demoSkip 生效），
-            // 对方又说了什么也不再等 —— 「一个会话一条，回完就走」是演示的定义。
-            // 不排除的话，这里会白等 3×3 秒才往下走，日志上看着像卡住。
+            // 演示：这个会话已经回过一条（对方没有新消息了，所以 demoSkip 生效），
+            // 没有新话就按「一个会话一条」往下切；不排除的话这里会白等 3×3 秒。
             if (lastIsOther && !alreadyHandled && platformWait < 3 && !demoActive) {
                 platformWait++
                 logAuto("当前会话还有没接的话，先不换台（第 $platformWait 次确认）")

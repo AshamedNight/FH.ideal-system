@@ -167,6 +167,26 @@ for col in ('最后心跳', '多久没动', '已发', '上报'):
     need(col in page, '有「%s」列' % col)
 need('双机' in page, '同号双机在面板上标出来')
 
+print('\n[7b] 2026-12-16 三处状态口径修正')
+# 1) 演示中 idleSec=null（还没发出过）也判 stuck，且刚开演示有 demoSince 宽限
+need("d.demo && d.idleSec === null && (!d.demoSince || now - d.demoSince > W.stuckSec)) return 'stuck'" in so,
+     "stateOf：演示中 idleSec=null 也判 stuck（原来一直显示在线）")
+need('d.demoSince = now' in src and 'd.demoSince = 0' in src,
+     '心跳记录/清除 demoSince，给刚打开演示宽限')
+need("'还没发过',x.demo?'warn':'faint'" in page,
+     '「还没发过」在演示中染黄，和 stuck 状态一致')
+# 2) 版本过旧提示：接口带 latest + 每台 vc
+api2 = slice_between(src, "if (p === '/admin/api/devices'", "if (p === '/admin/api/health'")
+need('latest:' in api2 and 'buildUpdateInfo()' in api2, '设备接口下发最新发布 code/name')
+need('vc: Number(d.vc) || 0' in api2 and "num('vc')" in src, '每台带 versionCode（老包退回解析版本名）')
+need('vcOf(x)' in page and '有新版 ' in page and "badge(c4,'有新版 '+d.latest.code,'old'" in page,
+     '版本列给旧包标「有新版 N」')
+# 3) 机型列显示当前 pkg；upFail 注释改成「成功一次归零」
+need('pk.textContent=x.pkg' in page and 'pk.className=\'pkg\'' in page,
+     '机型/屏列下方显示当前应用包名 pkg')
+need('上次成功上报以来的连续失败次数' in page,
+     '上报失败说明改成「成功一次就归零」（设备端已改成成功清零）')
+
 print('\n[8] 不用 innerHTML')
 need('innerHTML' not in page, '页面没有 innerHTML（备注是手填的）')
 need('textContent' in page, '用 textContent 写文本')

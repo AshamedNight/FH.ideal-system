@@ -299,6 +299,12 @@ def main():
     need('upFail.incrementAndGet()' in body_of(diag, 'onFailure = { e ->'),
          'upFail 只在「真的试了但没成」时 +1 —— 地址没配、开关关着都不算，'
          '那不是报不上来，是压根没打算报')
+    # 2026-12-16：upFail 原来只在 >0 时才带键，relay「带了才写」会一直留着旧值 ——
+    # 设备早就恢复了，后台检测页那台还挂着「失败 N」。现在 0 也显式带，成功一次就清零。
+    need('put("upFail", upFail.get())' in diag,
+         '心跳总是显式带 upFail（包括 0）：省略 0 的话 relay 会永久留着旧值，恢复后还挂「失败 N」')
+    need('upFail.set(0)' in body_of_fn(diag, 'fun beat('),
+         '心跳发送成功就清零 upFail（下一拍显式带 0 把面板旧值清掉）')
 
     # ---- 「多久没动」要跨重启也算得对
     # 只在内存里记的话，进程一被回收，心跳就不再带这个字段，而 relay 账本里

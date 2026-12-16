@@ -34,11 +34,12 @@ object Diag {
     private val main = Handler(Looper.getMainLooper())
 
     /**
-     * 累计上报失败次数（进程内）。
+     * 累计上报失败次数（进程内，**上报成功一次就归零**）。
      *
      * 存在的理由：**报不上来的时候 relay 什么也收不到**，面板上那台就是"安静"，
      * 和"锁屏了"长得一样。所以失败次数只能在设备端攒着，等某一次通了随心跳带上去，
-     * 面板才知道「它曾经连不上」。
+     * 面板才知道「它曾经连不上」。恢复后也要能清掉（显式带 0），否则「失败 N」
+     * 会一直挂在面板上，人就学会忽略它了。
      */
     private val upFail = AtomicInteger(0)
 
@@ -107,8 +108,10 @@ object Diag {
                 // 队列里积压的现场包：面板上「积压 N」就是它。
                 put("qlen", pendingCount(ctx))
             }
-            val uf = upFail.get()
-            if (uf > 0) put("upFail", uf)
+            // 「上次上报成功以来」的失败次数：成功上报一次就归零（2026-12-16）。
+            // 必须**显式带 0**：原来只在 >0 时才带键，relay 的「带了才写」会一直留着旧值 ——
+            // 设备早就恢复上报了，后台检测页那台还挂着「失败 N」。
+            put("upFail", upFail.get())
         }
     }
 
@@ -147,6 +150,8 @@ object Diag {
             val result = runCatching { send(url, token, body, cfg.llmProxy) }
             val msg = result.fold(
                 onSuccess = { got ->
+                    // 这次真送到了：失败计数清零（下一拍心跳显式带 0，把面板上的旧值清掉）。
+                    upFail.set(0)
                     if (got > 0) {
                         if (cfg.reportNo != got) cfg.reportNo = got
                         "已上报：本机 #%02d · %s".format(got, BuildConfig.VERSION_NAME)

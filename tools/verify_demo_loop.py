@@ -348,8 +348,9 @@ def check_seams():
 
     print("\n== 6. 会话与平台轮转 ==")
     step = between(cap, "private fun batchStep", "private fun afterBatchFill", "batchStep")
-    need("demoSkip" in step and "peer == demoServedPeer" in step,
-         "同一会话只回一条（否则对方秒回一次就再也切不走）")
+    need("peerSpokeAgain" in step and "demoSkip" in step and "peer == demoServedPeer" in step,
+         "当前会话对方最后一条是新消息（peerSpokeAgain）时留在当前会话再回一句；"
+         "没有新消息才按「一个会话只回一条」跳过（2026-12-16）")
     need("pendingHere && !demoSkip" in step, "上面的跳过真的用在了判断里")
     # 标记必须早于 runAuto：等"发送确认"再标的话，填入到确认之间
     # 任何一次界面变化都会再走一遍 batchStep，于是同一个人被回第二条。
@@ -364,6 +365,8 @@ def check_seams():
     skip_expr = between(step, "val demoSkip", "if (pendingHere", "demoSkip")
     need("DEMO_SAME_PEER_GUARD_MS" in skip_expr,
          "demoSkip 里真的用了时间兜底（不是只把时间记下来没用）")
+    need("!peerSpokeAgain" in skip_expr,
+         "demoSkip 排在「对方说了新话」之后：有新消息绝不跳过当前会话")
     rot = between(cap, "private fun demoRotatePlatform", "fun startBatch", "demoRotatePlatform")
     need("demoServedAt = 0L" in rot and 'demoServedPeer = ""' in rot,
          "切平台要清「已服务」记录（两个都没配 peerName 的平台会互相拖累）")

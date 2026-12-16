@@ -162,7 +162,7 @@ function deviceEntry(deviceId) {
   if (typeof d.v !== 'string') d.v = '';
   if (typeof d.model !== 'string') d.model = '';
   if (typeof d.pkg !== 'string') d.pkg = '';
-  for (const k of ['sent', 'fail', 'upFail', 'qlen', 'w', 'h', 'sdk']) {
+  for (const k of ['sent', 'fail', 'upFail', 'qlen', 'w', 'h', 'sdk', 'vc']) {
     if (typeof d[k] !== 'number') d[k] = 0;
   }
   // idleSec 是唯一**不兜 0** 的字段。它表示「距离最后一次成功发出多久」，
@@ -613,6 +613,11 @@ function stateOf(d, now) {
   // 「卡住」只判演示中的设备。非演示时 idleSec 大是**正常**的 ——
   // 一上午没有新消息，它就是没动过，那时我们分不清"闲着"和"卡住"，
   // 硬判会把所有安静的设备染黄。演示是明确"应该一直在动"的场景，才判得准。
+  //
+  // idleSec=null（这台/这进程还没成功发出过一条）同样算卡住：
+  // 原来 null 直接放行，开着演示却一条都发不出去的设备会一直显示「在线」。
+  // 刚打开演示的头 stuckSec 秒（demoSince）留宽限，避免刚点开始就变黄。
+  if (d.demo && d.idleSec === null && (!d.demoSince || now - d.demoSince > W.stuckSec)) return 'stuck';
   if (d.demo && d.idleSec !== null && Number(d.idleSec) > W.stuckSec) return 'stuck';
   return 'ok';
 }
@@ -1071,6 +1076,9 @@ function adminPage() {
   .badge{display:inline-block;margin-left:6px;font-size:10px;line-height:1.7;padding:0 5px;
          border-radius:4px;background:#eef3f0;color:var(--ok);vertical-align:1px}
   .badge.demo{background:#fbf1e0;color:var(--warn)}
+  .badge.old{background:#fdf3f1;color:var(--bad)}
+  .pkg{display:block;color:var(--faint);font-size:11px;line-height:1.5;
+       font-family:ui-monospace,Consolas,monospace}
   .legend{margin-top:12px;color:var(--faint);font-size:11px;overflow-wrap:anywhere}
   /* 健康度：按机型分组。设备表回答"这台现在怎样"，这里回答"这类机器今天怎样"——
      720 那台上天天失败、1080 那条一次不失败，混在一起看总数只会得出"成功率 97%，还行"。
@@ -1227,6 +1235,12 @@ function badge(c,t,cls,title){
   if(title)b.title=title;
   c.appendChild(b);
 }
+// 设备当前的版本号（数字）：优先用心跳带来的 versionCode，老包没带就取版本名末尾数字。
+function vcOf(x){
+  if(x.vc&&x.vc>0)return x.vc;
+  var m=/(\d+)$/.exec(String(x.version||''));
+  return m?Number(m[1]):0;
+}
 function drawLegend(){
   document.getElementById('legend').textContent=
     '在线 = '+dur(T.onlineSec)+'内有心跳 · 静默 = '+dur(T.onlineSec)+'~'+dur(T.silentSec)
@@ -1307,16 +1321,31 @@ function draw(d){
     // 版本（演示中要标出来：那是唯一"应该一直在动"的机器）
     var c4=td(tr,'版本');
     txt(c4,x.version||'?');
+    if(d.latest&&d.latest.code>0){
+      var vc=vcOf(x);
+      if(vc>0&&vc<d.latest.code)badge(c4,'有新版 '+d.latest.code,'old',
+        '这台还是 code '+vc+'，最新发布 code '+d.latest.code
+        +(d.latest.name?'（'+d.latest.name+'）':'')+'；在设备上点「检查并下载」升级');
+    }
     if(x.demo)badge(c4,'演示中','demo','正在跑演示，多久没动才算卡住对它有效');
-    // 机型 / 屏
-    txt(td(tr,'机型 / 屏'),(x.model||'?')+' · '+(x.w&&x.h?x.w+'×'+x.h:'—'));
+    // 机型 / 屏（下一行显示当前在跑哪个应用包名，多平台时一眼分清）
+    var c5=td(tr,'机型 / 屏');
+    txt(c5,(x.model||'?')+' · '+(x.w&&x.h?x.w+'×'+x.h:'—'));
+    if(x.pkg){
+      var pk=document.createElement('span');
+      pk.className='pkg';
+      pk.textContent=x.pkg;
+      c5.appendChild(pk);
+    }
     // 最后心跳
     txt(td(tr,'最后心跳'),ago(x.ageSec),x.ageSec<0?'faint':'');
     // 多久没动：**只显示不判红**。非演示设备一上午没消息就是没动过，
     // 把它染黄等于把所有安静的机器都报成故障。
     var c7=td(tr,'多久没动');
     if(x.idleSec===null||x.idleSec===undefined){
-      txt(c7,'还没发过','faint','这台设备还没成功发出过任何一条');
+      txt(c7,'还没发过',x.demo?'warn':'faint',x.demo
+        ?'演示中却还没成功发出过任何一条：超过 '+dur(T.stuckSec)+' 即「卡住」'
+        :'这台设备还没成功发出过任何一条');
     }else{
       var cls=x.demo?(x.idleSec>T.stuckSec?'warn':'ok'):'faint';
       txt(c7,dur(x.idleSec)+'前',cls,x.demo
@@ -1326,11 +1355,11 @@ function draw(d){
     // 已发
     txt(td(tr,'本次已发'),String(x.sent),'','今日模型调用 '+x.used+'/'+x.limit);
     // 上报
-    // 上报失败是**本机启动以来的累计**：能收到这条心跳就说明现在报得上来，
-    // 所以在线时这个数是历史，用灰的；只有它本身不在线时才是当下在失败。
+    // 上报失败是「上次成功上报以来」的累计：成功送达一次设备就清零，
+    // 所以在线时还显示失败只可能是刚恢复、下一拍心跳会带 0 清掉。
     txt(td(tr,'上报'),'失败 '+x.upFail+' · 积压 '+x.qlen,
       x.upFail?(x.state==='ok'?'faint':'warn'):'',
-      '失败是本机启动以来的累计次数；能收到这条心跳说明现在报得上来');
+      '上次成功上报以来的连续失败次数；上报成功一次就归零');
     tr.style.cursor='pointer';
     if(CURDEV===x.id)tr.className='sel';
     tr.title='点这一行：看它报过的现场包';
@@ -1869,7 +1898,15 @@ const server = http.createServer((req, res) => {
       num('fail');
       num('upFail');
       num('qlen');
-      if (b.demo !== undefined) d.demo = b.demo === true;
+      // versionCode：面板拿它和最新发布 code 比，标出「有新版」（老包没带 vc 时页面退回解析版本名末尾数字）
+      num('vc');
+      if (b.demo !== undefined) {
+        const wasDemo = d.demo === true;
+        d.demo = b.demo === true;
+        // 刚打开演示的时刻：idleSec 还是 null 时给它 stuckSec 宽限，不立刻判卡住。
+        if (d.demo && !wasDemo) d.demoSince = now;
+        if (!d.demo) d.demoSince = 0;
+      }
       saveStore();
 
       appendBeat(id, {
@@ -1936,6 +1973,12 @@ const server = http.createServer((req, res) => {
       now,
       // 时窗跟面板同源：面板拿到就照它染色，不自己算阈值。
       thresholds: stateWindows(),
+      // 最新分发包：面板拿它跟每台设备的 versionCode 比，标出「有新版」。
+      // 没有包时 code=0，页面不画升级提示。
+      latest: (() => {
+        const u = buildUpdateInfo();
+        return { code: u ? Number(u.code) || 0 : 0, name: u ? String(u.name || '') : '' };
+      })(),
       devices: Object.keys(store.devices).map((id) => {
         const d = store.devices[id];
         return {
@@ -1949,6 +1992,7 @@ const server = http.createServer((req, res) => {
           // 建档时间：判「刚装上还没跑起来」和「跑了一天突然没了」要用到
           firstSeen: Number(d.firstSeen) || 0,
           version: d.version || '',
+          vc: Number(d.vc) || 0,
           model: d.model || '',
           sdk: d.sdk || 0,
           w: d.w || 0,

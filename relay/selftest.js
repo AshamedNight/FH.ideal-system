@@ -457,7 +457,10 @@ async function incident(port, token, payload) {
   const l4 = await devList();
   const by4 = (id) => (l4.devices || []).find((x) => x.id === id) || {};
   check('显式 null 把账本里的旧 idleSec 清掉', by4('phoneDDDDDD').idleSec, null);
-  check('清掉后不再判「卡住」', by4('phoneDDDDDD').state, 'ok');
+  // 2026-12-16：演示中 idleSec=null（还没成功发出过任何一条）也要算卡住 ——
+  // 原来 null 直接放行，开着演示却一条都发不出去的设备会一直显示「在线」。
+  // 这台没记 demoSince（已经在演示中），按超过宽限处理。
+  check('演示中还没发出过（idleSec=null）→ 卡住', by4('phoneDDDDDD').state, 'stuck');
 
   console.log('\n【14】心跳回来就立刻恢复，不用人工重置');
   await beat(PINNED_PORT, `phoneEEEEEE.${FAKE}`, { v: '1.0.0', demo: false, idleSec: 1 });
