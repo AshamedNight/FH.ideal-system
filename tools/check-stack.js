@@ -10,7 +10,7 @@
  * 用法：
  *   node tools/check-stack.js                    # 全查（含一次真模型调用）
  *   node tools/check-stack.js --no-chat          # 不花额度，只查更新/心跳
- *   node tools/check-stack.js --base https://2700c94a.r71.cpolar.top
+ *   node tools/check-stack.js --base https://60a5064d.r71.cpolar.top
  *   node tools/check-stack.js --key phone720.xxxxx
  *
  * 默认 key 取 relay/relay.env 的 SHARED_KEY，配成 `<设备ID>.<SHARED_KEY>`。
