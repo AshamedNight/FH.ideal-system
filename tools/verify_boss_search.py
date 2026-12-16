@@ -408,6 +408,8 @@ check('label.contains("继续")' in det and 'label.contains("立即")' in det,
       "详情页按 #btn_chat 文案分流：继续跳过 / 立即沟通")
 check("bossSearchGreeted++" in det, "点了立即沟通才计数（跳过的不算）")
 imm = between(det, 'label.contains("立即")', "else ->", "立即分支")
+check("noteSentOk()" in imm,
+      "点完立即沟通记一次发出（心跳 sent / idleSec 跟着动，后台检测页不会标成「卡住 · 本次已发 0」）")
 i_inc = imm.find("bossSearchGreeted++")
 check(i_inc > 0 and "bossSearchMarkDone()" in imm[i_inc:i_inc + 140],
       "点完立即沟通（立即分支里）立刻记落盘（不等确认，防重复点）")
@@ -475,6 +477,8 @@ check("GreetingProgress.similar(bossReplyLine, lastOwn)" in sendok
       and "input != null && input.isBlank()" in sendok
       and "BOSS_SEARCH_REPLY_SEND_MAX" in sendok,
       "发送后确认真的发出（消息区出现该句或输入框清空，有重试上限）")
+check("noteSentOk()" in sendok,
+      "固定回复确认发出后记一次发出（心跳 sent / idleSec 跟着动）")
 exs = fn_body(cap, "bossSearchReplyExchangeStep", 3000)
 check("NodeQuery.exchangeAcceptNode(root, profile)" in exs
       and "NodeQuery.exchangeAskNode(root, profile)" in exs

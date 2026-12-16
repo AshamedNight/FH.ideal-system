@@ -40,6 +40,8 @@ R32 searchHint 不退回搜索框文字：新版搜索栏没 #tv_search_hint 时
 R33 关键词仍要求整句相等：结果页提示带附加信息/读不到就重搜或划走
 R34 详情页按钮不认识就写进永久去重账本：该岗位以后永远不再打招呼
 R35 详情页按钮认不出 id 时没有按「立即沟通/继续沟通」文案兜底
+R36 BOSS 搜索点「立即沟通」后不记发出：后台检测页把正在跑的设备标成「卡住 · 本次已发 0」
+R37 固定回复确认发出后不记发出：同上，心跳 sent / idleSec 停在原地
 """
 import os
 import shutil
@@ -57,6 +59,8 @@ TW = "app/src/main/java/com/autoreply/app/platform/TextWriter.kt"
 CAP = "app/src/main/java/com/autoreply/app/capture/CaptureService.kt"
 STORE = "app/src/main/java/com/autoreply/app/core/guard/BossSearchStore.kt"
 PROFILES = "app/src/main/assets/profiles.json"
+MAIN = "app/src/main/java/com/autoreply/app/ui/MainActivity.kt"
+LAYOUT = "app/src/main/res/layout/activity_main.xml"
 REL = [
     ("tools/verify_boss_search.py", None),
     (FEAT, None),
@@ -68,6 +72,8 @@ REL = [
     (CAP, None),
     (STORE, None),
     (PROFILES, None),
+    (MAIN, None),
+    (LAYOUT, None),
 ]
 
 CASES = [
@@ -249,6 +255,16 @@ CASES = [
      NQ,
      '            if (t != "立即沟通" && t != "继续沟通" && t != "立即打招呼") return@collect false',
      "            if (true) return@collect false"),
+
+    ("R36 BOSS 搜索点「立即沟通」后不记发出（检测页标成卡住/本次已发 0）",
+     CAP,
+     "                // （2026-12-16 实测 #03 OPPO：demo=true、idleSec 一路涨到 14 小时）。\n                noteSentOk()",
+     "                // （2026-12-16 实测 #03 OPPO：demo=true、idleSec 一路涨到 14 小时）。"),
+
+    ("R37 固定回复确认发出后不记发出（检测页标成卡住/本次已发 0）",
+     CAP,
+     "        // 固定回复也是真的发出去了：同样推进心跳的 sent / idleSec（检测页状态要跟得上）。\n        noteSentOk()",
+     "        // 固定回复也是真的发出去了（移除）"),
 ]
 
 

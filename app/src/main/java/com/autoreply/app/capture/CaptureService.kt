@@ -3840,6 +3840,10 @@ class CaptureService : AccessibilityService() {
                 bossSearchAwaitingGreet = true
                 bossSearchGreeted++
                 bossSearchMarkDone()
+                // 打过招呼 = 确实发出了一条：让心跳的 sent / idleSec 跟着动。
+                // 不记的话后台检测页会把正在跑 BOSS 搜索演示的设备标成「卡住 · 本次已发 0」
+                // （2026-12-16 实测 #03 OPPO：demo=true、idleSec 一路涨到 14 小时）。
+                noteSentOk()
                 val now = SystemClock.elapsedRealtime()
                 bossSearchNextGreetAt = now + BOSS_SEARCH_GAP_MIN_MS +
                     kotlin.random.Random.nextLong(BOSS_SEARCH_GAP_MAX_MS - BOSS_SEARCH_GAP_MIN_MS + 1)
@@ -4147,6 +4151,8 @@ class CaptureService : AccessibilityService() {
             return
         }
         logAuto("演示：BOSS 回复检查 —— 「$label」固定回复已发出：「$bossReplyLine」")
+        // 固定回复也是真的发出去了：同样推进心跳的 sent / idleSec（检测页状态要跟得上）。
+        noteSentOk()
         bossReplyWaitStep = 3
         bossReplyTries = 0
         scheduleBossSearch(1_000L)
