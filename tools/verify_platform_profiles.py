@@ -703,7 +703,30 @@ if wuba:
     # searchHint、wubaSearchStep 把结果页判在详情页/输入页之前、结果页分支绝不点返回/重搜。
     jr_vals = {s.get("value") for s in (wuba.get("jobResults") or []) if s.get("by") == "viewId"}
     check({"sys_actb_back_nav", "sys_actb_search_bar", "recycler_list"} <= jr_vals,
-          "jobResults 登记了结果页标记 #sys_actb_back_nav / #sys_actb_search_bar / #recycler_list")
+          "jobResults 登记了结果页标记（布局 A）#sys_actb_back_nav / #sys_actb_search_bar / #recycler_list")
+    # 2026-12-16 15:33 重抓的搜索结果页（布局 B，从首页搜索入口进来走这套）：
+    # 顶栏 #top_search_layout > #back_btn + TextView #search_text「法务」、#tab_layout、
+    # #complex_search_refresh_all > RecyclerView #recycleView，卡片仍是 #clTopLayout > #tv_title。
+    # 这页没有布局 A 的任何一个 id —— 不补就会把结果页当成「其它页面/详情页」。
+    check({"top_search_layout", "search_text", "complex_search_refresh_all", "recycleView"} <= jr_vals,
+          "jobResults 登记了布局 B 结果页标记 #top_search_layout / #search_text / "
+          "#complex_search_refresh_all / #recycleView")
+    jl_vals = {s.get("value") for s in (wuba.get("jobList") or []) if s.get("by") == "viewId"}
+    check({"recycleView", "recycler_list"} <= jl_vals,
+          "jobList 同时认布局 B #recycleView 和布局 A #recycler_list —— 只认一个时另一套布局读不到卡片")
+    sh_vals = {s.get("value") for s in (wuba.get("searchHint") or []) if s.get("by") == "viewId"}
+    check("search_text" in sh_vals and "sys_sach_search_hint" in sh_vals,
+          "searchHint 同时认布局 B 当前关键词 #search_text 和布局 A #sys_sach_search_hint")
+    se_vals = {s.get("value") for s in (wuba.get("searchEntry") or []) if s.get("by") == "viewId"}
+    check("search_text" in se_vals,
+          "searchEntry 登记布局 B 顶部关键词 #search_text（可点重进输入页；换词重搜时要有入口）")
+    # 新版结果页卡片上有 #tv_job_name（和详情页同名）—— jobDetail 若含它，
+    # jobDetailPage 会在结果页为 true → wubaSearchOnDetailWait 等 4 拍 → 找不到返回按钮停演示。
+    jd_vals = {s.get("value") for s in (wuba.get("jobDetail") or []) if s.get("by") == "viewId"}
+    check("tv_desc" in jd_vals and "tv_job_name" not in jd_vals,
+          "jobDetail 只认详情页正文 #tv_desc，不含 #tv_job_name（布局 B 结果页卡片上也有它）")
+    check("back_btn" not in jb_vals,
+          "jobBack 不含布局 B 结果页的 #back_btn —— 结果页上绝不点返回（用户明确要求）")
     check(not any(s.get("value") in ("ll_search_container", "iv_back", "tv_search")
                   for s in (wuba.get("jobResults") or [])),
           "jobResults 不含首页/详情页的节点（ll_search_container / iv_back / tv_search）—— "

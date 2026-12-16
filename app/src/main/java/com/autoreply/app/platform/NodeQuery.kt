@@ -2890,6 +2890,10 @@ object NodeQuery {
         val node: AccessibilityNodeInfo,
     )
 
+    /**
+     * 搜索结果列表容器。58 同城有两套结果页布局：旧版 `#recycler_list`、新版（从首页搜索
+     * 入口进来）`#recycleView`，两个都登记在 profile.jobList 里。
+     */
     fun jobList(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
         if (profile.jobList.isEmpty()) return null
         return collect(root) { n -> n.isVisibleToUser && profile.jobList.any { it.matches(n) } }
@@ -2899,10 +2903,12 @@ object NodeQuery {
     /**
      * 这一屏是不是**搜索结果页**（按 [PlatformProfile.jobResults] 的页面标记认）。
      *
-     * 不能只看 [jobList]：结果页刚提交、还在加载或没有命中职位时 `#recycler_list`
-     * 可能还不在树里（整屏只剩顶栏搜索条），而顶栏关键词框 `#sys_sach_search_hint`
-     * 本身是 EditText —— 只认列表会把结果页误判成搜索输入页，反复点搜索提交，
-     * 页面永远停在加载中（2026-12-16 真机）。
+     * 不能只看 [jobList]：结果页刚提交、还在加载或没有命中职位时列表容器
+     * （旧版 `#recycler_list` / 新版 `#recycleView`）可能还不在树里（整屏只剩顶栏），
+     * 而旧版顶栏关键词框 `#sys_sach_search_hint` 本身是 EditText —— 只认列表会把
+     * 结果页误判成搜索输入页，反复点搜索提交，页面永远停在加载中（2026-12-16 真机）。
+     * 新版顶栏是 `#top_search_layout` + `#search_text`（2026-12-16 15:33 重抓的布局），
+     * 所以 jobResults 同时登记两套布局各自独有的标记。
      */
     fun jobResultsPage(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
         if (profile.jobResults.isEmpty()) return false
@@ -3042,7 +3048,12 @@ object NodeQuery {
         return clickableAnchor(hit)
     }
 
-    /** 这一屏是不是职位详情页（JD 正文节点可见；按钮还没加载/换 id 时也能认出来）。 */
+    /**
+     * 这一屏是不是职位详情页（JD 正文节点可见；按钮还没加载/换 id 时也能认出来）。
+     *
+     * 58 同城的 jobDetail 只放 `#tv_desc`：新版结果页卡片上也有 `#tv_job_name`（和详情页
+     * 同名），放进来会把结果页判成详情页 → 等 4 拍后去找返回键直接停演示。
+     */
     fun jobDetailPage(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
         if (profile.jobDetail.isEmpty()) return false
         return collect(root) { n ->
@@ -3073,7 +3084,8 @@ object NodeQuery {
      *
      * 新版搜索栏把关键词留在 `#et_search`（输入框自身）里、没有 `#tv_search_hint`：
      * 这里读不到提示节点就退回搜索输入框里的文字 —— 否则结果页必被当成"不是这个词的结果"，
-     * 要么反复点搜索框重搜、要么把岗位划走。
+     * 要么反复点搜索框重搜、要么把岗位划走。58 同城新版结果页（2026-12-16 15:33）
+     * 的当前关键词在可点 TextView `#search_text` 里，也登记到 searchHint。
      */
     fun searchHint(root: AccessibilityNodeInfo, profile: PlatformProfile): String {
         if (profile.searchHint.isNotEmpty()) {

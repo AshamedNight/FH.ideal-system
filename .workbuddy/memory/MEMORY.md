@@ -117,10 +117,12 @@
 
 ## 58 同城「搜索并投递」（演示）
 
-- **结果页按页面标记认**（`jobResults`：`sys_actb_back_nav`/`sys_actb_search_bar`/筛选栏/`recycler_list`），不许只看 `#recycler_list`：刚提交/加载中列表容器还不在树里，整屏只剩顶栏；顶栏 `#sys_sach_search_hint` 是 EditText，会被 `searchInputNode` 通用兜底当搜索框 → 反复点搜索打回加载态死循环。
+- **结果页按页面标记认**（`jobResults`）：两套布局都要登记 —— 布局 A：`sys_actb_back_nav`/`sys_actb_search_bar`/筛选栏/`recycler_list`；布局 B（从首页搜索入口进来，15:33 dump）：`top_search_layout`/`search_text`/`complex_search_refresh_all`/`recycleView`。不许只看 `#recycler_list`：刚提交/加载中列表容器还不在树里，整屏只剩顶栏；顶栏 `#sys_sach_search_hint` 是 EditText，会被 `searchInputNode` 通用兜底当搜索框 → 反复点搜索打回加载态死循环。`jobList` 同时认 `recycleView`（新）与 `recycler_list`（旧）；`searchHint`/`searchEntry` 同时认 `search_text`（新，当前关键词/可点重进输入页）与旧 id。
+- **`#tv_job_name` 结果页卡片上也有（布局 B），`jobDetail` 只许放 `#tv_desc`**：放 `tv_job_name` 会把结果页判成详情页 → 等 4 拍 → 找返回键失败停演示「找不到返回按钮」。布局 B 底部那个 `#tv_desc` 是 hidden，isVisibleToUser 过滤后不会命中。
+- **结果页不点返回**：布局 B 的返回键叫 `#back_btn`，**不要**登记进 `jobBack`（结果页上绝不点返回，用户要求）。`wubaSearchGoBack` 见 `jobResultsPage` 直接跳过。
 - `wubaSearchStep` 结果页判定排在详情页/详情等待/搜索输入页/搜索入口**之前**；`searchInputNode` 通用兜底排掉 `searchHint` 节点。
-- **结果页上只等卡片 / 点卡片**：不点返回（`wubaSearchGoBack` 见 `jobResultsPage` 直接跳过）、不点搜索条（只有顶部明确是别的关键词才重搜；`wubaSearchOnInput` 不清 `wubaEntryTries`，否则次数上限失效）。关键词读不到/刚提交也认下结果页；等卡片 `WUBA_SEARCH_EMPTY_WAIT_MAX`≥8 拍≈12s。
-- 不同页面返回键 id 不同：详情 `#ivBack`、结果页 `#sys_actb_back_nav` —— `jobBack` 两个都登记。
+- **结果页上只循环**：点开 JD 卡片 → 详情「申请职位」→ 投递成功页点 X 退出 → 回到结果列表继续下一张；不点返回、不点搜索条（只有顶部明确是别的关键词才重搜；`wubaSearchOnInput` 不清 `wubaEntryTries`，否则次数上限失效）。关键词读不到/刚提交也认下结果页；等卡片 `WUBA_SEARCH_EMPTY_WAIT_MAX`≥8 拍≈12s；卡片间隔仍 60~150 秒随机。
+- 不同页面返回键 id 不同：详情 `#ivBack`、旧结果页 `#sys_actb_back_nav` —— `jobBack` 登记这两个（布局 B `#back_btn` 故意不登记）。
 
 ## verify 脚本的通病
 
