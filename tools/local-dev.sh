@@ -98,6 +98,12 @@ cmd_setup() {
 cmd_build() {
   say "本地编译（debug）"
   keystore_env
+  # 版本号必须从 version.json 注入（唯一真相）。
+  # 2026-12-16 -25 事故：以前本地 build 不注入，APK 恒为 code=100/name=0.1.0，
+  # 而 update.json 被手动改成 211+，手机装上 211 后再装本地包就是降级，装不上。
+  # CI 那套（APP_VERSION/APP_VERSION_CODE）本来就是这么注入的，本地必须对齐。
+  eval "$(python tools/app_version.py --env)"
+  say "  versionCode=$APP_VERSION_CODE versionName=$APP_VERSION"
   # 不用 daemon：7.8G 内存的机器上，daemon 留着会和模拟器抢内存。
   # 依赖要联网拉（首次约 300M），走 PROXY；直连可 PROXY= 清空。
   local p="${PROXY-http://127.0.0.1:7890}" pargs=()
@@ -108,7 +114,9 @@ cmd_build() {
       "-Dhttps.proxyHost=${hostport%%:*}" "-Dhttps.proxyPort=${hostport##*:}"
     )
   fi
-  ( cd "$ROOT" && gradle "${pargs[@]}" :app:assembleDebug :mockplatform:assembleDebug \
+  ( cd "$ROOT" && \
+      APP_VERSION="$APP_VERSION" APP_VERSION_CODE="$APP_VERSION_CODE" \
+      gradle "${pargs[@]}" :app:assembleDebug :mockplatform:assembleDebug \
       --no-daemon --console=plain )
   ls -lh "$APK_MAIN" "$APK_A" "$APK_B"
 }
