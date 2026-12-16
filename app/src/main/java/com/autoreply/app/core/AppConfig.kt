@@ -420,12 +420,16 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putInt(KEY_FIXED_REPLY_CURSOR, value).apply()
 
     /**
-     * BOSS 搜索关键词（一行一个）：**演示**开始后先拿它在 BOSS 里搜索，
-     * 再在结果列表里挨个点开岗位、「立即沟通」的打招呼。
+     * 招聘平台岗位搜索关键词（一行一个）：**演示**开始后先拿它在 BOSS 直聘 /
+     * 58 同城里搜索，再在结果列表里挨个点开岗位。
      *
-     * **开关在插件页的 `Feature.BOSS_SEARCH`（出厂关、只对 BOSS 直聘生效）**。
-     * 这里只存"搜什么"，不再放第二个开关 —— 两处各管一次就是"开了没反应"的老毛病。
-     * 关键词去重后按顺序用；全部搜完演示停下，不会自己回头重搜。
+     * **开关在插件页的 `Feature.BOSS_SEARCH` / `Feature.WUBA_SEARCH`**（都出厂关，
+     * 分别只对各自平台生效），两边共用这一份关键词 —— 找工作的词是同一批，
+     * 没必要填两遍。这里只存"搜什么"，不再放第二个开关 —— 两处各管一次就是
+     * "开了没反应"的老毛病。关键词去重后按顺序用；全部搜完演示停下，不会自己回头重搜。
+     *
+     * 键名 `boss_search_keywords` 是最早只做 BOSS 时发布的，**不改成** wuba 相关名字
+     * （改了等于把用户已经填好的关键词清空）。
      */
     var bossSearchKeywords: List<String>
         get() = (sp.getString(KEY_BOSS_SEARCH_KEYWORDS, "") ?: "")

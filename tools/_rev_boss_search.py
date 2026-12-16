@@ -110,8 +110,8 @@ CASES = [
 
     ("R7 设置段不跟插件显隐（关着也占屏）",
      SET,
-     "            bossSearchBox.visibility = if (config.feature(Feature.BOSS_SEARCH)) View.VISIBLE else View.GONE",
-     "            bossSearchBox.visibility = View.VISIBLE"),
+     "                if (config.feature(Feature.BOSS_SEARCH) || config.feature(Feature.WUBA_SEARCH)) View.VISIBLE",
+     "                View.VISIBLE"),
 
     ("R8 搜索框不排聊天输入框/消息搜索框",
      NQ,
@@ -253,7 +253,9 @@ CASES = [
 
     ("R35 详情页按钮没有按文案兜底",
      NQ,
-     '            if (t != "立即沟通" && t != "继续沟通" && t != "立即打招呼") return@collect false',
+     '            if (t != "立即沟通" && t != "继续沟通" && t != "立即打招呼" &&\n'
+     '                t != "申请职位" && t != "已申请"\n'
+     '            ) return@collect false',
      "            if (true) return@collect false"),
 
     ("R36 BOSS 搜索点「立即沟通」后不记发出（检测页标成卡住/本次已发 0）",

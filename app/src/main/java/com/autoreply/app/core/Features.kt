@@ -14,6 +14,11 @@ enum class FeatureGroup(val label: String, val note: String) {
         "只对 `com.hpbr.bosszhipin` 生效的一整套；插件页收成**一个总开关**，" +
             "点开即整套启用，默认全关。换到别的平台一律不生效 —— 把它的包名填进「目标应用」也一样。",
     ),
+    WUBA(
+        "58同城",
+        "只对 `com.wuba`（58同城）生效的一整套；插件页收成**一个总开关**，" +
+            "默认全关。换到别的平台一律不生效 —— 把它的包名填进「目标应用」也一样。",
+    ),
     DEBUG("调试", "出问题时才用"),
 }
 
@@ -187,6 +192,23 @@ enum class Feature(
         actsForYou = true,
     ),
 
+    // ---- 58 同城 ----
+    //
+    // 和 BOSS 那组只共用「岗位搜索关键词」这一份设置；会话回复、固定回复库、换微信
+    // 都是 BOSS 专用的话术，不适用于 58。58 点「申请职位」不会进入对话框，
+    // 只弹「投递成功」+ 推荐岗位 —— 所以这里只有「搜索并投递」这一项。
+    WUBA_SEARCH(
+        "wuba_search", FeatureGroup.WUBA,
+        "搜索并投递",
+        "**演示**开始后先到 58 同城的搜索框里搜设置好的关键词，再在结果列表里挨个点开岗位、" +
+            "点详情页底部「申请职位」。投递成功会弹「投递成功」提示页，关掉后换个词继续。",
+        "不碰 58 同城的搜索。演示照旧只处理已有的未读会话。",
+        // 和 BOSS 搜索同一条硬规则：点「申请职位」= 把简历投给招聘方（对外出手），
+        // 所以必须显式出厂关，三档预设也不会顺手打开它。
+        onByDefault = false,
+        actsForYou = true,
+    ),
+
     // ---- 调试 ----
 
     DRILL(
@@ -227,15 +249,19 @@ enum class Feature(
     /**
      * 这一项只在哪些平台包名下算"开着"。`null` = 不限平台。
      *
-     * 目前只有 [FeatureGroup.BOSS] 受限：那三项做的是"把人引到微信"，
-     * 换到交友、招聘别的平台上是另一套说法，直接用同一批话术会变成骚扰。
-     * 所以它们**绑死在 BOSS 直聘**：不是"默认只对 BOSS 开"，是"别的平台一律不开"。
+     * 目前只有 [FeatureGroup.BOSS] 与 [FeatureGroup.WUBA] 受限：BOSS 组做的是"把人引到微信"、
+     * 58 组做的是"把简历投给招聘方"，换到交友平台上直接用同一批话术/动作就是骚扰。
+     * 所以它们**绑死在各自平台**：不是"默认只对某个平台开"，是"别的平台一律不开"。
      *
      * 判断一律走 [appliesTo]，不要在调用点自己写 `pkg == "com.hpbr.bosszhipin"` ——
-     * 那种写法散在四处，改一次要全局搜。见 [Features.BOSS_PKGS]。
+     * 那种写法散在四处，改一次要全局搜。见 [Features.BOSS_PKGS] / [Features.WUBA_PKGS]。
      */
     val scopePkgs: Set<String>?
-        get() = if (group == FeatureGroup.BOSS) Features.BOSS_PKGS else null
+        get() = when (group) {
+            FeatureGroup.BOSS -> Features.BOSS_PKGS
+            FeatureGroup.WUBA -> Features.WUBA_PKGS
+            else -> null
+        }
 
     /**
      * 当前平台算不算这一项的作用域内。
@@ -266,6 +292,7 @@ object Features {
 
     /** 见 [Feature.scopePkgs]。放在这里而不是散在调用点，改一处全局生效。 */
     val BOSS_PKGS = setOf("com.hpbr.bosszhipin")
+    val WUBA_PKGS = setOf("com.wuba")
 
     private const val SP_NAME = "features"
 

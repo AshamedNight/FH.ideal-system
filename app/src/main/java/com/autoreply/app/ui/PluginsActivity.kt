@@ -152,8 +152,9 @@ class PluginsActivity : Activity() {
                 setPadding(0, 0, 0, dp(2))
             })
             items.forEach {
-                // BOSS 组是一整套：插件页只画一个总开关，点开就全部启动（不再挨个点）。
+                // BOSS / 58 组是整套：插件页只画一个总开关，点开就全部启动（不再挨个点）。
                 if (g == FeatureGroup.BOSS) root.addView(groupCard(g, items))
+                else if (g == FeatureGroup.WUBA) root.addView(groupCard(g, items))
                 else root.addView(featureCard(it))
             }
         }

@@ -917,31 +917,42 @@ class SettingsActivity : Activity() {
             fixedBox.visibility = if (config.feature(Feature.FIXED_REPLY)) View.VISIBLE else View.GONE
         }
 
-        // ---- BOSS 搜索并打招呼 ----
+        // ---- 招聘平台搜索（BOSS 直聘 / 58 同城）----
         //
-        // 同固定回复那段的写法：**这一页没有开关**，开不开在插件页的「搜索并打招呼」
-        //（出厂关、actsForYou，只对 BOSS 直聘生效）。没开时整段不出现 ——
+        // 同固定回复那段的写法：**这一页没有开关**，开不开在插件页的「搜索并打招呼」/
+        // 「搜索并投递」（各自出厂关、actsForYou，只对各自平台生效）。
+        // 两平台共用同一份关键词；任一组开着就显示这一段，全关时整段不出现 ——
         // 不给一个填了也不生效的格子占屏。
         val bossSearchBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             tag = "skipWhenGone"
         }
-        bossSearchBox.addView(section("BOSS 搜索并打招呼"))
+        bossSearchBox.addView(section("BOSS / 58 搜索关键词"))
         bossSearchBox.addView(
             note(
-                "插件页开启「搜索并打招呼」后，点首页「演示」会先在 BOSS 里逐词搜索，" +
-                    "再在结果页把岗位挨个点开：底部是「立即沟通」就点它打招呼，" +
-                    "「继续沟通」说明已打过、跳过；一个词翻到底自动换下一个词。\n" +
-                    "一行一个关键词（也认逗号分隔），按顺序搜；留空则演示照旧只回未读会话。\n" +
-                    "只对 BOSS 直聘（com.hpbr.bosszhipin）生效：其他平台开着也不会动搜索。\n" +
-                    "节奏沿用手机端老项目：每个岗位间隔 60~150 秒随机，已打过招呼的岗位" +
-                    "（按职位+公司记）以后不会再点。"
+                "插件页开启 BOSS 的「搜索并打招呼」和/或 58 同城的「搜索并投递」后，" +
+                    "点首页「演示」会先逐词搜索，再在结果页把岗位挨个点开：\n" +
+                    "· BOSS：底部是「立即沟通」就点它打招呼，「继续沟通」说明已打过、跳过；\n" +
+                    "· 58 同城：底部点「申请职位」→ 弹出「投递成功」提示页 → 关掉回结果列表继续" +
+                    "（58 不进入和招聘者的对话框）。\n" +
+                    "一个词翻到底自动换下一个词。一行一个关键词（也认逗号分隔），按顺序搜；" +
+                    "留空则演示照旧只回未读会话。\n" +
+                    "只对 BOSS 直聘（com.hpbr.bosszhipin）与 58 同城（com.wuba）生效：" +
+                    "其他平台开着也不会动搜索。\n" +
+                    "节奏沿用手机端老项目：每个岗位间隔 60~150 秒随机，已打过招呼/已投递的岗位" +
+                    "（按职位+公司记，两平台分开记账）以后不会再点。"
             )
         )
         bossSearchBox.addView(
             liveStatus {
                 if (config.bossSearchKeywords.isEmpty()) {
-                    "「搜索并打招呼」开着，但下面一个关键词都没填 —— 演示仍按普通模式跑。" to true
+                    val who = when {
+                        config.feature(Feature.BOSS_SEARCH) && config.feature(Feature.WUBA_SEARCH) ->
+                            "「搜索并打招呼」/「搜索并投递」"
+                        config.feature(Feature.BOSS_SEARCH) -> "「搜索并打招呼」"
+                        else -> "「搜索并投递」"
+                    }
+                    "$who 开着，但下面一个关键词都没填 —— 演示仍按普通模式跑。" to true
                 } else {
                     null
                 }
@@ -949,18 +960,20 @@ class SettingsActivity : Activity() {
         )
         bossSearchBox.addView(
             field(
-                "bossSearchKeywords", "搜索关键词（一行一个，留空则不搜索）",
+                "bossSearchKeywords", "搜索关键词（BOSS / 58 共用；一行一个，留空则不搜索）",
                 config.bossSearchKeywords.joinToString("\n"),
                 InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
                 singleLine = false,
             )
         )
-        bossSearchBox.addView(action("全屏编辑 BOSS 搜索关键词") {
-            fullScreenEdit("bossSearchKeywords", "BOSS 搜索关键词 · 一行一个")
+        bossSearchBox.addView(action("全屏编辑搜索关键词") {
+            fullScreenEdit("bossSearchKeywords", "招聘搜索关键词 · 一行一个")
         })
         root.addView(bossSearchBox)
         refreshers.add {
-            bossSearchBox.visibility = if (config.feature(Feature.BOSS_SEARCH)) View.VISIBLE else View.GONE
+            bossSearchBox.visibility =
+                if (config.feature(Feature.BOSS_SEARCH) || config.feature(Feature.WUBA_SEARCH)) View.VISIBLE
+                else View.GONE
         }
 
         // 人设整份挪进「话术管理」了（2026-11-26）。
@@ -1972,6 +1985,12 @@ class SettingsActivity : Activity() {
             config.bossSearchKeywords.isEmpty() -> "插件里开着但关键词空"
             else -> "${config.bossSearchKeywords.size} 个关键词"
         }
+        // 58 同城：同一份关键词；三态写清（插件关着 / 开着但关键词空 / N 个关键词）。
+        val wubaSearch = when {
+            !config.feature(Feature.WUBA_SEARCH) -> "插件里关着"
+            config.bossSearchKeywords.isEmpty() -> "插件里开着但关键词空"
+            else -> "${config.bossSearchKeywords.size} 个关键词"
+        }
         // 插件这一行是"为什么某些设置看起来没生效"的索引：
         // 一次看到关着哪几项，不用两页对照。
         val offFeatures = Feature.values().filter { !config.feature(it) }
@@ -1991,6 +2010,7 @@ class SettingsActivity : Activity() {
             "固定回复" to fixedReply,
             "BOSS 限制" to modelGuard,
             "BOSS 搜索" to bossSearch,
+            "58 投递" to wubaSearch,
             "插件" to plugins,
         )
     }

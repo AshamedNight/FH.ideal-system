@@ -7,7 +7,11 @@
 "没有下一个未读就不知道往哪走"或者"明明有 28 条未读却说没有"。
 
 这个脚本只查**结构完整性**，不查选择器对不对（那要 dump，见 verify_dump_profile.py）：
-  1. message / input 必须都有 —— 少了任何一个，这个平台连"读+填"都做不到；
+  1. message / input 必须都有 —— 少了任何一个，这个平台连"读+填"都做不到。
+     例外是**搜索专用平台**（见 SEARCH_ONLY_PKGS）：它不进会话页，演示里走
+     「搜索 → 点开岗位 → 申请职位」主循环，本来就不该有 message/input。
+     但放行必须两头夹：配置里搜索链路字段要齐、代码里要有对应的 Step 接线，
+     光把包名写进名单不构成放行（否则就是给任何缺配置的平台开后门）；
   2. `sendEdgeTap` 的平台必须同时配 `nextUnread` 和 `unreadCount` —— 这类平台的发送键
      是画出来的、输入框不进树，`能不能发`和`还有没有未读`全靠这两个锚点说话；
   3. `FLAT_ROW_PKGS`（NodeQuery.kt 里那份集合）里的每个包都必须登记 —— 白名单里
@@ -59,6 +63,25 @@ LIST_CHAT = [
      ["dumps/boss聊天页.txt", "dumps/boss聊天页-有字.txt"]),
 ]
 
+CAPTURE = ROOT / "app/src/main/java/com/autoreply/app/capture/CaptureService.kt"
+FEATURES = ROOT / "app/src/main/java/com/autoreply/app/core/Features.kt"
+SELECTOR = ROOT / "app/src/main/java/com/autoreply/app/platform/Selector.kt"
+
+# 搜索专用平台：不进聊天页、不读消息、不填输入框，演示里走的是
+# 「搜索关键词 → 点开结果 → 点申请/沟通按钮 → 认成功页」这条主循环。
+# 58 同城（`com.wuba`）就是这类：点「申请职位」只弹「投递成功」，没有对话框。
+#
+# 每个条目 = (包名 → (配置必填字段, 代码里的 Step 函数名, 开关名, 作用域包名))。
+# **只写进这张表不构成放行**：下面 [1] 会逐项验配置字段 + 代码接线，
+# 少一半照样红。少这道两头夹，任何人往表里丢一个包名就能让缺配置的平台蒙混过关。
+SEARCH_ONLY = {
+    "com.wuba": (
+        ("searchEntry", "searchInput", "jobList", "jobCard", "jobTitle",
+         "jobChatButton", "jobDetail", "applySuccess", "applySuccessClose"),
+        "wubaSearchStep", "WUBA_SEARCH", "WUBA_PKGS",
+    ),
+}
+
 fails = []
 
 
@@ -70,11 +93,46 @@ def check(ok, msg):
 
 data = json.loads(PROFILES.read_text(encoding="utf-8"))
 plats = {k: v for k, v in data.items() if not k.startswith("_")}
+cap_src = CAPTURE.read_text(encoding="utf-8")
+feat_src = FEATURES.read_text(encoding="utf-8")
+sel_src = SELECTOR.read_text(encoding="utf-8")
+
+
+def search_only_gaps(pkg, p):
+    """搜索专用平台的缺口清单，空 = 放行。配置字段 + 代码接线两头夹。"""
+    spec = SEARCH_ONLY.get(pkg)
+    if spec is None:
+        return None  # 不是搜索专用平台，走常规判据
+    fields, step, feature, pkgs_const = spec
+    gaps = [f"缺配置字段 {k}" for k in fields if not p.get(k)]
+    # 代码侧：Step 必须真存在、真接进 batchStep、真有 demoActive 闸（替你出手要有闸）
+    if f"private fun {step}(" not in cap_src:
+        gaps.append(f"CaptureService 没有 {step}()")
+    if f"{step}(root, profile, cfg)" not in cap_src:
+        gaps.append(f"{step} 没接进 batchStep")
+    if "if (!demoActive) return" not in cap_src:
+        gaps.append("搜索主循环缺 demoActive 闸")
+    if f"Feature.{feature}" not in cap_src:
+        gaps.append(f"没查 Feature.{feature} 开关")
+    if f"val {pkgs_const}" not in feat_src or f'"{pkg}"' not in feat_src:
+        gaps.append(f"Features.{pkgs_const} 没登记 {pkg}")
+    # 新字段必须真的被解析（写了字段不解析 = 摆设，listItem 就是这么栽的）
+    for k in ("applySuccess", "applySuccessClose"):
+        if f'{k} = o.selectors("{k}")' not in sel_src:
+            gaps.append(f"Selector 没解析 {k}")
+    return gaps
+
 
 # ---------------------------------------------------------------------------
-print("[1] 每个平台都得能读消息、能填输入框")
+print("[1] 每个平台都得能读消息、能填输入框（搜索专用平台除外）")
 # ---------------------------------------------------------------------------
 for pkg, p in plats.items():
+    gaps = search_only_gaps(pkg, p)
+    if gaps is not None:
+        check(not gaps,
+              f"{pkg}（{p.get('label') or '无 label'}）搜索专用：配置+接线齐全"
+              if not gaps else f"{pkg} 想走搜索专用放行，但 {'; '.join(gaps)}")
+        continue
     # 读降级平台（他趣 / 觅友）：树里读不到消息，靠通知和用户粘贴补上下文，
     # 配置里本来就不该有 message —— 只要求"能写"。
     need = ("input",) if p.get("readFallback") else ("message", "input")
@@ -530,6 +588,54 @@ check(i_confirm_sent > 0 and call > i_confirm_sent,
 cs_no_comment = re.sub(r"//[^\n]*|/\*.*?\*/", "", CS, flags=re.S)
 check("拒绝" not in cs_no_comment,
       "CaptureService 里一次都没提「拒绝」（只会点同意/确认，绝不替人拒绝）")
+
+
+# ---------------------------------------------------------------------------
+print("[8] 58 同城「搜索并投递」：搜索专用平台的不变量（2026-12-16 五份 dump）")
+# ---------------------------------------------------------------------------
+# 58 和别的平台最不一样的一点：它**没有聊天页**——点「申请职位」只弹「投递成功」
+# 提示页，不进对话框。所以：
+#   · profiles 里不该有 message/input（有也读不到，照抄同城那套还会误点）；
+#   · 但搜索链路字段一个都不能少，且必须真被解析、真接进主循环；
+#   · 「投递成功」必须靠成功页确认（不是数条数、更不是点完就算），且要点 X 关掉。
+wuba = plats.get("com.wuba") or {}
+check(bool(wuba), "profiles.json 登记了 com.wuba（58同城）")
+if wuba:
+    check(not wuba.get("message") and not wuba.get("input"),
+          "58 的 message/input 留空 —— 它不进对话框，照抄同城那套会话选择器会误点")
+    check(not wuba.get("searchSubmit"),
+          "58 的 searchSubmit 留空 —— 搜索页没有提交按钮，靠键盘搜索键；配了会去点不存在的按钮")
+    check(not wuba.get("sendEdgeTap"),
+          "58 不开 sendEdgeTap —— 它不是「发送键画着不在树里」那类平台")
+    gaps = search_only_gaps("com.wuba", wuba)
+    check(not gaps,
+          "58 搜索链路：字段齐全 + 代码接线齐全" if not gaps
+          else f"58 搜索链路有缺口：{'; '.join(gaps)}")
+    # 投递成功页：靠 #tvRecommendTitle 或文案认；关掉靠 #ivClose。
+    ok_sel = wuba.get("applySuccess") or []
+    check(any(s.get("by") == "viewId" and s.get("value") == "tvRecommendTitle" for s in ok_sel)
+          and any(s.get("by") == "text" and s.get("value") == "投递成功" for s in ok_sel),
+          "applySuccess 同时登记 #tvRecommendTitle 和文案「投递成功」（id 或文案任一命中）")
+    check(any(s.get("by") == "viewId" and s.get("value") == "ivClose" for s in (wuba.get("applySuccessClose") or [])),
+          "applySuccessClose 认 #ivClose —— 投递成功后必须关掉弹页才能继续下一个岗位")
+
+    # 接线判据：字段真被解析、成功页判定真用了它、投递真靠成功页计数。
+    nq_src = NQ_SRC
+    check("fun applySuccessPage(" in nq_src and "profile.applySuccess" in nq_src,
+          "NodeQuery.applySuccessPage 真的用 profile.applySuccess 判成功页")
+    check("wubaApplied++" in cap_src and "NodeQuery.applySuccessPage(root, profile)" in cap_src,
+          "投递计数发生在「看到成功页」那一拍（不是点完按钮就 +1，也不是数消息条数）")
+    check("noteSentOk()" in cap_src,
+          "投递成功会调 noteSentOk() —— 让心跳的 sent/idleSec 动，后台不会把投递中的设备误标「卡住」")
+    wuba_store = (ROOT / "app/src/main/java/com/autoreply/app/core/guard/WubaApplyStore.kt")
+    wuba_store_src = wuba_store.read_text(encoding="utf-8") if wuba_store.exists() else ""
+    check("WubaApplyStore" in cap_src and "WubaApplyStore.keyOf" in cap_src
+          and '"wuba_apply_jobs"' in wuba_store_src,
+          "投递去重走 WubaApplyStore 独立账本（SP 名在 Store 文件里）—— "
+          "和 BOSS 打招呼分开，跨重启不重复投同一岗位")
+    # 和 BOSS 共用关键词、但开关各自独立：不能因为开了 BOSS 搜索就让 58 也动。
+    check("cfg.featureOn(Feature.WUBA_SEARCH, pkg)" in cap_src,
+          "58 搜索走 featureOn(Feature.WUBA_SEARCH, pkg) —— 按当前平台算，不是全局 feature()")
 
 
 print()

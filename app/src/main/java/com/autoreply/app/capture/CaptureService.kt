@@ -19,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.autoreply.app.core.guard.BossSearchStore
 import com.autoreply.app.core.guard.PacerGuard
+import com.autoreply.app.core.guard.WubaApplyStore
 import com.autoreply.app.core.guard.SentTracker
 import com.autoreply.app.core.update.UpdateChecker
 import com.autoreply.app.notify.MessageNotificationListener
@@ -343,6 +344,44 @@ class CaptureService : AccessibilityService() {
         /** 点了固定回复的发送后，确认发出的轮询次数。 */
         private const val BOSS_SEARCH_REPLY_SEND_MAX = 3
 
+        /**
+         * 58 同城「搜索并投递」的节奏常量。
+         *
+         * 两个岗位之间的间隔沿用 BOSS 那套 60~150 秒随机：投简历同样是对外动作
+         * （招聘方会收到），连续点「申请职位」比回消息更像刷量。
+         * 搜索/翻页/返回等其它动作尽量复用上面同名的 BOSS 常量值，但单独命名，
+         * 以后调 58 的节奏不会顺手改到 BOSS。
+         */
+        private const val WUBA_SEARCH_GAP_MIN_MS = 60_000L
+        private const val WUBA_SEARCH_GAP_MAX_MS = 150_000L
+
+        /** 当前关键词连续翻 4 屏都没有新岗位 → 换下一个关键词。 */
+        private const val WUBA_SEARCH_SWIPE_MAX = 4
+
+        /** 认不出当前 58 同城 页面的连续重试上限（每拍 1.5 秒）。 */
+        private const val WUBA_SEARCH_UNKNOWN_MAX = 8
+
+        /** 点搜索入口的连续次数上限：点了没任何进展就停下，别原地空点。 */
+        private const val WUBA_SEARCH_ENTRY_MAX = 4
+
+        /** 连续点返回键回不到结果列表的上限。 */
+        private const val WUBA_SEARCH_BACK_MAX = 6
+
+        /** 搜索提交后等结果刷新的上限：这期间同一个词不重复提交。 */
+        private const val WUBA_SEARCH_SUBMIT_WAIT_MS = 8_000L
+
+        /** 搜索页没有「搜索」按钮，靠键盘搜索键提交；连续提交不上就停，别无限重试。 */
+        private const val WUBA_SEARCH_SUBMIT_MAX = 3
+
+        /** 结果页刚出来、岗位卡片还没渲染时的等待拍数（每拍 1.5 秒）。 */
+        private const val WUBA_SEARCH_EMPTY_WAIT_MAX = 4
+
+        /** 认出详情页（JD 可见）但底部「申请职位」按钮还没加载出来时的等待次数。 */
+        private const val WUBA_SEARCH_DETAIL_WAIT_MAX = 4
+
+        /** 点了「申请职位」后等「投递成功」提示页出现的轮询次数（每拍 1.2 秒）。 */
+        private const val WUBA_APPLY_WAIT_MAX = 5
+
         /** 查回复流程的四个阶段（0 = 不在查回复，正常搜索打招呼）。 */
         private const val BOSS_REPLY_PHASE_OFF = 0
         private const val BOSS_REPLY_PHASE_LEAVE_SEARCH = 1
@@ -576,19 +615,31 @@ class CaptureService : AccessibilityService() {
             0L
         }
         val busyLeft = if (bossSearchBusyUntil > now) bossSearchBusyUntil - now else 0L
+        // 58 同城「搜索并投递」也有一分钟级的岗位间隔：同样要让人看出来是在等、不是卡住。
+        val wubaApplyLeft = if (demoActive && wubaNextApplyAt > now) {
+            wubaNextApplyAt - now
+        } else {
+            0L
+        }
+        val wubaBusyLeft = if (wubaBusyUntil > now) wubaBusyUntil - now else 0L
         val (label, left) = when {
             bossReplyPhase != BOSS_REPLY_PHASE_OFF && busyLeft > 0L -> "查回复的下一步" to busyLeft
             greetLeft > 1_500L -> "下一条招呼" to greetLeft
+            wubaApplyLeft > 1_500L -> "下一条投递" to wubaApplyLeft
             busyLeft > 0L -> "下一步" to busyLeft
+            wubaBusyLeft > 0L -> "下一步" to wubaBusyLeft
             else -> return ""
         }
         val sec = (left + 999L) / 1000L
         val clock = String.format(Locale.US, "%02d:%02d", sec / 60L, sec % 60L)
-        val tail = if (demoActive && (bossSearchGreeted > 0 || bossSearchNextGreetAt > 0L)) {
-            val leftToCheck = BOSS_SEARCH_REPLY_EVERY - bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY
-            " · 已打招呼 $bossSearchGreeted/$demoLimit 个 · 还差 $leftToCheck 个查回复"
-        } else {
-            ""
+        val tail = when {
+            demoActive && (bossSearchGreeted > 0 || bossSearchNextGreetAt > 0L) -> {
+                val leftToCheck = BOSS_SEARCH_REPLY_EVERY - bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY
+                " · 已打招呼 $bossSearchGreeted/$demoLimit 个 · 还差 $leftToCheck 个查回复"
+            }
+            demoActive && (wubaApplied > 0 || wubaNextApplyAt > 0L) ->
+                " · 已投递 $wubaApplied/$demoLimit 个"
+            else -> ""
         }
         return "⏳ 距$label $clock$tail"
     }
@@ -1636,6 +1687,51 @@ class CaptureService : AccessibilityService() {
     private val bossSearchSkipKeys = HashSet<String>()
     private var bossSearchStoreRef: BossSearchStore? = null
 
+    // ---- 58 同城「搜索并投递」状态（只在演示里跑；每个 tick 重新看屏幕是什么） ----
+    //
+    // 和 BOSS 那套**分开一套字段**：58 点「申请职位」不进入会话页，而是弹「投递成功」
+    // 提示页；没有「每 30 个查回复」这一段。共用字段会让两边的计数/阶段互相污染
+    // （演示中途切平台或同机跑两个平台时最难查）。
+    /** 当前搜到第几个关键词（和 BOSS 共用 `config.bossSearchKeywords` 下标）。 */
+    private var wubaSearchIdx = 0
+    /** 已经确认结果页显示的就是这个词（空 = 还没搜成）。 */
+    private var wubaActiveKeyword = ""
+    /** 刚提交的词 / 时刻：等结果刷新时避免重复提交同一个词。 */
+    private var wubaSubmittedKeyword = ""
+    private var wubaSubmittedAt = 0L
+    /** 已点开、正在等详情页/投递成功页反应的那个岗位。 */
+    private var wubaPendingKey = ""
+    private var wubaPendingTitle = ""
+    /** 已经点了「申请职位」，正在等「投递成功」提示页出现确认。 */
+    private var wubaAwaitingSuccess = false
+    /** 已经确认投递成功、还没离开详情页/成功页（下一拍看到详情页就直接返回）。 */
+    private var wubaAppliedDone = false
+    /** 这一场已经确认投递成功的岗位数（上限复用 demoLimit）。 */
+    private var wubaApplied = 0
+    /** 当前关键词连续翻了几屏都没有新岗位。 */
+    private var wubaSwipeStreak = 0
+    /** 认不出当前页面的连续次数。 */
+    private var wubaUnknownTries = 0
+    /** 点搜索入口的次数（到了结果页或输入页就清零）。 */
+    private var wubaEntryTries = 0
+    /** 连续点返回的次数。 */
+    private var wubaBackTries = 0
+    /** 详情页（JD）已经显示、按钮还没认出来时等了几拍。 */
+    private var wubaDetailTries = 0
+    /** 点了「申请职位」后等成功页的拍数。 */
+    private var wubaApplyWaitTries = 0
+    /** 搜索页里提交了几次还没进结果页（键盘搜索键无效时别无限按）。 */
+    private var wubaSubmitTries = 0
+    /** 结果页刚打开、卡片还没刷出来的等待拍数。 */
+    private var wubaEmptyWaitTries = 0
+    /** 下一个岗位允许点开/投递的最早时刻（elapsedRealtime）。 */
+    private var wubaNextApplyAt = 0L
+    /** 上一个动作的冷却截止：到点前任何路径再叫 batchStep 都不许重复点同一张卡片。 */
+    private var wubaBusyUntil = 0L
+    /** 本场按钮文案不认识/详情页没按钮/点了申请没见成功页的岗位：只在本次跳过，不写永久账本。 */
+    private val wubaSkipKeys = HashSet<String>()
+    private var wubaStoreRef: WubaApplyStore? = null
+
     /**
      * 最近几次**窗口切换**，不论是不是目标平台。
      *
@@ -2099,7 +2195,11 @@ class CaptureService : AccessibilityService() {
         }
 
         val usable = installed.mapNotNull { Profiles.forPackage(it) }.filter {
-            it.message.isNotEmpty() && !it.clipboardPreferred && !it.readFallback
+            // 搜索模式的平台（BOSS / 58 同城）不进聊天框、不读旧会话，只走搜索主循环，
+            // 所以 `message` 没配（58 目前只配了搜索/详情/投递成功）也算"能跑演示"。
+            (it.message.isNotEmpty() || bossSearchPlannedFor(cfg, it.pkg) ||
+                wubaSearchPlannedFor(cfg, it.pkg)) &&
+                !it.clipboardPreferred && !it.readFallback
         }
         if (usable.isEmpty()) {
             problems.add("没有一个平台能自动读会话（缺 message 选择器，或只支持剪贴板交付）")
@@ -2107,10 +2207,10 @@ class CaptureService : AccessibilityService() {
             // sendEdgeTap 也算"知道发送键在哪儿" —— 同城的按钮不在树里，
             // 但它量过布局（屏幕右缘那一行）。漏掉这个字段会把同城报成"演示必停"。
             val cannotSend = usable.filter {
-                // BOSS 搜索模式不在聊天框里点发送：只点详情页的「立即沟通」，
-                // 所以 BOSS 即使没配 send 也不算「演示必然停在第一步」。
+                // BOSS / 58 搜索模式不在聊天框里点发送：只点详情页的「立即沟通」/「申请职位」，
+                // 所以即使没配 send 也不算「演示必然停在第一步」。
                 it.send.isEmpty() && it.sendTapOffset == null && !it.sendEdgeTap &&
-                    !bossSearchPlannedFor(cfg, it.pkg)
+                    !bossSearchPlannedFor(cfg, it.pkg) && !wubaSearchPlannedFor(cfg, it.pkg)
             }
             if (cannotSend.size == usable.size) {
                 problems.add(
@@ -2175,6 +2275,7 @@ class CaptureService : AccessibilityService() {
         demoCoolStart = 0L
         demoCoolPollMs = DEMO_COOL_FIRST_MS
         bossSearchReset()
+        wubaSearchReset()
 
         // 复用连点的心跳：batchActive 一开，batchStep 就是唯一的主循环。
         batchActive = true
@@ -2196,6 +2297,17 @@ class CaptureService : AccessibilityService() {
                     "${BOSS_SEARCH_GAP_MIN_MS / 1000}~${BOSS_SEARCH_GAP_MAX_MS / 1000} 秒；" +
                     "每打满 $BOSS_SEARCH_REPLY_EVERY 个招呼去消息页查一次 BOSS 回复，" +
                     "有回复就发固定回复库第一句并点「换微信」"
+            )
+        }
+        // 58 同城「搜索并投递」也要在启动日志里点明：58 不进会话、没有查回复这一段。
+        if (wubaSearchPlanned(cfg)) {
+            val kw = cfg.bossSearchKeywords
+            logAuto(
+                "演示：58 同城 搜索已开启 —— ${kw.size} 个关键词（${kw.joinToString("、")}）；" +
+                    "先搜索再逐个岗位点开详情页、点「申请职位」，看到「投递成功」提示页才算成功，" +
+                    "点 X 关掉后返回结果列表；每个岗位间隔 " +
+                    "${WUBA_SEARCH_GAP_MIN_MS / 1000}~${WUBA_SEARCH_GAP_MAX_MS / 1000} 秒" +
+                    "（58 不进入和招聘者的对话框，所以没有回消息/查回复那一段）"
             )
         }
         // 上一句还在生成（往往是通知刚来）时说清现状：接下来主循环会在
@@ -2288,9 +2400,10 @@ class CaptureService : AccessibilityService() {
         // 留着的话，上一场用掉的两次会让下一场从第一次就进不去列表里的会话。
         listFallbackTry = 0
         listFallbackPeer = ""
-        // BOSS 搜索也得按场清：不清的话下一场会从上一场停在的那个关键词/那张卡片接着走，
+        // BOSS / 58 搜索也得按场清：不清的话下一场会从上一场停在的那个关键词/那张卡片接着走，
         // 连「已打够上限」的计数都带进来。
         bossSearchReset()
+        wubaSearchReset()
     }
 
     /** 停当前正在跑的那个（演示优先）。分不清的时候用它，避免各处写两遍 if。 */
@@ -4310,6 +4423,589 @@ class CaptureService : AccessibilityService() {
         scheduleBossSearch(2_000L)
     }
 
+    // ---- 58 同城「搜索并投递」：演示里的另一条主循环 ----
+    //
+    // 流程：设置里预置关键词（和 BOSS 共用）→ 点演示 → 在 58 里搜第一个词 →
+    // 结果列表逐个点开岗位 → 详情页底部「申请职位」（#job_detail_contact_apply_button，
+    // 文案「申请职位」在子 TextView 里）→ 弹出「投递成功」提示页（#tvRecommendTitle）：
+    //   · 看到这一页 = 确实投出去了：落盘去重、计数 +1；
+    //   · 点右上角 #ivClose 关掉 → 若回到详情页再点 #ivBack 回结果列表 → 下一个岗位；
+    //   · 按钮显示「已申请/已投递/继续沟通」→ 跳过并返回。
+    //
+    // 和 BOSS 的核心差别：**58 点申请不进入会话**，所以没有「等回复/查回复」那一段，
+    // 也不碰聊天输入框。列表连续翻 4 屏没有新岗位就换下一个关键词；全部词搜完 /
+    // 投满 demoLimit 个岗位就停。
+    //
+    // **只在演示里跑**：点「申请职位」= 把简历投给招聘方，和 Feature.DEMO /
+    // Feature.WUBA_SEARCH 是同一道闸（两个都出厂关、都过首页二次确认）。
+
+    /** 这个平台这次要不要走 58 同城「搜索并投递」：插件勾了 + 平台在作用域内 + 关键词非空。 */
+    private fun wubaSearchPlannedFor(cfg: AppConfig, pkg: String): Boolean =
+        cfg.featureOn(Feature.WUBA_SEARCH, pkg) && cfg.bossSearchKeywords.isNotEmpty()
+
+    /** 至少有一个目标平台会走 58 搜索模式（启动日志用）。 */
+    private fun wubaSearchPlanned(cfg: AppConfig): Boolean =
+        cfg.targetPackages.filter { it.isNotBlank() }.any { wubaSearchPlannedFor(cfg, it) }
+
+    /** 清空一场演示的 58 搜索状态（开始新一场 / 停止时都调）。**不碰落盘的去重账本。** */
+    private fun wubaSearchReset() {
+        wubaSearchIdx = 0
+        wubaActiveKeyword = ""
+        wubaSubmittedKeyword = ""
+        wubaSubmittedAt = 0L
+        wubaPendingKey = ""
+        wubaPendingTitle = ""
+        wubaAwaitingSuccess = false
+        wubaAppliedDone = false
+        wubaApplied = 0
+        wubaSwipeStreak = 0
+        wubaUnknownTries = 0
+        wubaEntryTries = 0
+        wubaBackTries = 0
+        wubaDetailTries = 0
+        wubaApplyWaitTries = 0
+        wubaSubmitTries = 0
+        wubaEmptyWaitTries = 0
+        wubaNextApplyAt = 0L
+        wubaBusyUntil = 0L
+        wubaSkipKeys.clear()
+    }
+
+    private fun wubaSearchStore(): WubaApplyStore =
+        wubaStoreRef ?: WubaApplyStore(this).also { wubaStoreRef = it }
+
+    /** 排下一拍：登记到 demoRestTask（「停止」撤得掉，心跳知道这是计划内的等待）。 */
+    private fun scheduleWubaSearch(delayMs: Long) {
+        if (!demoActive) return
+        val d = delayMs.coerceAtLeast(1L)
+        wubaBusyUntil = SystemClock.elapsedRealtime() + d
+        demoRestTask?.let { mainHandler.removeCallbacks(it) }
+        val rest = Runnable {
+            demoRestTask = null
+            batchStep()
+        }
+        demoRestTask = rest
+        mainHandler.postDelayed(rest, d)
+    }
+
+    /** 记下当前岗位「已投递」（落盘）：之后再遇到同一岗位不会再点「申请职位」。 */
+    private fun wubaSearchMarkDone() {
+        val key = wubaPendingKey
+        if (key.isNotEmpty()) wubaSearchStore().markDone(key)
+        wubaPendingKey = ""
+    }
+
+    /** 运行日志里的投递进度：本场已经确认投递几个。 */
+    private fun wubaApplyProgressNote(): String =
+        "已投递 $wubaApplied/$demoLimit 个"
+
+    private fun wubaSearchAdvanceKeyword() {
+        wubaSearchIdx++
+        wubaActiveKeyword = ""
+        wubaSubmittedKeyword = ""
+        wubaSubmittedAt = 0L
+        wubaPendingKey = ""
+        wubaPendingTitle = ""
+        wubaAwaitingSuccess = false
+        wubaAppliedDone = false
+        wubaSwipeStreak = 0
+        wubaUnknownTries = 0
+        wubaEntryTries = 0
+        wubaDetailTries = 0
+        wubaApplyWaitTries = 0
+        wubaSubmitTries = 0
+        wubaEmptyWaitTries = 0
+        wubaSkipKeys.clear()
+        scheduleWubaSearch(1_500L)
+    }
+
+    /**
+     * 点 58 同城自己的返回键（详情页 `#ivBack`）回去（**不用系统全局返回**）。
+     *
+     * 和 BOSS 同一条理由：系统返回是全局动作，用户中途切到别的 App 时会把别人
+     * 正在看的页面按掉。只用这个包里的 `#ivBack`。
+     */
+    private fun wubaSearchGoBack(root: AccessibilityNodeInfo, profile: PlatformProfile, why: String) {
+        wubaBackTries++
+        if (wubaBackTries > WUBA_SEARCH_BACK_MAX) {
+            stopDemo(
+                "演示停下：连续点返回 $wubaBackTries 次也没回到 58同城 搜索结果列表 —— " +
+                    "先手动切到结果列表再点开始演示"
+            )
+            return
+        }
+        val back = NodeQuery.jobBackNode(root, profile)
+        if (back == null) {
+            stopDemo(
+                "演示停下：找不到返回按钮（$why）—— " +
+                    "把这一屏「抓取界面」存一份，按它补 profiles.json 里 58同城 的 jobBack"
+            )
+            return
+        }
+        if (!tapNode(back, "返回按钮")) {
+            stopDemo("演示停下：返回按钮点不动（检查无障碍手势权限）")
+            return
+        }
+        logAuto("演示：58 投递 —— $why")
+        scheduleWubaSearch(1_800L)
+    }
+
+    /** 一个 tick 只做一件事然后排下一拍（界面切换要等，且随时能停）。 */
+    private fun wubaSearchStep(root: AccessibilityNodeInfo, profile: PlatformProfile, cfg: AppConfig) {
+        // 只在演示里跑：点「申请职位」是替你对外投简历，和 FEATURE.DEMO 同一道闸。
+        if (!demoActive) return
+        // 上一个动作还在等界面反应：任何别的路径叫进来都不许重复点同一张卡片
+        if (SystemClock.elapsedRealtime() < wubaBusyUntil) return
+
+        // 0) 「投递成功」提示页（点完「申请职位」后出现）：确认 → 记账 → 点 X 关掉。
+        if (NodeQuery.applySuccessPage(root, profile)) {
+            wubaDetailTries = 0
+            wubaUnknownTries = 0
+            wubaEntryTries = 0
+            if (wubaAwaitingSuccess) {
+                wubaAwaitingSuccess = false
+                wubaApplyWaitTries = 0
+                wubaEmptyWaitTries = 0
+                val title = wubaPendingTitle.ifEmpty { "这个岗位" }
+                wubaSearchMarkDone()
+                wubaAppliedDone = true
+                wubaApplied++
+                // 投递成功 = 真的对外做成了一件事：让心跳的 sent / idleSec 跟着动，
+                // 后台检测页不会把正在跑 58 投递的设备标成「卡住 · 本次已发 0」。
+                noteSentOk()
+                val now = SystemClock.elapsedRealtime()
+                wubaNextApplyAt = now + WUBA_SEARCH_GAP_MIN_MS +
+                    kotlin.random.Random.nextLong(WUBA_SEARCH_GAP_MAX_MS - WUBA_SEARCH_GAP_MIN_MS + 1)
+                logAuto(
+                    "演示：58 投递 —— 投递成功：「$title」｜ ${wubaApplyProgressNote()}；" +
+                        "下一个岗位约 ${(wubaNextApplyAt - now) / 1000} 秒后" +
+                        "（${WUBA_SEARCH_GAP_MIN_MS / 1000}~${WUBA_SEARCH_GAP_MAX_MS / 1000} 秒内随机）"
+                )
+            }
+            val close = NodeQuery.applySuccessCloseNode(root, profile)
+            if (close == null) {
+                stopDemo(
+                    "演示停下：58同城 投递成功页上找不到关闭按钮 #ivClose —— " +
+                        "把这一屏「抓取界面」存一份，按它补 profiles.json 里 58同城 的 applySuccessClose"
+                )
+                return
+            }
+            if (!tapNode(close, "投递成功页关闭按钮")) {
+                stopDemo("演示停下：投递成功页关闭按钮点不动（检查无障碍手势权限）")
+                return
+            }
+            logAuto("演示：58 投递 —— 已点 X 关掉「投递成功」推荐页，准备回结果列表")
+            scheduleWubaSearch(1_500L)
+            return
+        }
+
+        if (wubaApplied >= demoLimit) {
+            stopDemo("演示结束：58 同城搜索已投递 $wubaApplied/$demoLimit 个岗位")
+            return
+        }
+        val keywords = cfg.bossSearchKeywords
+        if (wubaSearchIdx >= keywords.size) {
+            stopDemo(
+                "演示结束：58 同城搜索的 ${keywords.size} 个关键词都处理完了" +
+                    "（已投递 $wubaApplied 个岗位，上限 $demoLimit）"
+            )
+            return
+        }
+        val keyword = keywords[wubaSearchIdx]
+
+        // 1) 职位详情页：底部有「申请职位」按钮（#job_detail_contact_apply_button）
+        val applyBtn = NodeQuery.jobChatButton(root, profile)
+        if (applyBtn != null) {
+            wubaDetailTries = 0
+            wubaSearchOnDetail(root, profile, applyBtn)
+            return
+        }
+        // 1b) 详情页 JD 已可见但底部按钮还没加载/认不出：
+        //     必须排在结果列表之前，绝不能把 JD 滚动容器当成结果列表去滑。
+        if (NodeQuery.jobDetailPage(root, profile)) {
+            wubaSearchOnDetailWait(root, profile)
+            return
+        }
+
+        // 2) 搜索结果页 / 职位页：有列表容器（#recycler_list）就先按结果页处理 ——
+        //    **排在搜索输入页之前**：结果页顶部的 #sys_sach_search_hint 也是 EditText，
+        //    先认输入框会把结果页当成搜索输入页，拿着旧词再提交一次。
+        val list = NodeQuery.jobList(root, profile)
+        val cards = if (list != null) NodeQuery.jobCards(root, profile) else emptyList()
+        if (list != null) {
+            wubaSearchOnResults(root, profile, keyword, cards)
+            return
+        }
+
+        // 3) 搜索输入页：顶栏可编辑搜索框 #etInput（搜索发现页下方的词条不是结果）
+        val input = NodeQuery.searchInputNode(root, profile)
+        if (input != null) {
+            wubaEntryTries = 0
+            wubaSearchOnInput(root, profile, input, keyword)
+            return
+        }
+
+        // 4) 其它页面（58 首页/推荐页等）：找搜索入口
+        val entry = NodeQuery.searchEntryNode(root, profile)
+        if (entry != null) {
+            wubaUnknownTries = 0
+            wubaEntryTries++
+            if (wubaEntryTries > WUBA_SEARCH_ENTRY_MAX) {
+                stopDemo(
+                    "演示停下：点了 $wubaEntryTries 次搜索入口也没打开 58同城 搜索输入页 —— " +
+                        "把这一屏「抓取界面」存一份，按它补 profiles.json 里 58同城 的 searchEntry / searchInput"
+                )
+                return
+            }
+            logAuto("演示：58 投递 —— 点开当前页的搜索入口，准备搜「$keyword」")
+            if (!tapNode(entry, "58 搜索入口")) {
+                stopDemo("演示停下：搜索入口点不动（检查无障碍手势权限）")
+                return
+            }
+            scheduleWubaSearch(1_800L)
+            return
+        }
+
+        wubaUnknownTries++
+        if (wubaUnknownTries <= WUBA_SEARCH_UNKNOWN_MAX) {
+            // 页面切换 / 加载中：等一会儿再看，不刷屏
+            scheduleWubaSearch(1_500L)
+            return
+        }
+        stopDemo(
+            "演示停下：认不出当前 58同城 页面（不是搜索输入页/结果列表/职位详情/投递成功页）—— " +
+                "先手动切到 58同城 的「职位」首页再点开始演示"
+        )
+    }
+
+    /** 详情页 JD 已出来但底部按钮还没认出来：等它加载几拍，仍没有就跳过并返回（不滑 JD）。 */
+    private fun wubaSearchOnDetailWait(root: AccessibilityNodeInfo, profile: PlatformProfile) {
+        wubaDetailTries++
+        if (wubaDetailTries <= WUBA_SEARCH_DETAIL_WAIT_MAX) {
+            scheduleWubaSearch(1_200L)
+            return
+        }
+        val title = wubaPendingTitle.ifEmpty { "这个岗位" }
+        if (wubaPendingKey.isNotEmpty()) wubaSkipKeys.add(wubaPendingKey)
+        logAuto(
+            "演示：58 投递 —— 「$title」详情页等了 $WUBA_SEARCH_DETAIL_WAIT_MAX 拍也没认出" +
+                "「申请职位」按钮，跳过这个岗位（只在本次跳过，不写进永久账本）；" +
+                "若经常出现请抓一份该详情页 dump 补 jobChatButton"
+        )
+        wubaPendingKey = ""
+        wubaPendingTitle = ""
+        wubaAwaitingSuccess = false
+        wubaDetailTries = 0
+        wubaSearchGoBack(root, profile, "详情页按钮认不出，回结果列表")
+    }
+
+    /** 搜索结果页：先确认搜的是当前关键词，再逐个点开没投递过的岗位。 */
+    private fun wubaSearchOnResults(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        keyword: String,
+        cards: List<NodeQuery.JobCard>,
+    ) {
+        if (wubaActiveKeyword != keyword) {
+            val shown = NodeQuery.searchHint(root, profile)
+            val elapsedSubmit = SystemClock.elapsedRealtime() - wubaSubmittedAt
+            val justSubmitted = wubaSubmittedKeyword == keyword &&
+                elapsedSubmit < WUBA_SEARCH_SUBMIT_WAIT_MS
+            val shownNorm = shown.replace('\u00A0', ' ').trim()
+            val keywordNorm = keyword.trim()
+            val hintMatches = shownNorm.isNotEmpty() && (
+                shownNorm.equals(keywordNorm, ignoreCase = true) ||
+                    shownNorm.contains(keywordNorm, ignoreCase = true) ||
+                    keywordNorm.contains(shownNorm, ignoreCase = true)
+                )
+            val acceptedWithoutHint = shownNorm.isEmpty() && justSubmitted &&
+                elapsedSubmit >= 1_200L && cards.isNotEmpty()
+            if (hintMatches || acceptedWithoutHint) {
+                wubaActiveKeyword = keyword
+                wubaSubmittedKeyword = ""
+                wubaSwipeStreak = 0
+                wubaBackTries = 0
+                wubaEntryTries = 0
+                wubaDetailTries = 0
+                wubaSubmitTries = 0
+                wubaEmptyWaitTries = 0
+                logAuto(
+                    "演示：58 投递 —— 结果页已经是对「$keyword」的搜索" +
+                        (if (hintMatches) "" else "（读不到顶部关键词，按刚提交处理）") +
+                        "，开始逐个看岗位（不按 JD / 标题是否含关键词筛岗位）｜ " +
+                        wubaApplyProgressNote()
+                )
+                scheduleWubaSearch(1_000L)
+                return
+            }
+            if (justSubmitted) {
+                // 刚提交、结果可能还没刷新：等它一下，别马上又点搜索框
+                scheduleWubaSearch(1_200L)
+                return
+            }
+            val entry = NodeQuery.searchEntryNode(root, profile)
+            if (entry == null) {
+                stopDemo(
+                    "演示停下：58同城 结果页上找不到搜索框 —— 把这一屏「抓取界面」存一份，" +
+                        "按它补 profiles.json 里 58同城 的 searchEntry"
+                )
+                return
+            }
+            wubaEntryTries++
+            if (wubaEntryTries > WUBA_SEARCH_ENTRY_MAX) {
+                stopDemo(
+                    "演示停下：点了 $wubaEntryTries 次结果页搜索框也没搜成「$keyword」—— " +
+                        "把搜索输入页「抓取界面」存一份，按它补 searchInput"
+                )
+                return
+            }
+            logAuto("演示：58 投递 —— 点结果页顶部搜索条，准备搜「$keyword」")
+            if (!tapNode(entry, "58 搜索入口")) {
+                stopDemo("演示停下：结果页搜索框点不动（检查无障碍手势权限）")
+                return
+            }
+            scheduleWubaSearch(1_800L)
+            return
+        }
+
+        // 当前关键词的结果页
+        wubaBackTries = 0
+        wubaUnknownTries = 0
+        if (cards.isEmpty()) {
+            // 刚提交 / 页面还在渲染：先等卡片出来，别把"加载中"当成"这一屏没岗位"去上滑。
+            // 等满上限还是没有，就按这个词没结果处理，换下一个词。
+            wubaEmptyWaitTries++
+            if (wubaEmptyWaitTries <= WUBA_SEARCH_EMPTY_WAIT_MAX) {
+                scheduleWubaSearch(1_500L)
+                return
+            }
+            logAuto(
+                "演示：58 投递 —— 「$keyword」结果页等了 $WUBA_SEARCH_EMPTY_WAIT_MAX 拍仍没有岗位卡片，" +
+                    "按这个词没有结果换下一个关键词｜ ${wubaApplyProgressNote()}"
+            )
+            wubaSearchAdvanceKeyword()
+            return
+        }
+        wubaEmptyWaitTries = 0
+        val store = wubaSearchStore()
+        var skipped = 0
+        for (card in cards) {
+            val key = WubaApplyStore.keyOf(card.title, card.company)
+            if (store.isDone(key) || key in wubaSkipKeys) {
+                skipped++
+                continue
+            }
+            // 两个岗位之间隔 60~150 秒（和 BOSS 同一套拟人节奏）：连点「申请职位」最像刷量
+            val left = wubaNextApplyAt - SystemClock.elapsedRealtime()
+            if (left > 0) {
+                logAuto(
+                    "演示：58 投递 —— 下一个岗位约 ${(left / 1000).coerceAtLeast(1)} 秒后" +
+                        "（${WUBA_SEARCH_GAP_MIN_MS / 1000}~${WUBA_SEARCH_GAP_MAX_MS / 1000} 秒内随机）｜ " +
+                        wubaApplyProgressNote()
+                )
+                scheduleWubaSearch(left)
+                return
+            }
+            wubaPendingKey = key
+            wubaPendingTitle = card.title
+            wubaAwaitingSuccess = false
+            wubaAppliedDone = false
+            wubaDetailTries = 0
+            wubaSwipeStreak = 0
+            wubaEmptyWaitTries = 0
+            val label = card.title + if (card.company.isEmpty()) "" else "（${card.company}）"
+            if (!tapNode(card.node, "岗位卡片「${card.title}」")) {
+                stopDemo("演示停下：点不开岗位卡片「${card.title}」（检查无障碍手势权限）")
+                return
+            }
+            logAuto("演示：58 投递 —— 点开「$label」｜ " + wubaApplyProgressNote())
+            scheduleWubaSearch(2_200L)
+            return
+        }
+
+        // 这一屏没有可点的新岗位 → 上滑翻页；连续 4 屏都没有 → 换下一个关键词
+        if (skipped > 0) {
+            logAuto("演示：58 投递 —— 这一屏有 $skipped 个岗位已投递/本次跳过，继续翻页")
+        }
+        wubaSwipeStreak++
+        if (wubaSwipeStreak > WUBA_SEARCH_SWIPE_MAX) {
+            logAuto(
+                "演示：58 投递 —— 「$keyword」翻到底了（连续 $WUBA_SEARCH_SWIPE_MAX 屏没有新岗位），" +
+                    "换下一个关键词"
+            )
+            wubaSearchAdvanceKeyword()
+            return
+        }
+        val target = NodeQuery.jobList(root, profile) ?: root
+        val ok = NodeQuery.scrollJobList(target) ||
+            com.autoreply.app.platform.TextWriter.swipeUpIn(this, target)
+        logAuto(
+            "演示：58 投递 —— 这一屏没有新岗位，上滑第 $wubaSwipeStreak 屏" +
+                (if (ok) "" else "（滑不动）") +
+                "｜ ${wubaApplyProgressNote()}"
+        )
+        scheduleWubaSearch(2_200L)
+    }
+
+    /** 搜索输入页：写入关键词 → 提交（58 没有搜索按钮，走键盘搜索键）。 */
+    private fun wubaSearchOnInput(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        input: AccessibilityNodeInfo,
+        keyword: String,
+    ) {
+        val cur = input.text?.toString()?.trim().orEmpty()
+        var justFilled = false
+        if (cur != keyword) {
+            if (!NodeQuery.fillSearchInput(root, profile, keyword)) {
+                logAuto(
+                    "演示：58 投递 —— 搜索框里写不进「$keyword」（当前读到「$cur」），先点一下输入框"
+                )
+                if (!tapNode(input, "搜索输入框")) {
+                    stopDemo("演示停下：58同城 搜索输入框写不进去也点不动（检查无障碍/输入法）")
+                    return
+                }
+                scheduleWubaSearch(1_200L)
+                return
+            }
+            justFilled = true
+            logAuto("演示：58 投递 —— 搜索框里已写入关键词「$keyword」")
+        }
+        // 已经提交过同一个词、结果还没刷出来：等，不要连点提交
+        val justSubmitted = wubaSubmittedKeyword == keyword &&
+            SystemClock.elapsedRealtime() - wubaSubmittedAt < WUBA_SEARCH_SUBMIT_WAIT_MS
+        if (!justFilled && cur == keyword && justSubmitted) {
+            scheduleWubaSearch(1_200L)
+            return
+        }
+        wubaSubmitTries++
+        if (wubaSubmitTries > WUBA_SEARCH_SUBMIT_MAX) {
+            stopDemo(
+                "演示停下：58同城 搜索页提交了 $wubaSubmitTries 次「$keyword」也没进结果页 —— " +
+                    "把这一屏「抓取界面」存一份；若是没有键盘搜索键，按它补 searchSubmit"
+            )
+            return
+        }
+        val submit = NodeQuery.searchSubmitNode(root, profile)
+        if (submit != null) {
+            if (!tapNode(submit, "「搜索」按钮")) {
+                stopDemo("演示停下：「搜索」按钮点不动（检查无障碍手势权限）")
+                return
+            }
+            logAuto("演示：58 投递 —— 点了「搜索」提交「$keyword」")
+        } else {
+            // 58 同城搜索输入页（2026-12-16 dump）只有 #etInput 和「取消」，没有搜索按钮。
+            val ok = runCatching {
+                input.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }.getOrDefault(false)
+            if (!ok) {
+                stopDemo(
+                    "演示停下：58同城 搜索页找不到「搜索」按钮，键盘搜索键也没派发出去 —— " +
+                        "把搜索输入页「抓取界面」存一份，按它补 searchSubmit"
+                )
+                return
+            }
+            logAuto("演示：58 投递 —— 用键盘搜索键提交「$keyword」")
+        }
+        wubaSubmittedKeyword = keyword
+        wubaSubmittedAt = SystemClock.elapsedRealtime()
+        wubaSwipeStreak = 0
+        wubaEntryTries = 0
+        scheduleWubaSearch(3_000L)
+    }
+
+    /** 详情页底部按钮：按文案决定「点申请 / 已投递跳过 / 不认识返回」。 */
+    private fun wubaSearchOnDetail(
+        root: AccessibilityNodeInfo,
+        profile: PlatformProfile,
+        btn: AccessibilityNodeInfo,
+    ) {
+        // 刚才投递成功页已确认并关闭，现在回到了详情页：直接返回结果列表，别再点一次。
+        if (wubaAppliedDone) {
+            wubaAppliedDone = false
+            wubaPendingTitle = ""
+            logAuto("演示：58 投递 —— 投递成功的岗位已记账，点返回回结果列表｜ ${wubaApplyProgressNote()}")
+            wubaSearchGoBack(root, profile, "回结果列表")
+            return
+        }
+        // 58 的按钮是 ViewGroup，文案在子 TextView 里（BOSS 是 TextView 本体）
+        val label = NodeQuery.jobButtonLabel(btn)
+        if (wubaAwaitingSuccess) {
+            // 刚点了「申请职位」，还在等「投递成功」提示页弹出来。按钮已变成「已申请/已投递」
+            // 说明平台已经受理，也按成功算（把账记上并返回）。
+            if (label.contains("已申请") || label.contains("已投递") || label.contains("继续沟通")) {
+                wubaAwaitingSuccess = false
+                wubaApplyWaitTries = 0
+                val title = wubaPendingTitle.ifEmpty { "这个岗位" }
+                wubaSearchMarkDone()
+                wubaAppliedDone = false
+                wubaApplied++
+                noteSentOk()
+                val now = SystemClock.elapsedRealtime()
+                wubaNextApplyAt = now + WUBA_SEARCH_GAP_MIN_MS +
+                    kotlin.random.Random.nextLong(WUBA_SEARCH_GAP_MAX_MS - WUBA_SEARCH_GAP_MIN_MS + 1)
+                logAuto(
+                    "演示：58 投递 —— 按钮已变成「$label」，「$title」算投递成功｜ " +
+                        wubaApplyProgressNote()
+                )
+                wubaSearchGoBack(root, profile, "已投递，回结果列表")
+                return
+            }
+            wubaApplyWaitTries++
+            if (wubaApplyWaitTries <= WUBA_APPLY_WAIT_MAX) {
+                scheduleWubaSearch(1_200L)
+                return
+            }
+            // 等了几拍都没见到「投递成功」：不写永久账本，只在本次跳过，返回列表。
+            if (wubaPendingKey.isNotEmpty()) wubaSkipKeys.add(wubaPendingKey)
+            logAuto(
+                "演示：58 投递 —— 点了「申请职位」等了 $WUBA_APPLY_WAIT_MAX 拍没看到「投递成功」页" +
+                    "（按钮仍是「$label」），本次跳过返回；若常出现抓一份投递后的 dump"
+            )
+            wubaAwaitingSuccess = false
+            wubaApplyWaitTries = 0
+            wubaPendingKey = ""
+            wubaPendingTitle = ""
+            wubaSearchGoBack(root, profile, "回结果列表")
+            return
+        }
+        when {
+            label.contains("已申请") || label.contains("已投递") || label.contains("继续沟通") -> {
+                val title = wubaPendingTitle.ifEmpty { "这个岗位" }
+                wubaSearchMarkDone()
+                logAuto("演示：58 投递 —— 「$title」已经投递过/沟通过（按钮「$label」），跳过")
+                wubaPendingTitle = ""
+                wubaSearchGoBack(root, profile, "回结果列表")
+            }
+            label.contains("申请") -> {
+                if (!tapNode(btn, "「申请职位」")) {
+                    stopDemo("演示停下：「申请职位」点不动（检查无障碍手势权限）")
+                    return
+                }
+                val title = wubaPendingTitle.ifEmpty { "这个岗位" }
+                wubaAwaitingSuccess = true
+                wubaApplyWaitTries = 0
+                logAuto(
+                    "演示：58 投递 —— 已点「申请职位」：「$title」，等「投递成功」提示页｜ " +
+                        wubaApplyProgressNote()
+                )
+                scheduleWubaSearch(1_200L)
+            }
+            else -> {
+                // 按钮文案不认识 ≠ 投递过：只在本次跳过，**不能写进永久去重账本**
+                if (wubaPendingKey.isNotEmpty()) wubaSkipKeys.add(wubaPendingKey)
+                logAuto(
+                    "演示：58 投递 —— 详情页底部按钮文案不认识：「$label」，本次跳过并返回结果列表" +
+                        "（不记入永久去重账本；抓一份详情页 dump 按它补 jobChatButton）"
+                )
+                wubaPendingKey = ""
+                wubaPendingTitle = ""
+                wubaDetailTries = 0
+                wubaSearchGoBack(root, profile, "回结果列表")
+            }
+        }
+    }
+
     /**
      * 点一个节点：先 `ACTION_CLICK`，派发失败再按它的中心来一记真实触摸。
      *
@@ -4750,7 +5446,9 @@ class CaptureService : AccessibilityService() {
         //
         // 注意：他趣现在**不再**走上面那条剪贴板分支（读降级、写走输入法），
         // 所以这句话要指向"手动逐个处理"，不能再让人去开剪贴板开关。
-        if (profile.message.isEmpty()) {
+        // 58 同城搜索模式是例外：这个仓库还没配 58 的会话字段（只配了搜索/详情/投递成功），
+        // 但它本来就不进聊天框 —— 由下面的 wubaSearchStep 接管，不在这里拦。
+        if (profile.message.isEmpty() && !(demoActive && wubaSearchPlannedFor(cfg, profile.pkg))) {
             stopWork("这个平台读不到会话列表（他趣这类），连点和演示都用不了 —— 手动点「生成下一条」，发完自己切下一个会话")
             return
         }
@@ -4762,6 +5460,16 @@ class CaptureService : AccessibilityService() {
         // 缺任何一半都不走：尤其不能只判 feature(...)，那会让别的平台也去点搜索框。
         if (demoActive && bossSearchPlannedFor(cfg, profile.pkg)) {
             bossSearchStep(root, profile, cfg)
+            return
+        }
+
+        // ---- 58 同城「搜索并投递」：演示里的另一条主循环 ----
+        //
+        // 和 BOSS 同样四半（demoActive + 插件项 + 平台作用域 + 关键词非空，都在
+        // wubaSearchPlannedFor 里）。排在消息/聊天判据之前：58 点「申请职位」不进对话框、
+        // 只弹「投递成功」，整个流程不经过会话页。
+        if (demoActive && wubaSearchPlannedFor(cfg, profile.pkg)) {
+            wubaSearchStep(root, profile, cfg)
             return
         }
 

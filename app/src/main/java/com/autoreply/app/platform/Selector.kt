@@ -339,8 +339,7 @@ data class PlatformProfile(
     val exchangeAcceptHint: List<String> = emptyList(),
 
     /**
-     * BOSS「搜索并打招呼」用的选择器（全部来自 2026-11-13 搜索结果/详情页 dump，
-     * 见上层仓库 dump.txt / dump-detail.txt）：
+     * 招聘平台「搜索并投递/打招呼」用的选择器（BOSS 与 58 同城共用同一套字段）：
      *
      * - [searchEntry]：结果页/职位页顶部那个可点的搜索条（点开才进输入页）
      * - [searchHint]：搜索条上显示的当前关键词（`#tv_search_hint`）
@@ -371,6 +370,16 @@ data class PlatformProfile(
     val jobBack: List<Selector> = emptyList(),
     /** 职位详情页的 JD 正文节点（`#tv_description` / `#ll_textmodule`）。 */
     val jobDetail: List<Selector> = emptyList(),
+    /**
+     * 投递成功提示页（58 同城 `#tvRecommendTitle "投递成功"` / `#tvRecommendSubtitle`）。
+     *
+     * 58 和 BOSS 不一样：点「申请职位」**不进入会话页**，而是弹这一页「投递成功」+ 推荐岗位。
+     * 搜索主循环靠它确认真的投出去了，再点 [applySuccessClose] 关掉。
+     * 留空 = 这个平台没有「投递成功」这一页（BOSS 用不到）。
+     */
+    val applySuccess: List<Selector> = emptyList(),
+    /** 投递成功页右上角的关闭键（58 同城 `#ivClose`）—— 用它关掉，不按系统返回键。 */
+    val applySuccessClose: List<Selector> = emptyList(),
     /**
      * 消息页底部「消息」tab（BOSS `#cl_tab_3`）—— 每打 30 个招呼后切过去看回复。
      * 底部导航和「职位」tab 一样常驻在主界面。
@@ -464,6 +473,8 @@ object Profiles {
                     jobChatButton = o.selectors("jobChatButton"),
                     jobBack = o.selectors("jobBack"),
                     jobDetail = o.selectors("jobDetail"),
+                    applySuccess = o.selectors("applySuccess"),
+                    applySuccessClose = o.selectors("applySuccessClose"),
                     messageTab = o.selectors("messageTab"),
                     convPosition = o.selectors("convPosition"),
                     convLast = o.selectors("convLast"),

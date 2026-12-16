@@ -2986,10 +2986,45 @@ object NodeQuery {
         return collect(root) { n ->
             if (!n.isVisibleToUser) return@collect false
             val t = n.text?.toString()?.trim().orEmpty()
-            if (t != "立即沟通" && t != "继续沟通" && t != "立即打招呼") return@collect false
+            if (t != "立即沟通" && t != "继续沟通" && t != "立即打招呼" &&
+                t != "申请职位" && t != "已申请"
+            ) return@collect false
             val b = r(n)
             b.width() > 0 && b.height() > 0 && b.top >= bottomStart
         }.maxByOrNull { r(it).bottom }
+    }
+
+    /**
+     * 详情页底部按钮上真正显示的文字。
+     *
+     * BOSS 的 `#btn_chat` 是 TextView，`text` 直接有「立即沟通 / 继续沟通」；
+     * 58 同城的 `#job_detail_contact_apply_button` 是**可点 ViewGroup**，它自己的 `text`
+     * 是空的，文案在子节点 `#job_detail_contact_apply_button_text "申请职位"` 里。
+     * 不往里找的话，58 详情页会被判成「按钮文案不认识」直接返回，一个都投不出去。
+     */
+    fun jobButtonLabel(button: AccessibilityNodeInfo): String {
+        val own = button.text?.toString()?.trim().orEmpty()
+        if (own.isNotEmpty()) return own
+        return collect(button, maxDepth = 3) { n ->
+            n.isVisibleToUser && !n.text?.toString()?.trim().isNullOrEmpty()
+        }.firstOrNull()?.text?.toString()?.trim().orEmpty()
+    }
+
+    /** 58 同城「投递成功」提示页（`#tvRecommendTitle` 等）。 */
+    fun applySuccessPage(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
+        if (profile.applySuccess.isEmpty()) return false
+        return collect(root) { n ->
+            n.isVisibleToUser && profile.applySuccess.any { it.matches(n) }
+        }.isNotEmpty()
+    }
+
+    /** 投递成功页右上角的关闭按钮（`#ivClose`）。 */
+    fun applySuccessCloseNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.applySuccessClose.isEmpty()) return null
+        val hit = collect(root) { n ->
+            n.isVisibleToUser && profile.applySuccessClose.any { it.matches(n) }
+        }.firstOrNull() ?: return null
+        return clickableAnchor(hit)
     }
 
     /** 这一屏是不是职位详情页（JD 正文节点可见；按钮还没加载/换 id 时也能认出来）。 */

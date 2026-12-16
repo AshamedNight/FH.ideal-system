@@ -940,5 +940,95 @@
         "value": "tv_search"
       }
     ]
+  },
+  "com.wuba": {
+    "_note": "**58同城（com.wuba）**：2026-12-16 用户抓的五份真机 dump（1080x2248）：首页/职位推荐、搜索输入页、搜索结果页、职位详情页、投递成功页，**都存的是根目录 58同城*.txt**。这个平台目前只接了**演示里的「搜索并投递」**，没有配 message / input / send 等会话字段 —— 58 点「申请职位」不进入和招聘者的对话框，只弹「投递成功」+ 推荐岗位（见 applySuccess / applySuccessClose），本仓库也还没有 58 的聊天页/消息列表 dump，所以**不要**把同城夜聊（com.huwei.fox）那套会话选择器照抄过来（那是另一个 App，id 完全不同）。`message` / `input` 留空时 `demoPreflight` 与 `batchStep` 靠 `wubaSearchPlannedFor` 放行（见 CaptureService.kt / verify_platform_profiles.py 的 SEARCH_ONLY_PKGS）。",
+    "label": "58同城",
+    "_searchNote": "**58 同城「搜索并投递」选择器**（2026-12-16 五份 dump）：\n- 首页职位推荐（`58同城.txt`）：搜索入口 = `#ll_search_container`（整条可点，里面有城市选择、转动的词、`#tv_search \"搜索\"`）；卡片容器是 `#recycler_view_job_home`，**不是**结果列表，所以 jobList 只登记 `#recycler_list`，不要把首页也当结果页。\n- 搜索输入页（`58同城搜索.txt`）：顶部 `#topSearchBar` 里 `EditText #etInput`（写入关键词），右侧是 `#tvRight \"取消\"`，**没有「搜索」提交按钮** —— 所以 searchSubmit 留空，由 CaptureService 走 `ACTION_IME_ENTER` 键盘搜索键提交（失败会停下说清，不瞎点）。该页下方 `#rvSearchWhole` 是搜索发现/历史，不是结果。\n- 搜索结果页（`58同城搜索返回.txt`）：顶栏 `#top_actionbar`，返回 `#sys_actb_back_nav`；搜索条 `#sys_actb_search_bar`（可点，重进输入页），里面 `EditText #sys_sach_search_hint` 显示的是**当前关键词**（dump 里是「法务」）→ 登记到 searchHint（注意它也是 EditText：所以 wubaSearchStep **必须先认 `#recycler_list` 再认搜索输入框**，否则结果页也会被当成输入页）。结果列表 `#recycler_list` 的卡片是外层可点 ViewGroup > `#clTopLayout`（卡片锚点）> `#tv_title`（职位名）/ `#tv_price` / `#tv_company_name`（公司）/ `#fl_apply_button` > `#tv_apply_btn \"申请\"`（列表上的快捷申请；演示不点它，点开卡片进详情，按 dump 走「申请职位」）。\n- 职位详情页（`58同城JD详细页.txt`）：顶栏 `#top_layout` 里 `#ivBack`（返回，jobBack）；JD 正文可见 `#tv_job_name`（职位名，和列表的 `#tv_title` 不同名）/ `#tv_desc`（正文）→ 登记到 jobDetail；底部 `#clRightLayout` > `ViewGroup #job_detail_contact_apply_button`（可点，按钮本身无文案，子节点 `#job_detail_contact_apply_button_text \"申请职位\"`）→ 登记到 jobChatButton；文案要往里找（NodeQuery.jobButtonLabel）。左侧 `#clLeftLayout` 有「电话」「聊一聊」，演示不点。\n- 投递成功页（`58同城申请后返回.txt`）：点完「申请职位」弹这一页 —— `#tvRecommendTitle \"投递成功\"`、`#tvRecommendSubtitle \"为您推荐更多合适职位\"`，下面是推荐岗位 `#recyclerViewJobRecommend`（里面的卡片也有 `#tv_title` / `#tv_apply_btn`，但没有 `#recycler_list`），右上角 `#ivClose` 是关闭键。applySuccess 认 `#tvRecommendTitle` / 整句「投递成功」，applySuccessClose = `#ivClose`。演示确认这一页出现才算投递成功并记账，再点 X 关掉；关掉后可能回到详情页（再点 #ivBack 回结果列表）也可能直接回结果页，由下一拍看屏幕决定。",
+    "searchEntry": [
+      {
+        "by": "viewId",
+        "value": "ll_search_container"
+      },
+      {
+        "by": "viewId",
+        "value": "sys_actb_search_bar"
+      }
+    ],
+    "searchHint": [
+      {
+        "by": "viewId",
+        "value": "sys_sach_search_hint"
+      }
+    ],
+    "searchInput": [
+      {
+        "by": "viewId",
+        "value": "etInput"
+      }
+    ],
+    "searchSubmit": [],
+    "jobList": [
+      {
+        "by": "viewId",
+        "value": "recycler_list"
+      }
+    ],
+    "jobCard": [
+      {
+        "by": "viewId",
+        "value": "clTopLayout"
+      }
+    ],
+    "jobTitle": [
+      {
+        "by": "viewId",
+        "value": "tv_title"
+      }
+    ],
+    "jobCompany": [
+      {
+        "by": "viewId",
+        "value": "tv_company_name"
+      }
+    ],
+    "jobChatButton": [
+      {
+        "by": "viewId",
+        "value": "job_detail_contact_apply_button"
+      }
+    ],
+    "jobBack": [
+      {
+        "by": "viewId",
+        "value": "ivBack"
+      }
+    ],
+    "jobDetail": [
+      {
+        "by": "viewId",
+        "value": "tv_job_name"
+      },
+      {
+        "by": "viewId",
+        "value": "tv_desc"
+      }
+    ],
+    "applySuccess": [
+      {
+        "by": "viewId",
+        "value": "tvRecommendTitle"
+      },
+      {
+        "by": "text",
+        "value": "投递成功"
+      }
+    ],
+    "applySuccessClose": [
+      {
+        "by": "viewId",
+        "value": "ivClose"
+      }
+    ]
   }
 }

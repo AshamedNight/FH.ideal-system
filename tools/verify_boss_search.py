@@ -130,8 +130,8 @@ check(re.search(r'config\.bossSearchKeywords\s*=\s*inputs\["bossSearchKeywords"\
 box = between(set_src, "val bossSearchBox", "root.addView(bossSearchBox)", "bossSearchBox")
 check('tag = "skipWhenGone"' in box,
       "整段带 skipWhenGone：关掉插件时编号也要跳过它")
-check("bossSearchBox.visibility = if (config.feature(Feature.BOSS_SEARCH))" in set_src,
-      "插件里没开「搜索并打招呼」时整段隐藏（不给填了也不生效的格子占屏）")
+check("if (config.feature(Feature.BOSS_SEARCH) || config.feature(Feature.WUBA_SEARCH))" in set_src,
+      "插件里没开「搜索并打招呼」也没开 58「搜索并投递」时整段隐藏（任一开启才露出共用的关键词格）")
 summary = between(set_src, "val bossSearch = when", "val offFeatures", "summary")
 check("!config.feature(Feature.BOSS_SEARCH)" in summary
       and "config.bossSearchKeywords.isEmpty()" in summary,
