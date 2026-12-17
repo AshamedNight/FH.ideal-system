@@ -1,6 +1,7 @@
 package com.autoreply.app
 
 import android.app.Application
+import com.autoreply.app.core.AddressDiscovery
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.diag.Diag
 
@@ -22,6 +23,9 @@ class App : Application() {
         Diag.installCrashHandler(this)
 
         val cfg = AppConfig(this)
+        // 地址发现（分发版）：进进程先拉一次引导配置（3 分钟内不重复），
+        // cpolar 随机域名变了也能靠它切到新地址，心跳/更新不用等重装。
+        AddressDiscovery.refreshAsync(cfg)
         // 安装回执（M3）：只报身份（版本 / 机型 / 屏 / 指纹），不带任何业务状态。
         // 这台还没配 Key、也还没开无障碍，面板上就显示「未启用」—— 那正是真话。
         Diag.beatOnce(this, cfg) {}

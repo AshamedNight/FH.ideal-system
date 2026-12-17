@@ -155,10 +155,10 @@ else:
             "必然出现「心跳通了、更新 404」")
     elif "removeSuffix(\"beat\")" not in body:
         bad("updateUrl 没把 beat 换成 update（拼出来的还是心跳地址）")
-    elif "relayUrl" not in body:
+    elif "relayUrl" not in body and "activeRelayUrl" not in body:
         bad("updateUrl 没有从 relayUrl 兜底：分发版一旦不开上报，就永远没有更新源")
     else:
-        ok("updateUrl = 上报口的邻居，分发版再兜到 relayUrl")
+        ok("updateUrl = 上报口的邻居，分发版再兜到 relayUrl（activeRelayUrl）")
 
 if "if (!distributionEnabled && explicit.isNotEmpty()) return explicit" not in cfg:
     bad("开发版手填的更新地址没有被优先采用（本机联调没法指向别的机器）")

@@ -144,3 +144,10 @@
 - `--ez` 是 boolean，long 必须 `--el`（`--ei/--ez` 静默取 0）。
 - 演示注入值必须**落盘**（中途会 `am start` 重进）。重装后 `target_pkgs`/`drill_mode` 全丢，`Feature.DEMO` 默认 false（属性必须带引号）。
 - 模拟器 SystemUI 会 ANR；点「演示」没反应时先截图确认前台。演示启动时若前台是 AutoReply，要先拉目标应用，16 秒常不够。
+
+## 分发地址发现（防随机域名，2026-12-17 #219）
+
+- cpolar 免费随机子域名会变；写死在 APK distribution.json 里的 relayUrl 一变就全量 404（cpolar 边缘 HTML 404，「心跳通了更新 404 / 重装才好」先查这里）。
+- 引导层：仓库根 `bootstrap.json`（relayUrl + updatedAt），APK blob `bootstrap` 列 jsDelivr×2 + raw.github；`AddressDiscovery.refresh` 3 分钟限频、https+/v1 校验、10 分钟缓存桶、后台线程；`AppConfig.activeRelayUrl` 统一给 llmBaseUrl/reportUrl/updateUrl。
+- 接线三处：App.onCreate refreshAsync；Diag.beat 失败后 refresh+立即重试；UpdateChecker.check 失败后 refresh+URL 变了重试 attempt。
+- 换域名只跑 `python tools/set_public_relay.py --relay-url https://新域/v1 --purge` 并 push（成员机自动恢复，不重装）；判据 `verify_address_discovery.py`（precheck 84）。

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import com.autoreply.app.BuildConfig
+import com.autoreply.app.core.AddressDiscovery
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.diag.RunLog
 import com.autoreply.app.core.net.Net
@@ -62,10 +63,25 @@ object UpdateChecker {
      * 表现就是"点了检查更新，什么也没发生"。
      */
     fun check(config: AppConfig, timeoutMs: Int = 12_000): Result<Latest> {
-        val url = config.updateUrl.trim()
-        if (url.isEmpty()) {
+        val first = config.updateUrl.trim()
+        if (first.isEmpty()) {
             return Result.failure(IllegalStateException("没有更新源（分发版要填 relayUrl，开发版可以手填更新地址）"))
         }
+        val got = attempt(first, config, timeoutMs)
+        // 分发版失败时先做一次「地址发现」再试一次：cpolar 随机域名变了以后，
+        // 包内旧地址会 404，而引导配置里已经是新地址 —— 用户不必重装旧包。
+        if (got.isFailure && config.distributionEnabled) {
+            val discovered = runCatching { AddressDiscovery.refresh(config) }.getOrNull()
+            val next = config.updateUrl.trim()
+            if (!discovered.isNullOrEmpty() && next.isNotEmpty() && next != first) {
+                return attempt(next, config, timeoutMs)
+            }
+        }
+        return got
+    }
+
+    /** 对单个更新地址发起一次检查（拆出来是为了失败后换发现到的新地址重试）。 */
+    private fun attempt(url: String, config: AppConfig, timeoutMs: Int): Result<Latest> {
         var conn: HttpURLConnection? = null
         return try {
             conn = Net.open(URL(url), config.llmProxy).apply {

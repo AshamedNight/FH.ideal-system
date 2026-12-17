@@ -557,9 +557,25 @@ class AppConfig(context: Context) {
      * getter 覆盖而不是改调用处，是因为 LlmClient / 首页 Key 检查 / 设置页
      * 三处都读它 —— 在一个地方收口，比改三个地方更不容易漏。
      */
+    /**
+     * 当前生效的中转根地址（带 /v1）。
+     *
+     * 分发版默认用包内 distribution.json 的 relayUrl；「地址发现」拉到新地址后
+     * （cpolar 免费版随机域名变了），优先用缓存下来的 discoveredRelayUrl ——
+     * 模型、心跳、更新检查三处都从这里取，域名变了不用重装包。
+     * 只有分发模式才会用到；非分发返回空串。
+     */
+    val activeRelayUrl: String
+        get() {
+            if (!distributionEnabled) return ""
+            val discovered = discoveredRelayUrl.trim()
+            if (discovered.isNotEmpty()) return discovered
+            return dist!!.optString("relayUrl").trim()
+        }
+
     var llmBaseUrl: String
         get() = if (distributionEnabled) {
-            dist!!.optString("relayUrl").trim()
+            activeRelayUrl
         } else {
             sp.getString(KEY_LLM_URL, "https://api.deepseek.com/v1") ?: ""
         }
@@ -641,7 +657,7 @@ class AppConfig(context: Context) {
             if (distributionEnabled) {
                 val explicit = dist!!.optString("reportUrl").trim()
                 if (explicit.isNotEmpty()) return explicit
-                val relay = dist!!.optString("relayUrl").trim().trimEnd('/')
+                val relay = activeRelayUrl.trimEnd('/')
                 val root = if (relay.endsWith("/v1")) relay.dropLast(3) else relay
                 return "$root/v1/beat"
             }
@@ -695,7 +711,7 @@ class AppConfig(context: Context) {
             val beat = reportUrl.trim()
             if (beat.endsWith("/v1/beat")) return beat.removeSuffix("beat") + "update"
             if (distributionEnabled) {
-                val relay = dist!!.optString("relayUrl").trim().trimEnd('/')
+                val relay = activeRelayUrl.trimEnd('/')
                 val root = if (relay.endsWith("/v1")) relay.dropLast(3) else relay
                 return "$root/v1/update"
             }
@@ -706,6 +722,43 @@ class AppConfig(context: Context) {
     var updateUrlOverride: String
         get() = sp.getString(KEY_UPDATE_URL, "") ?: ""
         set(value) = sp.edit().putString(KEY_UPDATE_URL, value.trim()).apply()
+
+    // ------------------------------------------------------------ 地址发现（引导）
+    //
+    // 分发地址（cpolar 免费版）是随机子域名，隧道重新分配后会变；旧包里的
+    // distribution.json 写死的是老域名，于是心跳/模型/更新一起 404。
+    // 引导地址放在固定的 GitHub 仓库里（多路 CDN 兜底），内容只有当前 relayUrl；
+    // 域名再变只改仓库里的 bootstrap.json，成员机失败时会自动拉新地址并缓存，不必重装。
+
+    /** 引导地址列表：先读 distribution.json 的 bootstrap 数组，没配就用仓库默认三路。 */
+    val bootstrapUrls: List<String>
+        get() {
+            if (!distributionEnabled) return emptyList()
+            val arr = dist?.optJSONArray("bootstrap")
+            val out = ArrayList<String>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i).trim()
+                    if (s.startsWith("https://")) out.add(s)
+                }
+            }
+            return if (out.isEmpty()) DEFAULT_BOOTSTRAP else out
+        }
+
+    /** 地址发现拉到并缓存的中转根地址；空 = 还没发现过，用包内的。 */
+    var discoveredRelayUrl: String
+        get() = sp.getString(KEY_DISCOVERED_RELAY, "") ?: ""
+        set(value) = sp.edit().putString(KEY_DISCOVERED_RELAY, value.trim()).apply()
+
+    /** 上次尝试地址发现的墙上时间（毫秒），用来限频：失败后 3 分钟内不反复拉。 */
+    var discoveryTryAt: Long
+        get() = sp.getLong(KEY_DISCOVERY_TRY_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_DISCOVERY_TRY_AT, value).apply()
+
+    /** 上次成功发现地址的墙上时间（毫秒）。 */
+    var discoveryOkAt: Long
+        get() = sp.getLong(KEY_DISCOVERY_OK_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_DISCOVERY_OK_AT, value).apply()
 
     /**
      * 自动检查更新。默认**开** —— 装完旧包就再没人会去点那个按钮，
@@ -1035,6 +1088,20 @@ class AppConfig(context: Context) {
         private const val KEY_HELP_MODEL = "help_model"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_UPDATE_URL = "update_url"
+        private const val KEY_DISCOVERED_RELAY = "discovered_relay_url"
+        private const val KEY_DISCOVERY_TRY_AT = "discovery_try_at"
+        private const val KEY_DISCOVERY_OK_AT = "discovery_ok_at"
+
+        /**
+         * 默认引导地址（GitHub 仓库为公开仓库）。
+         * 第一路 jsDelivr 国内一般可达；第二路 fastly 是它的另一 POP；
+         * 第三路 GitHub raw 直连兜底。只在 distribution.json 没配 bootstrap 时用。
+         */
+        val DEFAULT_BOOTSTRAP = listOf(
+            "https://cdn.jsdelivr.net/gh/AshamedNight/FH.ideal-system@main/bootstrap.json",
+            "https://fastly.jsdelivr.net/gh/AshamedNight/FH.ideal-system@main/bootstrap.json",
+            "https://raw.githubusercontent.com/AshamedNight/FH.ideal-system/main/bootstrap.json",
+        )
         private const val KEY_UPDATE_AUTO = "update_auto"
         private const val KEY_UPDATE_AUTO_INSTALL = "update_auto_install"
         private const val KEY_UPDATE_CHECKED = "update_checked_at"

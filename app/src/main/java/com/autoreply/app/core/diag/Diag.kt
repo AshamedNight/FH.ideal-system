@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.autoreply.app.BuildConfig
+import com.autoreply.app.core.AddressDiscovery
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.net.Net
 import org.json.JSONArray
@@ -147,7 +148,18 @@ object Diag {
         }
 
         Thread {
-            val result = runCatching { send(url, token, body, cfg.llmProxy) }
+            var target = url
+            var result = runCatching { send(target, token, body, cfg.llmProxy) }
+            // 分发版连不上时做一次地址发现：cpolar 随机域名换了以后，包内旧地址
+            // 会一直 404/超时；拿到新地址后立刻用同一份心跳体重试一次，不等下一轮。
+            if (result.isFailure && cfg.distributionEnabled) {
+                val fresh = runCatching { AddressDiscovery.refresh(cfg) }.getOrNull()
+                val next = cfg.reportUrl
+                if (!fresh.isNullOrEmpty() && next.isNotBlank() && next != target) {
+                    target = next
+                    result = runCatching { send(target, token, body, cfg.llmProxy) }
+                }
+            }
             val msg = result.fold(
                 onSuccess = { got ->
                     // 这次真送到了：失败计数清零（下一拍心跳显式带 0，把面板上的旧值清掉）。
@@ -163,7 +175,7 @@ object Diag {
                 },
                 onFailure = { e ->
                     upFail.incrementAndGet()
-                    "连不上 $url（${e.message ?: e.javaClass.simpleName}）"
+                    "连不上 $target（${e.message ?: e.javaClass.simpleName}）"
                 },
             )
             main.post { onDone(msg) }

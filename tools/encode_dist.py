@@ -115,6 +115,13 @@ def main():
     if model:
         payload["model"] = model
         payload["reportOn"] = True
+    # 地址发现引导：固定地址池（GitHub 仓库里的 bootstrap.json），域名变了只改引导文件，
+    # 旧包失败时按这个列表去拉新 relayUrl，不必重装 APK。
+    bootstrap = src.get("bootstrap") or []
+    if not isinstance(bootstrap, list) or not all(isinstance(x, str) and x.startswith("https://") for x in bootstrap):
+        sys.exit(f"dist-source.json 的 bootstrap 必须是 https:// 字符串数组：{bootstrap!r}")
+    if bootstrap:
+        payload["bootstrap"] = [x.strip() for x in bootstrap if x.strip()]
 
     blob = encode(payload, mask)
     # 自检：解回来必须完全一样，否则写进去的就是一包乱码
@@ -137,7 +144,7 @@ def main():
         f.write("\n")
 
     with open(SOURCE_JSON, "w", encoding="utf-8") as f:
-        json.dump({"relayUrl": payload["relayUrl"], "model": model}, f, ensure_ascii=False, indent=2)
+        json.dump({"relayUrl": payload["relayUrl"], "model": model, "bootstrap": bootstrap}, f, ensure_ascii=False, indent=2)
 
     print(f"\n已写入 {os.path.relpath(DIST_JSON, ROOT)}")
     print(f"参数已存 {os.path.relpath(SOURCE_JSON, ROOT)}（含地址与模型，不含 key；已 git 忽略）")
