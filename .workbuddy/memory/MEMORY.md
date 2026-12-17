@@ -151,3 +151,9 @@
 - 引导层：仓库根 `bootstrap.json`（relayUrl + updatedAt），APK blob `bootstrap` 列 jsDelivr×2 + raw.github；`AddressDiscovery.refresh` 3 分钟限频、https+/v1 校验、10 分钟缓存桶、后台线程；`AppConfig.activeRelayUrl` 统一给 llmBaseUrl/reportUrl/updateUrl。
 - 接线三处：App.onCreate refreshAsync；Diag.beat 失败后 refresh+立即重试；UpdateChecker.check 失败后 refresh+URL 变了重试 attempt。
 - 换域名只跑 `python tools/set_public_relay.py --relay-url https://新域/v1 --purge` 并 push（成员机自动恢复，不重装）；判据 `verify_address_discovery.py`（precheck 84）。
+
+## 签名指纹唯一（2026-12-17）
+
+- 两把密钥混发 = 手机只报「签名不一致/应用未安装」。唯一指纹在根 `signing.json`；本机 key 是 `D:/android-local/autoreply.p12`（7907d466…，口令 autoreply-test-2026），CI 必须把 GitHub Secret `KEYSTORE_B64/KEYSTORE_PASS` 对齐同一把。
+- `tools/apk_signature.py` 纯标准库解析 APK Signing Block v2/v3 证书 SHA256；`publish` 先 `verify_apk_signature` 再拷贝；`local-dev.sh` 缺密钥/指纹不符直接拒绝不再现场 genkeypair；CI 指纹≠signing.json exit 1。
+- 判据 `verify_signing.py` / `_rev_signing.py`（precheck 85）；换密钥必须三处同步并全员卸载重装一次。

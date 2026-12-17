@@ -204,8 +204,11 @@ sha256sum app-42.apk                              # 和 /v1/update 给的 sha256
 ### 两个最容易踩的
 
 - **签名必须一致**：中转只能发和手机上那个包**同一把签名**的 APK。
-  CI 用 `KEYSTORE_B64` 里的固定密钥、你本机 debug 用另一把 —— 混着发，
-  系统只会说「应用未安装」，一个字都不提签名。看到这个报错先对签名，别查更新逻辑。
+  唯一允许的证书指纹钉在仓库根 `signing.json`；本机 `local-dev.sh`、`publish`、CI
+  三处都按它校验，不一致直接拒绝出包/拒绝发布。2026-12-17 之前 CI 与本机各用一把，
+  混着发系统只会说「签名不一致 / 应用未安装」，一个字都不提签名。
+  换密钥时三处同步：`signing.json`、本机 `autoreply.p12`（`tools/local-dev.sh` 用）、
+  GitHub Secret `KEYSTORE_B64`（该 p12 的 base64）+ `KEYSTORE_PASS`，并通知全员卸载重装一次。
 - **versionCode 必须单调递增**：CI 用 `github.run_number`，天然递增。
   手动往 `APK_DIR` 丢包时文件名里那个数字要**比手机上现有的大**，
   否则设备端会判「已是最新」。

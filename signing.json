@@ -1,0 +1,6 @@
+{
+  "_note": "唯一签名指纹（APK 证书 SHA-256，纯公开信息，不含私钥）。本机 local-dev.sh、search 发布 publish、CI 三处都按它校验；两把密钥混着发 = 手机报「签名不一致/应用未安装」。",
+  "certSha256": "7907d4664336fa33978ef86efc244e9bdad849e7dbf6f620d6c1b1aad00cce2e",
+  "keyAlias": "autoreply",
+  "detail": "本机 D:/android-local/autoreply.p12；CI 用 GitHub Secrets KEYSTORE_B64（该 p12 的 base64）+ KEYSTORE_PASS=autoreply-test-2026"
+}

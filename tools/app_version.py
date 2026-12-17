@@ -32,6 +32,9 @@ APK_SRC = ROOT / "app/build/outputs/apk/debug/app-debug.apk"
 APK_DIR = ROOT / "relay/apk"
 UPDATE_JSON = APK_DIR / "update.json"
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from apk_signature import SignatureError, verify_apk_signature  # noqa: E402
+
 
 def read() -> dict:
     d = json.loads(VERSION_FILE.read_text(encoding="utf-8"))
@@ -97,6 +100,9 @@ def publish(notes: str | None = None) -> dict:
     code, name = d["code"], d["name"]
     if not APK_SRC.exists():
         raise FileNotFoundError(f"找不到编译产物: {APK_SRC}")
+    # 2026-12-17：发布前先验签名指纹（signing.json 唯一真相）。
+    # 混用两把密钥时手机只会报「签名不一致/应用未安装」；绝不能把错签的包发进 relay。
+    verify_apk_signature(APK_SRC)
     APK_DIR.mkdir(parents=True, exist_ok=True)
     apk_name = f"app-{code}.apk"
     dst = APK_DIR / apk_name
@@ -144,7 +150,11 @@ def main() -> int:
     if a.cmd == "bump":
         d = bump()
     elif a.cmd == "publish":
-        d = publish(a.notes)
+        try:
+            d = publish(a.notes)
+        except SignatureError as e:
+            print("publish 拒绝（签名不一致）：" + str(e), file=sys.stderr)
+            return 2
     else:
         d = read()
     print(json.dumps(d, ensure_ascii=False))

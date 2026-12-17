@@ -71,9 +71,11 @@ jobs:
           "$HOME/gradle-dist/gradle-8.2/bin/gradle" --version
 
       # 签名：
-      #  - 仓库配了 KEYSTORE_B64 → 用固定密钥，包可以覆盖安装（正式路径）
-      #  - 没配 → 现场生成一把临时密钥，只为让 CI 能出包验证编译
-      #    临时密钥每次不同，所以那个包只能装一次，不能覆盖升级。
+      # 2026-12-17：以前「没配 KEYSTORE_B64 就现场生成临时密钥 / CI 密钥与本机密钥不同」
+      # 是「偶尔签名不一致、应用未安装」的根源 —— 中转发本机密钥签的包，CI Release 用
+      # 另一把密钥签，谁装了 GitHub Release 包就再也覆盖不上。
+      # 现在唯一真相是仓库根的 signing.json：CI 解密出的密钥指纹必须等于它，否则直接失败，
+      # 绝不让第二把密钥的包进 Release。换密钥必须同步改 signing.json + 本机密钥 + 通知重装。
       - name: Prepare signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
@@ -81,17 +83,13 @@ jobs:
         run: |
           set -euo pipefail
           PASS="${KEYSTORE_PASS:-autoreply-test-2026}"
-          if [ -n "${KEYSTORE_B64:-}" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/autoreply.p12"
-            echo "使用仓库 Secrets 里的固定密钥"
-          else
-            echo "::warning::未配置 KEYSTORE_B64，本次用临时密钥出包（不可覆盖安装）"
-            keytool -genkeypair -v \
-              -keystore "$RUNNER_TEMP/autoreply.p12" -storetype PKCS12 \
-              -alias autoreply -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$PASS" -keypass "$PASS" \
-              -dname "CN=AutoReply, OU=Dev, O=AutoReply, L=NA, C=CN" > /dev/null
+          if [ -z "${KEYSTORE_B64:-}" ]; then
+            echo "::error::未配置 KEYSTORE_B64：禁止用临时密钥出包（签出的包手机不能覆盖安装）。请把本机 D:/android-local/autoreply.p12 的 base64 填进仓库 Secret KEYSTORE_B64，KEYSTORE_PASS 填 autoreply-test-2026。"
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/autoreply.p12"
+          echo "使用仓库 Secrets 里的固定密钥"
+
           echo "KEYSTORE_FILE=$RUNNER_TEMP/autoreply.p12" >> "$GITHUB_ENV"
           echo "KEYSTORE_PASS=$PASS" >> "$GITHUB_ENV"
 
@@ -102,12 +100,19 @@ jobs:
           # 一致说明能覆盖安装，不一致一眼看出是哪次开始变的。
           FP=$(keytool -list -v -keystore "$RUNNER_TEMP/autoreply.p12" \
                  -storepass "$PASS" 2>/dev/null \
-               | grep -i "SHA256:" | head -1 | sed 's/.*SHA256: *//' || true)
-          echo "签名指纹: $FP"
+               | grep -iE 'SHA-?256' \
+               | grep -oE '([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}' \
+               | head -1 | tr -d ':' | tr 'A-F' 'a-f' || true)
+          PIN=$(python3 -c 'import json;print(json.load(open("signing.json",encoding="utf-8"))["certSha256"].replace(":","").lower())')
+          if [ -z "$FP" ] || [ "$FP" != "$PIN" ]; then
+            echo "::error::CI 签名指纹与 signing.json 不一致：CI=${FP:-读不出} / 期望 $PIN。请把 KEYSTORE_B64 换成与本机 D:/android-local/autoreply.p12 同一把密钥的 base64（KEYSTORE_PASS=autoreply-test-2026），否则手机只会报「签名不一致/应用未安装」。"
+            exit 1
+          fi
+          echo "签名指纹: $FP（与 signing.json 一致）"
           {
             echo "### 签名"
             echo ""
-            echo "- 来源：$( [ -n "${KEYSTORE_B64:-}" ] && echo '仓库 Secrets（固定密钥）' || echo '临时生成（不可覆盖安装）' )"
+            echo "- 来源：仓库 Secrets 固定密钥（已与 signing.json 校准）"
             echo "- SHA256：\`$FP\`"
           } >> "$GITHUB_STEP_SUMMARY"
 

@@ -142,10 +142,13 @@ def main():
         bad("build 没调 keystore_env → validateSigningDebug 会失败（看起来却像编译错）")
 
     kb = fn_body(sh, "keystore_env")
-    if "keytool" in kb and "PKCS12" in kb and "genkeypair" in kb:
-        ok("keystore_env 会生成 PKCS12 密钥")
+    # 2026-12-17：禁止现场新生成密钥（新密钥签出的包手机报「签名不一致」），
+    # 改为固定密钥 + 指纹必须等于 signing.json，缺密钥/指纹不符直接 return 1。
+    if ("缺少本机固定签名密钥" in kb and "apk_signature.py" in kb and "--pinned" in kb
+            and "已拒绝出包" in kb and "genkeypair" not in kb):
+        ok("keystore_env 固定密钥 + signing.json 指纹校验（不现场生成新密钥）")
     else:
-        bad("keystore_env 没真正生成密钥（keytool/genkeypair/PKCS12 缺一）")
+        bad("keystore_env 必须拒绝缺密钥/指纹不符且不再现场生成（否则又多一把签名密钥）")
 
     # 4. install 要装三个包：只装主 App 的话，演示里"切平台"没有第二个平台可切
     inst = fn_body(sh, "cmd_install")

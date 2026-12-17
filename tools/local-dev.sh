@@ -54,25 +54,39 @@ say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
 # 本机固定签名密钥。
 #
-# CI 上没有 KEYSTORE_B64 时是现场造一把临时的，那个包只能装一次；
-# 本地更需要「一直能覆盖安装」—— 否则每改一次都要先卸载，
-# 而卸载会清掉 SharedPreferences（人设、词表、已回复记录全没），
-# 那正好把「跨重启续发」这类要验的东西一起清掉了。
+# 签名必须前后一致，否则每一步都要先卸载 —— 卸载会清掉 SharedPreferences，
+# 用户的人设、词表、已回复记录一起没。
 #
-# 注意：这把密钥和 CI 那把不是同一把，所以本地包和 CI 包互相不能覆盖安装。
-# 换来源装的时候先 adb uninstall。
+# 2026-12-17：以前这里「文件不存在就现场 keytool 生成一把」。这是两把密钥分叉的源头：
+# 新机器/换 ANDROID_LOCAL 就悄悄生成新密钥，签出来的包装不进旧包，手机只报
+# 「签名不一致 / 应用未安装」。现在改成**失败关闭**：
+#   - 密钥不存在 → 直接报错（从签发机拷 autoreply.p12，禁止现场新造）；
+#   - 密钥存在但证书 SHA-256 ≠ signing.json 钉住的指纹 → 直接报错，不签、不编译。
 keystore_env() {
   local ks="$LOCAL/autoreply.p12"
   if [ ! -f "$ks" ]; then
-    say "生成一把本机固定密钥（$ks）"
-    keytool -genkeypair -v -keystore "$ks" -storetype PKCS12 \
-      -alias autoreply -keyalg RSA -keysize 2048 -validity 10000 \
-      -storepass autoreply-test-2026 -keypass autoreply-test-2026 \
-      -dname "CN=AutoReply, OU=Dev, O=AutoReply, L=NA, C=CN" > /dev/null
+    echo "缺少本机固定签名密钥：$ks" >&2
+    echo "请从签发机拷一份 autoreply.p12（证书指纹见 signing.json），禁止现场新生成。" >&2
+    echo "新密钥签出的 APK 无法覆盖安装，手机只会报「签名不一致 / 应用未安装」。" >&2
+    return 1
   fi
   export KEYSTORE_FILE="$ks"
   export KEYSTORE_PASS=autoreply-test-2026
   export KEYSTORE_ALIAS=autoreply
+  local got want
+  got=$(keytool -list -v -keystore "$ks" -storepass "$KEYSTORE_PASS" 2>/dev/null \
+    | grep -iE 'SHA-?256' \
+    | grep -oE '([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}' \
+    | head -1 | tr -d ':' | tr 'A-F' 'a-f')
+  want=$(python "$ROOT/tools/apk_signature.py" --pinned 2>/dev/null || true)
+  if [ -z "$got" ] || [ -z "$want" ] || [ "$got" != "$want" ]; then
+    echo "签名密钥指纹与 signing.json 不一致，已拒绝出包。" >&2
+    echo "  密钥: $ks" >&2
+    echo "  实际: ${got:-读不出}" >&2
+    echo "  期望: ${want:-读不出 signing.json}" >&2
+    echo "换回原密钥（D:/android-local/autoreply.p12）；若确实要轮换，需同步改 signing.json + CI Secrets，并通知全员卸载重装一次。" >&2
+    return 1
+  fi
 }
 
 need_emu() {
