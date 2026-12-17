@@ -2220,15 +2220,27 @@ class CaptureService : AccessibilityService() {
             )
         }
 
-        val usable = installed.mapNotNull { Profiles.forPackage(it) }.filter {
+        val profiles = installed.mapNotNull { Profiles.forPackage(it) }
+        val usable = profiles.filter {
             // 搜索模式的平台（BOSS / 58 同城）不进聊天框、不读旧会话，只走搜索主循环，
             // 所以 `message` 没配（58 目前只配了搜索/详情/投递成功）也算"能跑演示"。
             (it.message.isNotEmpty() || bossSearchPlannedFor(cfg, it.pkg) ||
                 wubaSearchPlannedFor(cfg, it.pkg)) &&
                 !it.clipboardPreferred && !it.readFallback
         }
+        // 每个跑不了的目标平台都给出真正缺的那一步（去哪点哪个开关）。
+        // 2026-12-17 真机：点完插件页「全开」后 BOSS 报「发送键定位不了」、58 报
+        // 「没有一个平台能自动读会话（缺 message 选择器）」—— 都是搜索模式的平台，
+        // 这两句通用话完全指不到真因（「全开」故意不打开 BOSS / 58 整套开关）。
+        val blockedReasons = profiles.filter { p -> usable.none { it.pkg == p.pkg } }
+            .mapNotNull { demoBlockReason(cfg, it) }
+            .distinct()
         if (usable.isEmpty()) {
-            problems.add("没有一个平台能自动读会话（缺 message 选择器，或只支持剪贴板交付）")
+            if (blockedReasons.isNotEmpty()) {
+                blockedReasons.forEach { problems.add(it) }
+            } else {
+                problems.add("没有一个平台能自动读会话（缺 message 选择器，或只支持剪贴板交付）")
+            }
         } else {
             // sendEdgeTap 也算"知道发送键在哪儿" —— 同城的按钮不在树里，
             // 但它量过布局（屏幕右缘那一行）。漏掉这个字段会把同城报成"演示必停"。
@@ -2239,13 +2251,62 @@ class CaptureService : AccessibilityService() {
                     !bossSearchPlannedFor(cfg, it.pkg) && !wubaSearchPlannedFor(cfg, it.pkg)
             }
             if (cannotSend.size == usable.size) {
-                problems.add(
-                    "发送键定位不了：${cannotSend.joinToString("、") { it.label.ifEmpty { it.pkg } }}" +
-                        " 既没配 send，也没配 sendEdgeTap / sendTapOffset —— 演示会在第一步停下"
-                )
+                val sendReasons = cannotSend.mapNotNull { demoBlockReason(cfg, it) }.distinct()
+                if (sendReasons.isNotEmpty() || blockedReasons.isNotEmpty()) {
+                    sendReasons.forEach { problems.add(it) }
+                    blockedReasons.filter { it !in sendReasons }.forEach { problems.add(it) }
+                } else {
+                    problems.add(
+                        "发送键定位不了：${cannotSend.joinToString("、") { it.label.ifEmpty { it.pkg } }}" +
+                            " 既没配 send，也没配 sendEdgeTap / sendTapOffset —— 演示会在第一步停下"
+                    )
+                }
             }
         }
         return problems
+    }
+
+    /**
+     * 某个目标平台为什么跑不了演示 —— 说成"去哪点哪个开关"，别只给通用结论。
+     *
+     * 2026-12-17 真机：用户点了插件页的「全开」仍然提示 58「没有一个平台能自动读会话
+     * （缺 message 选择器）」、BOSS「发送键定位不了：BOSS直聘 既没配 send…」。
+     * 真因是「全开」预设**故意不打开**会替你出手的项（BOSS 直聘 / 58 同城 两组整套开关），
+     * 而那两组不点开时，设置页里连「BOSS / 58 搜索关键词」输入框都不显示。
+     * 通用提示对走搜索主循环的平台（58 压根不读会话、BOSS 的 message 是配好的）
+     * 完全指不到问题，所以逐个平台返回真正缺的那一步。
+     *
+     * 返回 null = 没在这个平台身上查出配置问题（走原来的通用判据）。
+     */
+    private fun demoBlockReason(cfg: AppConfig, profile: PlatformProfile): String? {
+        val pkg = profile.pkg
+        val name = profile.label.ifEmpty { pkg }
+        val feat = when (pkg) {
+            "com.wuba" -> Feature.WUBA_SEARCH
+            "com.hpbr.bosszhipin" -> Feature.BOSS_SEARCH
+            else -> null
+        }
+        if (feat != null) {
+            val planned = if (feat == Feature.WUBA_SEARCH) wubaSearchPlannedFor(cfg, pkg)
+            else bossSearchPlannedFor(cfg, pkg)
+            if (!planned) {
+                return when {
+                    !cfg.feature(feat) ->
+                        "$name：演示走搜索模式，但插件页「$name（整套开关）」还没点开 —— " +
+                            "去 插件页 → $name 点一下整套开关（「全开」预设故意不打开它：它会替你对外出手）"
+                    cfg.bossSearchKeywords.isEmpty() ->
+                        "$name：「${feat.title}」开着，但 设置 →「BOSS / 58 搜索关键词」是空的 —— 先填至少一个关键词"
+                    else -> null
+                }
+            }
+        }
+        if (profile.clipboardPreferred || profile.readFallback) {
+            return "$name 只支持剪贴板交付，演示不会替它读会话"
+        }
+        if (profile.message.isEmpty() && feat == null) {
+            return "$name 没配 message 选择器（profiles.json）"
+        }
+        return null
     }
 
     /**

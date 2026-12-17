@@ -112,7 +112,13 @@ class PluginsActivity : Activity() {
                 if (same) getColor(R.color.chip_on_text) else getColor(R.color.ink_soft),
             ) {
                 Features.applyPreset(this, p)
-                toast("已切到「${p.label}」：${Features.countOn(this)} 项开启")
+                // 「全开」不打开会替你出手的项（BOSS / 58 整套开关、全自动演示）——
+                // 2026-12-17 真机用户点完全开仍跑去 58/BOSS 演示，预检报「缺 message 选择器 /
+                // 发送键定位不了」。toast 里把这条直接说出来，别只靠上面那段说明。
+                val extra = if (p == Features.Preset.ALL) {
+                    "；BOSS 直聘 / 58 同城 整套开关与全自动演示保持原样，要用请在下面单独点开"
+                } else ""
+                toast("已切到「${p.label}」：${Features.countOn(this)} 项开启$extra")
                 render()
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
