@@ -212,6 +212,33 @@ check("signing.json" in wf_src and "certSha256" in wf_src and '"$FP" != "$PIN"' 
 i_prep = wf_src.find("Prepare signing keystore")
 i_build = wf_src.find("Build release APK")
 check(0 < i_prep < i_build, "校验发生在 Build release APK 之前")
+# 2026-12-17 attempt 3：Secret 从剪贴板粘进 CRLF → base64 -d 静默 exit 1，
+# 失败页只剩「日志尾部 / 没有 e: 行」三条连带 annotation。以下守住新诊断。
+i_clean = wf_src.find("B64=$(printf")
+i_dec = wf_src.find('base64 -d > "$RUNNER_TEMP/autoreply.p12"')
+check(i_clean > 0 and i_dec > i_clean, "先剥空白再 base64 解码（CRLF 不再让解码静默失败）")
+check("[:space:]" in wf_src and wf_src.count("[:space:]") >= 2,
+      "KEYSTORE_B64 与 KEYSTORE_PASS 都去掉空白（粘贴带换行/空格不误判）")
+check("*[!A-Za-z0-9+/=]*)" in wf_src and "含 base64 以外的字符" in wf_src
+      and "不是 4 的倍数" in wf_src,
+      "解码前校验字符集与长度（带引号/复制不全报人话）")
+check("if ! printf '%s' \"$B64\" | base64 -d" in wf_src and "base64 解码失败" in wf_src,
+      "base64 解码失败有 ::error:: 诊断（不再只剩 exit code 1）")
+check("if ! KT_OUT=$(keytool -list -v" in wf_src and "密钥打不开" in wf_src
+      and "KEYSTORE_PASS 与 KEYSTORE_B64" in wf_src,
+      "keytool 打不开密钥单独报（区分口令不对与指纹不一致）")
+_ld = (ROOT / "tools/local-dev.sh").read_text(encoding="utf-8")
+_m = re.search(r"^\s*export KEYSTORE_PASS=(\S+)\s*$", _ld, re.M)
+_pw = _m.group(1) if _m else ""
+_cands = set(re.findall(r'KEYSTORE_PASS(?::?-|=| 填 )([A-Za-z0-9-]+)', wf_src))
+check(bool(_pw) and _cands == {_pw},
+      "CI 文案里的口令与 local-dev.sh 一致（不会把用户指到错口令）")
+_pin = json.loads((ROOT / "signing.json").read_text(encoding="utf-8"))
+check(bool(_pw) and _pw in _pin.get("detail", ""),
+      "signing.json 说明里的口令与 local-dev.sh 一致")
+i_fp = wf_src.find('if [ -z "$FP" ] || [ "$FP" != "$PIN" ]')
+i_env = wf_src.find('echo "KEYSTORE_FILE=$RUNNER_TEMP/autoreply.p12" >> "$GITHUB_ENV"')
+check(0 < i_fp < i_env < i_build, "校验通过后才导出 KEYSTORE_FILE/PASS（失败步骤不污染后续 env）")
 readme = (ROOT / "relay/README.md").read_text(encoding="utf-8")
 check("唯一允许的证书指纹钉在仓库根 `signing.json`" in readme and "签名不一致" in readme,
       "README 写明唯一指纹与换密钥同步步骤")

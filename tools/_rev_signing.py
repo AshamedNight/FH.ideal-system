@@ -13,6 +13,11 @@ R7  CI 删掉指纹比对条件：错密钥包照发 Release
 R8  CI 恢复「没 Secret 就临时生成密钥」：每次包签名都不同
 R9  CI 缺 KEYSTORE_B64 的判断被短路：仍会走解密钥失败/兜底路径
 R10 README 不再写明唯一指纹与同步要求：下一个人又混着发
+R11 CI 不清洗 Secret 空白：CRLF 又让 base64 -d 静默失败（只剩 3 条连带 annotation）
+R12 CI 解码失败吞掉 ::error::: 失败页看不出是签名步骤挂了
+R13 CI 口令文案写回错口令：用户照着填又变成 CI=读不出
+R14 CI 吞掉 keytool 密钥打不开的诊断：分不清口令错还是指纹错
+R15 CI 不再查 base64 字符集：粘贴带引号要到后面才笼统报错
 """
 import json
 import os
@@ -49,6 +54,10 @@ def current_apk():
 
 
 APK = current_apk()
+
+_ld_src = open(os.path.join(ROOT, "tools/local-dev.sh"), encoding="utf-8").read()
+_PW = [l.split("=", 1)[1].strip() for l in _ld_src.splitlines()
+       if l.strip().startswith("export KEYSTORE_PASS=")][0]
 
 CASES = [
     ("R1 signing.json 指纹被改",
@@ -99,9 +108,9 @@ CASES = [
 
     ("R8 CI 恢复临时生成密钥",
      WF,
-     '          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/autoreply.p12"',
+     "          if ! printf '%s' \"$B64\" | base64 -d > \"$RUNNER_TEMP/autoreply.p12\" 2>\"$RUNNER_TEMP/b64.err\"; then",
      '          keytool -genkeypair -keystore "$RUNNER_TEMP/autoreply.p12" -storepass "$PASS" -alias autoreply\n'
-     '          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/autoreply.p12"'),
+     "          if ! printf '%s' \"$B64\" | base64 -d > \"$RUNNER_TEMP/autoreply.p12\" 2>\"$RUNNER_TEMP/b64.err\"; then"),
 
     ("R9 CI 短路缺 Secret 判断",
      WF,
@@ -112,6 +121,32 @@ CASES = [
      RM,
      "  唯一允许的证书指纹钉在仓库根 `signing.json`；本机 `local-dev.sh`、`publish`、CI",
      "  签名随便，能用就行；本机 `local-dev.sh`、`publish`、CI"),
+
+    ("R11 CI 不清洗 Secret 空白",
+     WF,
+     '          B64=$(printf \'%s\' "$KEYSTORE_B64" | tr -d \'[:space:]\')',
+     '          B64="$KEYSTORE_B64"'),
+
+    ("R12 CI 解码失败吞掉 ::error:: 诊断",
+     WF,
+     '            echo "::error::KEYSTORE_B64 base64 解码失败：',
+     '            echo "继续：'),
+
+    ("R13 CI 口令文案写回错口令",
+     WF,
+     'KEYSTORE_PASS 填 ' + _PW,
+     'KEYSTORE_PASS 填 wrong-pass'),
+
+
+    ("R14 CI 吞掉 keytool 密钥打不开的诊断",
+     WF,
+     '          if ! KT_OUT=$(keytool -list -v -keystore "$RUNNER_TEMP/autoreply.p12" -storepass "$PASS" 2>&1); then',
+     '          KT_OUT=$(keytool -list -v -keystore "$RUNNER_TEMP/autoreply.p12" -storepass "$PASS" 2>/dev/null || true)'),
+
+    ("R15 CI 不再查 base64 字符集",
+     WF,
+     '            *[!A-Za-z0-9+/=]*)',
+     '            *anything*)'),
 ]
 
 

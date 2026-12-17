@@ -82,32 +82,72 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
         run: |
           set -euo pipefail
-          PASS="${KEYSTORE_PASS:-autoreply-test-2026}"
+          PASS=$(printf '%s' "${KEYSTORE_PASS:-autoreply-test-2026}" | tr -d '[:space:]')
+          PASS="${PASS:-autoreply-test-2026}"
           if [ -z "${KEYSTORE_B64:-}" ]; then
             echo "::error::未配置 KEYSTORE_B64：禁止用临时密钥出包（签出的包手机不能覆盖安装）。请把本机 D:/android-local/autoreply.p12 的 base64 填进仓库 Secret KEYSTORE_B64，KEYSTORE_PASS 填 autoreply-test-2026。"
             exit 1
           fi
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/autoreply.p12"
-          echo "使用仓库 Secrets 里的固定密钥"
 
-          echo "KEYSTORE_FILE=$RUNNER_TEMP/autoreply.p12" >> "$GITHUB_ENV"
-          echo "KEYSTORE_PASS=$PASS" >> "$GITHUB_ENV"
+          # 2026-12-17 attempt 3 的教训：Secret 是手工从 _signing/autoreply-local.b64 复制的，
+          # 网页输入框/Windows 剪贴板常带进换行、CR、空格。老写法
+          # `echo "$KEYSTORE_B64" | base64 -d` 遇到 CR 直接 invalid input 退出，
+          # 却没有 ::error:: 输出 → 失败页只剩「日志尾部 / 没有 e: 行」三条连带 annotation，
+          # 看起来像 Gradle 编译失败，其实 Build 步骤根本没跑（被 skip 了）。
+          # 处理：先剥掉所有空白，再查字符集与长度，解码失败必须大声报错。
+          B64=$(printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]')
+          if [ -z "$B64" ]; then
+            echo "::error::KEYSTORE_B64 去掉空白后为空。请重新复制 _signing/autoreply-local.b64 全文到仓库 Secret。"
+            exit 1
+          fi
+          case "$B64" in
+            *[!A-Za-z0-9+/=]*)
+              echo "::error::KEYSTORE_B64 含 base64 以外的字符（粘贴时带进了引号、说明或命令？）。请只把 _signing/autoreply-local.b64 的全文粘贴进去（应为 3604 字符）。"
+              exit 1
+              ;;
+          esac
+          if [ $(( ${#B64} % 4 )) -ne 0 ]; then
+            echo "::error::KEYSTORE_B64 长度 ${#B64} 不是 4 的倍数（复制不全？）。请重新复制 _signing/autoreply-local.b64 全文（应为 3604 字符）。"
+            exit 1
+          fi
+          if ! printf '%s' "$B64" | base64 -d > "$RUNNER_TEMP/autoreply.p12" 2>"$RUNNER_TEMP/b64.err"; then
+            echo "::error::KEYSTORE_B64 base64 解码失败：$(tr '\r\n' '  ' < "$RUNNER_TEMP/b64.err" | head -c 300)。请重新复制 _signing/autoreply-local.b64 全文。"
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/autoreply.p12" ]; then
+            echo "::error::KEYSTORE_B64 解出来是空文件。请重新复制 _signing/autoreply-local.b64 全文。"
+            exit 1
+          fi
+          echo "使用仓库 Secrets 里的固定密钥（base64 ${#B64} 字符）"
 
           # 输出签名指纹，写进 Step Summary。
           #
           # 为什么值得单独做一步：签名不一致时，手机只会说"已安装"然后失败，
           # 报错信息完全不提签名。有了指纹，每次构建都能和上一次对比 ——
           # 一致说明能覆盖安装，不一致一眼看出是哪次开始变的。
-          FP=$(keytool -list -v -keystore "$RUNNER_TEMP/autoreply.p12" \
-                 -storepass "$PASS" 2>/dev/null \
+          # keytool 打不开密钥（口令不对 / p12 损坏）要单独报：否则 FP 为空，
+          # 只会笼统说「指纹不一致 CI=读不出」，看不出是密码错了。
+          if ! KT_OUT=$(keytool -list -v -keystore "$RUNNER_TEMP/autoreply.p12" -storepass "$PASS" 2>&1); then
+            echo "::error::密钥打不开：KEYSTORE_PASS 与 KEYSTORE_B64 解出的 p12 不匹配（或 p12 损坏）。keytool: $(printf '%s' "$KT_OUT" | tr '\r\n' '  ' | head -c 300)。本机口令是 autoreply-test-2026，请把仓库 Secret KEYSTORE_PASS 设为它。"
+            exit 1
+          fi
+          FP=$(printf '%s' "$KT_OUT" \
                | grep -iE 'SHA-?256' \
                | grep -oE '([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}' \
                | head -1 | tr -d ':' | tr 'A-F' 'a-f' || true)
-          PIN=$(python3 -c 'import json;print(json.load(open("signing.json",encoding="utf-8"))["certSha256"].replace(":","").lower())')
+          PIN=$(python3 -c 'import json;print(json.load(open("signing.json",encoding="utf-8"))["certSha256"].replace(":","").lower())' 2>/dev/null || true)
+          if [ -z "$PIN" ]; then
+            echo "::error::读不到 signing.json 的 certSha256，无法校准签名指纹。"
+            exit 1
+          fi
           if [ -z "$FP" ] || [ "$FP" != "$PIN" ]; then
             echo "::error::CI 签名指纹与 signing.json 不一致：CI=${FP:-读不出} / 期望 $PIN。请把 KEYSTORE_B64 换成与本机 D:/android-local/autoreply.p12 同一把密钥的 base64（KEYSTORE_PASS=autoreply-test-2026），否则手机只会报「签名不一致/应用未安装」。"
             exit 1
           fi
+          # 校验都过了才导出给后面的步骤
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/autoreply.p12" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASS=$PASS" >> "$GITHUB_ENV"
+          echo "KEYSTORE_ALIAS=autoreply" >> "$GITHUB_ENV"
           echo "签名指纹: $FP（与 signing.json 一致）"
           {
             echo "### 签名"

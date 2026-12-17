@@ -154,6 +154,6 @@
 
 ## 签名指纹唯一（2026-12-17）
 
-- 两把密钥混发 = 手机只报「签名不一致/应用未安装」。唯一指纹在根 `signing.json`；本机 key 是 `D:/android-local/autoreply.p12`（7907d466…，口令 autoreply-test-2026），CI 必须把 GitHub Secret `KEYSTORE_B64/KEYSTORE_PASS` 对齐同一把。
+- 两把密钥混发 = 手机只报「签名不一致/应用未安装」。唯一指纹在根 `signing.json`；本机 key 是 `D:/android-local/autoreply.p12`（7907d466…，口令以 `tools/local-dev.sh` 的 `KEYSTORE_PASS` 为唯一真相），CI 必须把 GitHub Secret `KEYSTORE_B64/KEYSTORE_PASS` 对齐同一把。
 - `tools/apk_signature.py` 纯标准库解析 APK Signing Block v2/v3 证书 SHA256；`publish` 先 `verify_apk_signature` 再拷贝；`local-dev.sh` 缺密钥/指纹不符直接拒绝不再现场 genkeypair；CI 指纹≠signing.json exit 1。
 - 判据 `verify_signing.py` / `_rev_signing.py`（precheck 85）；换密钥必须三处同步并全员卸载重装一次。
