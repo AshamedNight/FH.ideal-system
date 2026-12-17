@@ -8,6 +8,8 @@
      且把这两个变量传给 gradle —— 否则 APK 又恒为 code=100；
   4. update.json 的 code/name 与 version.json 一致（防止再手动改元数据造成
      「元数据 213 / APK 100」的分裂）。
+  5. CI 也读 version.json（不再拿 github.run_number 当 app 版本号，否则
+     「CI 217 < 线上 219」出来的包手机不当它是更新）。
 
 注意：这里查的是"真接线"不是"名字出现"。剥注释后再查，避开 verify 脚本 reads 注释的老坑。
 """
@@ -137,6 +139,33 @@ check('code=code' in av_src and 'name=name' in av_src and 'UPDATE_JSON' in av_sr
       "publish 用同一 code/name 写 update.json")
 check("APP_VERSION_CODE" in av_src and "APP_VERSION" in av_src,
       "--env 输出 APP_VERSION/APP_VERSION_CODE 两个变量")
+
+# ---------------------------------------------------------------------------
+print("[6] CI 版本号同源：读 version.json，不用 github.run_number")
+# ---------------------------------------------------------------------------
+# 2026-12-17 发现：本地 publish 的 #219 与 CI 第 217 次运行出的 0.1.0-dev.217
+# 各说各话 —— CI 把工作流运行次数当 app 版本号，出来的包 versionCode 比线上小，
+# 手机不当它是更新，GitHub Release latest 反而成了降级包。
+wf_path = ROOT / ".github/workflows/build.yml"
+wf_src = wf_path.read_text(encoding="utf-8") if wf_path.exists() else ""
+wf_code = "\n".join(l for l in wf_src.splitlines() if not l.lstrip().startswith("#"))
+check("Resolve version" in wf_code and "tools/app_version.py --env" in wf_code,
+      "CI 有 Resolve version 步骤，用 app_version.py --env 读 version.json")
+check('echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"' in wf_code
+      and 'echo "APP_VERSION_CODE=$APP_VERSION_CODE" >> "$GITHUB_ENV"' in wf_code,
+      "CI 把 APP_VERSION / APP_VERSION_CODE 写进 GITHUB_ENV 传给后面步骤")
+check("github.run_number" not in wf_code,
+      "CI 不再把 github.run_number 当版本号（否则 CI 217 会小于线上 219）")
+check(re.search(r"APP_VERSION(?:_CODE)?\s*:\s*\$", wf_code) is None,
+      "Build 步骤不再用 workflow 表达式覆盖 APP_VERSION / APP_VERSION_CODE")
+check('CODE="${APP_VERSION_CODE:' in wf_code,
+      "Generate update.json 的 code 取 APP_VERSION_CODE（与 version.json 同源）")
+if "Resolve version" in wf_code and "Build release APK" in wf_code:
+    check(wf_code.find("Resolve version") < wf_code.find("Build release APK"),
+          "Resolve version 排在 Build release APK 之前（GITHUB_ENV 才看得到）")
+if "Resolve version" in wf_code and "Generate update.json" in wf_code:
+    check(wf_code.find("Resolve version") < wf_code.find("Generate update.json"),
+          "Resolve version 排在 Generate update.json 之前")
 
 print()
 if fails:

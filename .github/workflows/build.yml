@@ -38,6 +38,18 @@ jobs:
       # 而这几处一改，出包照样"成功"、产物却不完整 —— 不值得为一条警告冒这个险。
       - uses: actions/checkout@v5
 
+      # 版本号的唯一真相是仓库根的 version.json（tools/app_version.py --env）。
+      # 原来 CI 直接把 github.run_number 当版本：本地 publish 到 #219 了，CI 第 217 次
+      # 运行出的包却是 0.1.0-dev.217 / versionCode 217 —— 比线上还小，手机不当它是更新，
+      # GitHub Release 的 latest 反而成了降级包。现在只剩 version.json 一处真相。
+      - name: Resolve version (version.json)
+        run: |
+          set -euo pipefail
+          eval "$(python3 tools/app_version.py --env)"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=$APP_VERSION_CODE" >> "$GITHUB_ENV"
+          echo "版本：$APP_VERSION（code=$APP_VERSION_CODE，来自 version.json）"
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -157,14 +169,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build release APK
-        env:
-          # 打 tag 出正式包时用 tag 名；平时每次构建都带 run_number。
-          # run_number 必须进 versionName —— 否则手机上几个包版本号长得一样，
-          # 装完分不清哪个是新的。
-          APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('0.1.0-dev.{0}', github.run_number) }}
-          # versionCode 单调递增是关键：相同 versionCode 的包，系统只提示
-          # 「已安装相同版本」而不当作升级，用户会以为装不上。
-          APP_VERSION_CODE: ${{ github.run_number }}
+        # 版本号取自 Resolve version 写进 GITHUB_ENV 的 APP_VERSION / APP_VERSION_CODE
+        # （来自 version.json）。不再用 github.run_number：那是工作流运行次数，
+        # 和 app 版本号完全是两套数字，混着用就会出「CI 217 < 线上 219」。
         # 出 release 而不是 debug：debug 包带 android:debuggable，
         # 别人装上等于给了一个可挂调试器的进程，也没必要。release 更小、
         # 更接近"正常应用"。混淆是关的（isMinifyEnabled = false），
@@ -173,11 +180,6 @@ jobs:
         # tee 存一份日志，供失败时提取错误；pipefail 保证 gradle 退出码不被管道吞掉。
         run: |
           set -o pipefail
-          # 把版本号导出给后面的步骤用（update.json 里那个 name）。
-          # 不让 Generate update.json 自己再算一遍：两处表达式会漂，
-          # 而漂出来的症状是"设备说 0.1.0-dev.41，Release 页面写 0.1.0-dev.42"——
-          # 排在后面才发现，而且看起来像设备端读错了。
-          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           gradle :app:assembleRelease :mockplatform:assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/build.log
 
       # 应用内更新的元数据（2026-12-13）。
@@ -195,8 +197,8 @@ jobs:
           set -euo pipefail
           APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           NAME=$(basename "$APK")
-          CODE="${{ github.run_number }}"
-          # 版本名取自 Build 那一步导出的 APP_VERSION（见那里的注释）。
+          CODE="${APP_VERSION_CODE:?APP_VERSION_CODE 未注入：Resolve version 步骤没跑？}"
+          # 版本名取自 Resolve version 写进 GITHUB_ENV 的 APP_VERSION（version.json 单一真相）。
           # 兜底写死一个也不会错的形状：宁可名字难看，也不要空字符串 ——
           # 空 name 在设备上显示成"code 123"，用户很难确认自己装的是哪一版。
           VER="${APP_VERSION:-0.1.0-dev.$CODE}"

@@ -157,3 +157,8 @@
 - 两把密钥混发 = 手机只报「签名不一致/应用未安装」。唯一指纹在根 `signing.json`；本机 key 是 `D:/android-local/autoreply.p12`（7907d466…，口令以 `tools/local-dev.sh` 的 `KEYSTORE_PASS` 为唯一真相），CI 必须把 GitHub Secret `KEYSTORE_B64/KEYSTORE_PASS` 对齐同一把。
 - `tools/apk_signature.py` 纯标准库解析 APK Signing Block v2/v3 证书 SHA256；`publish` 先 `verify_apk_signature` 再拷贝；`local-dev.sh` 缺密钥/指纹不符直接拒绝不再现场 genkeypair；CI 指纹≠signing.json exit 1。
 - 判据 `verify_signing.py` / `_rev_signing.py`（precheck 85）；换密钥必须三处同步并全员卸载重装一次。
+
+## 版本号单一真相（含 CI，2026-12-17）
+
+- `version.json` 是 app 版本号唯一真相：本地 `local-dev.sh build` 与 CI `Resolve version` 步骤都用 `python3 tools/app_version.py --env` 注入 APP_VERSION / APP_VERSION_CODE；**CI 不能再用 `github.run_number` 当版本号**（运行编号与 app 版本是两套数字，实测 CI #217 < 线上 #219，产物被手机当旧包、Release latest 成降级包）。
+- `generate update.json` 的 code 取 `$APP_VERSION_CODE`；`tools/verify_app_version.py` 第 [6] 节守这条，反向脚本 `tools/_rev_app_version.py`。
