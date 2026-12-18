@@ -47,6 +47,9 @@ SAMPLES = {
     "dumps/欢友聊天页.txt": "com.pangdaishu.huanyou",
     "dumps/欢友聊天页-有字.txt": "com.pangdaishu.huanyou",
     "dumps/欢友消息列表.txt": "com.pangdaishu.huanyou",
+    # Soul 只放聊天页：消息列表页的行对无障碍不可见（没有 listItem 可配），
+    # verify_dump_profile 在列表页上判不了「能托管」，不进 SAMPLES。
+    "dumps/soul聊天页-有消息.txt": "cn.soulapp.android",
 }
 
 # 列表页 / 聊天页配对：用来反证 `listItem` 只在列表页命中。

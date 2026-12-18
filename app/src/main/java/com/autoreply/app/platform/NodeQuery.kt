@@ -27,7 +27,11 @@ object NodeQuery {
     private var lastScrollAt = 0L
 
 
-    private const val MAX_DEPTH = 24
+    // 24 不够：2026-12-18 接 Soul 时，假平台按真机 dump 重建的聊天页里
+    // #et_sendmessage 在实际无障碍树里是第 25 层（DecorView + 页容器比 dump 多几层），
+    // firstEditable 遍历不到它 → 明明屏幕上有输入框却报「找不到可写入的输入框」。
+    // 真机树也常有 25+ 层（嵌套 Compose/Skin 容器），放宽到 32。
+    private const val MAX_DEPTH = 32
 
     /**
      * 深度优先遍历。最多下探 [maxDepth] 层，防止极端页面把栈打爆。

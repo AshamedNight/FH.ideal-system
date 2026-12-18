@@ -211,12 +211,33 @@ class MainActivity : Activity() {
         if (intent?.hasExtra("coolTest") == true) {
             prefs().edit().putLong("cool_test_ms", coolTestMs).apply()
         }
+        // 场景重建用的是 dump 的**绝对屏幕坐标**（Soul 聊天页输入框在 y=2093~2183）。
+        // 默认主题的 ActionBar + 状态栏会把整屏往下顶约 300px，输入框直接被顶出屏幕、
+        // 无障碍树里也就没有它（主 App 报「找不到可写入的输入框」）。Soul 场景单独去标题全屏。
+        if (Skin.SCENE_ASSET == "cn_soulapp_android") {
+            requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+            window.setFlags(
+                android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN,
+            )
+            // 目标是让内容区从 (0,0) 开始、铺满整屏：场景坐标就是 dump 的绝对屏幕坐标。
+            // 只加 FLAG_FULLSCREEN 不够：targetSdk 34 仍会给内容区留状态栏/挖孔 inset，
+            // 整屏被往下推 136px，输入框（y=2093~2183）掉到容器外被裁 → 无障碍树里没有它。
+            window.setDecorFitsSystemWindows(false)
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         setContentView(buildUi())
         load()
         if (convs.isEmpty()) seed()
         if (openIndex !in convs.indices) openIndex = -1
         renderAll()
         if (openIndex >= 0) openChat(openIndex) else openList()
+        // `am start --ez scene true`：直接把「按真实 dump 重建」的场景层打开，
+        // 省一次长按标题（场景层开启后标题 GONE，只能长按场景退出来）。
+        if (intent?.getBooleanExtra("scene", false) == true && !sceneOn) toggleScene()
     }
 
     override fun onPause() {

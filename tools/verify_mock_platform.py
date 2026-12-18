@@ -154,7 +154,13 @@ def main():
             bad("profiles.json 里缺 %s —— App 认不出这个平台，表现是「读不到任何消息」" % pkg)
 
     # 3. profiles 里的 viewId 值必须在 ids.xml 里有定义
+    #    场景层从 dump 生成的 id 落在 ids_gen.xml（mock_from_dump.py --write 的产物），
+    #    同样是本包资源，一起算数 —— 只认 ids.xml 会把 Soul 场景的 93 个真实 id 全判成「没定义」。
     ids_defined = set(re.findall(r'<item\s+name="([A-Za-z_]\w*)"\s+type="id"', ids_text))
+    ids_gen_path = os.path.join(MOCK, "src/main/res/values/ids_gen.xml")
+    if os.path.exists(ids_gen_path):
+        ids_defined |= set(re.findall(r'<item\s+name="([A-Za-z_]\w*)"\s+type="id"',
+                                      read(ids_gen_path)))
     if not ids_defined:
         bad("ids.xml 里一个 id 都没有 —— 源码里 R.id.xxx 会编译失败，但先记一条")
     for pkg in sorted(flavor_pkgs.values()):
@@ -170,8 +176,14 @@ def main():
     if not fail:
         ok("profiles.json 引用的 viewId 全部在 ids.xml 里有定义")
 
-    # 每段都必须有 nextUnread：没有它演示只能在同一个会话里打转
+    # 每段都必须有 nextUnread：没有它演示只能在同一个会话里打转。
+    # 例外：Soul 的消息列表页（#recycler_view 的行只暴露空 ViewGroup，昵称/最后一条/红点
+    # 全对无障碍不可见，见 dumps/soul消息列表.txt）没法挑未读会话 —— 它没有 nextUnread
+    # 是平台能力缺失，不是忘了配；主 App 的演示不会拿它当目标平台。
+    NO_NEXT_UNREAD_OK = {"cn.soulapp.android"}
     for pkg in sorted(flavor_pkgs.values()):
+        if pkg in NO_NEXT_UNREAD_OK:
+            continue
         if not (profiles.get(pkg) or {}).get("nextUnread"):
             bad("%s 没有 nextUnread —— 演示永远切不到下一个会话" % pkg)
 

@@ -29,6 +29,7 @@
 - **每个平台必须自己抓列表页**：同城/欢友同源 SDK，聊天页 11 个 id 全同名（连 `fl_bannner` 双 n 都一致），但列表行容器不同（`ll_root_view` vs `cl_content`）。照抄的症状是「列表 39 条、6 红点，程序说没有未读」——不报错、不崩、日志不红。
 - `verify_platform_profiles.py`（precheck 51）专防「只写一半」：listItem 列表页 ≥1 行、聊天页 0 行（两头夹）。别拿 `verify_dump_profile` 的「页面类型」当判据 —— 它只在没有输入框时才走列表页分支，聊天页那半段恒绿。
 - 新字段进 profiles.json 必须同时加 Selector 解析 + verify 判据（查函数体）。`listItem` 曾「写了但没解析」。
+- **Soul（cn.soulapp.android，2026-12-18）**：聊天页 `#list_conversation` / `#tv_content` / `#tv_title` / `#et_sendmessage` 全可读可写；**空框 `text` 就是占位文案**（「对话由AI生成，非Soul立场」等）→ 必须配 `inputPlaceholder`；**消息列表页的行只暴露空 ViewGroup**（`#content_layout`/`#swipe_msg_header`，昵称/红点/未读全不可见）→ 不配 `listItem`/`listUnread`/`nextUnread`，列表页挑不了未读会话，只能手动点进会话后用界面触发/连点/演示。`NodeDumper` 带 `desc="..."` 的行解析别漏（`verify_dump_profile.py` 已补）。`NodeQuery.MAX_DEPTH=32`（假场景里输入框在第 25 层）。
 
 ## 位置判据（发送键 / 有没有字）
 

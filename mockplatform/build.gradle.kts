@@ -40,6 +40,14 @@ android {
             applicationId = "com.mock.chat.b"
             resValue("string", "app_name", "假平台B")
         }
+        // C：Soul（真实 dump 重建场景）—— 用真平台的包名，这样主 App 的
+        //    cn.soulapp.android profile 能直接在这台假 Soul 上跑通读消息/填草稿。
+        //    只用于本机验证（不登记进 local-dev 的默认安装列表）。
+        create("chatSoul") {
+            dimension = "plat"
+            applicationId = "cn.soulapp.android"
+            resValue("string", "app_name", "假Soul")
+        }
     }
 
     compileOptions {

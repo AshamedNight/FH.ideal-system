@@ -7,6 +7,7 @@ Q1  <queries> 漏掉 BOSS（真机踩到的原样）
 Q2  <queries> 漏掉欢友（历史上另一个漏网平台）
 Q3  去掉 MAIN + LAUNCHER 兜底（手填的非 profiles 包名打不开）
 Q4  整个 <queries> 块删掉（所有平台都看不见）
+Q5  <queries> 漏掉 Soul（2026-12-18 新接的平台）
 """
 import os
 import re
@@ -36,6 +37,9 @@ CASES = [
     ("Q4 整个 <queries> 块删掉（所有平台都看不见）",
      None,
      "remove_queries"),
+    ("Q5 <queries> 漏掉 Soul（2026-12-18 新接平台）",
+     '        <!-- Soul -->\n        <package android:name="cn.soulapp.android" />\n',
+     ""),
 ]
 
 

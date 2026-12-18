@@ -279,6 +279,7 @@ python tools/mock_from_dump.py dump.txt --write
 | 同城夜聊 | ✅ | ✅ | 输入框对无障碍不可见（全树 0 个可编辑节点），需启用「简输入」；**语音是主形态**：对方语音的正文在 `#tv_audio_to_text`，和文字气泡 `#tv_content` 一起用 `viewIdIn` 收，否则只能读到自己的话。**「来自缘分小助手」这类平台代发招呼会读成一句招呼**（`fromAssistant`，走开场白 /「刚看到」），不再当系统提示整条丢掉 —— 新会话的入口几乎全是它，丢掉等于永远「没读到消息」。**从列表进入未读会话已配好**（`listItem=#ll_root_view`、`listUnread=#tv_unread_count`、`listName=#tv_nickname`）：聊天页没有「下一个未读」时，演示会按一次返回、回到列表点带红点那行（点行右侧 62%，避开头像与时间列）。**注意 `#tv_unread_count` 是同一个 id 的两种含义** —— 列表页是每行红点、聊天页是顶栏总未读，靠「是否在 `listItem` 里」区分；同理 `pageHint` 里的 `#recyclerview` 列表页也有，不能拿它当聊天页判据 |
 | 他趣 | 节点树摘掉，靠通知 / 剪贴板 | ✅ 输入法通道（点一下输入框） | 2026-11-25 复抓仍是 1 个节点：`readFallback` 读降级（通知攒 6 条 / 用户复制），写侧走输入法 `commitText`，写不进去才落剪贴板；连点用不了（读不到会话列表，也没有「下一个未读」） |
 | 爱聊（com.mosheng） | ✅ | ✅ | 真机 dump 确认全可读：对方 `#left_iv_text`、我方 `#right_iv_text`（旧版 `#right_tv`）、输入框 `#editText` 可编辑，还自带 `#unread_msg_view`「下一个未读」→ 连点可用 |
+| Soul（cn.soulapp.android） | ✅（聊天页） | ✅ | 2026-12-18 接入（4 份真机 dump）：聊天页消息容器 `#list_conversation`、正文 `#tv_content`、昵称 `#tv_title`、输入框 `#et_sendmessage`（空框时 text 直接是占位文案「对话由AI生成，非Soul立场」/「文明聊天，友善交友~」，已配 `inputPlaceholder`，不配会被当成已有草稿永不填）。**消息列表页的行只暴露空 ViewGroup**（`#content_layout`/`#swipe_msg_header`，昵称/最后一条/红点全不可见）→ 不配 `listItem`/`listUnread`/`nextUnread`，列表页挑不了未读会话：手动点进会话后，界面触发自动回复、连点、演示都可用；列表页本身不认作聊天页 |
 | 抖音 | ⚠️ 未验证 | ⚠️ 未验证 | 选择器已配好，等实测 |
 
 ### 剪贴板交付（抓不到页面的平台怎么用）

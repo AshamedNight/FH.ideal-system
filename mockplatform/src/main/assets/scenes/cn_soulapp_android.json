@@ -1,0 +1,1189 @@
+{
+ "_note": "由 tools/mock_from_dump.py 从 nodedumper 格式的 dump 生成，别手改。",
+ "pkg": "cn.soulapp.android",
+ "label": "Soul",
+ "source": "nodedumper",
+ "nodes": [
+  {
+   "d": 0,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    0,
+    1080,
+    2373
+   ]
+  },
+  {
+   "d": 1,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    0,
+    1080,
+    2373
+   ],
+   "id": "swipe",
+   "noimp": true
+  },
+  {
+   "d": 2,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "noimp": true
+  },
+  {
+   "d": 3,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "noimp": true
+  },
+  {
+   "d": 4,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "id": "action_bar_root",
+   "noimp": true
+  },
+  {
+   "d": 5,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "id": "content",
+   "noimp": true
+  },
+  {
+   "d": 6,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "noimp": true
+  },
+  {
+   "d": 7,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "id": "flContent",
+   "noimp": true
+  },
+  {
+   "d": 8,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "id": "fl_root_view",
+   "noimp": true
+  },
+  {
+   "d": 9,
+   "cls": "View",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "id": "view_bg",
+   "noimp": true
+  },
+  {
+   "d": 9,
+   "cls": "ViewPager",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "id": "c_ct_viewpager"
+  },
+  {
+   "d": 10,
+   "cls": "RelativeLayout",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "id": "root_contentview",
+   "noimp": true
+  },
+  {
+   "d": 11,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "id": "fl_chat_card_content",
+   "noimp": true
+  },
+  {
+   "d": 11,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    0,
+    1080,
+    2241
+   ],
+   "id": "pb_light_interaction",
+   "noimp": true
+  },
+  {
+   "d": 11,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    0,
+    1080,
+    289
+   ],
+   "id": "navigation_bar",
+   "noimp": true
+  },
+  {
+   "d": 12,
+   "cls": "FrameLayout",
+   "box": [
+    30,
+    152,
+    138,
+    257
+   ],
+   "id": "text_new_message",
+   "noimp": true
+  },
+  {
+   "d": 13,
+   "cls": "FrameLayout",
+   "box": [
+    30,
+    152,
+    138,
+    257
+   ],
+   "noimp": true
+  },
+  {
+   "d": 14,
+   "cls": "TextView",
+   "box": [
+    30,
+    152,
+    138,
+    257
+   ],
+   "id": "red_text",
+   "text": "1"
+  },
+  {
+   "d": 12,
+   "cls": "ImageButton",
+   "box": [
+    30,
+    160,
+    120,
+    250
+   ],
+   "id": "item_left_back",
+   "desc": "返回",
+   "click": true
+  },
+  {
+   "d": 12,
+   "cls": "LinearLayout",
+   "box": [
+    157,
+    176,
+    785,
+    233
+   ],
+   "id": "c_ct_chat_title_info",
+   "noimp": true
+  },
+  {
+   "d": 13,
+   "cls": "ViewGroup",
+   "box": [
+    157,
+    176,
+    785,
+    233
+   ],
+   "id": "layout_title_info_bg",
+   "noimp": true
+  },
+  {
+   "d": 14,
+   "cls": "TextView",
+   "box": [
+    157,
+    176,
+    283,
+    233
+   ],
+   "id": "tv_title",
+   "text": "示例用户"
+  },
+  {
+   "d": 14,
+   "cls": "FrameLayout",
+   "box": [
+    295,
+    178,
+    463,
+    232
+   ],
+   "id": "fl_vip_flag",
+   "noimp": true
+  },
+  {
+   "d": 15,
+   "cls": "TextView",
+   "box": [
+    295,
+    178,
+    463,
+    232
+   ],
+   "id": "tv_ai_flag",
+   "text": "智能甄选"
+  },
+  {
+   "d": 14,
+   "cls": "TextView",
+   "box": [
+    475,
+    187,
+    535,
+    222
+   ],
+   "id": "tv_online_label",
+   "text": "在线",
+   "click": true
+  },
+  {
+   "d": 12,
+   "cls": "TextView",
+   "box": [
+    810,
+    169,
+    960,
+    241
+   ],
+   "id": "chat_follow_btn",
+   "text": "关注",
+   "click": true
+  },
+  {
+   "d": 12,
+   "cls": "ImageButton",
+   "box": [
+    960,
+    160,
+    1050,
+    250
+   ],
+   "id": "chat_convsation_more",
+   "desc": "聊天设置",
+   "click": true
+  },
+  {
+   "d": 11,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    120,
+    1080,
+    2241
+   ],
+   "id": "rel_main"
+  },
+  {
+   "d": 12,
+   "cls": "RelativeLayout",
+   "box": [
+    0,
+    120,
+    1080,
+    2241
+   ],
+   "id": "root",
+   "noimp": true
+  },
+  {
+   "d": 13,
+   "cls": "ImageView",
+   "box": [
+    0,
+    120,
+    1080,
+    2241
+   ],
+   "id": "bgIv",
+   "noimp": true
+  },
+  {
+   "d": 12,
+   "cls": "RelativeLayout",
+   "box": [
+    0,
+    120,
+    1080,
+    2241
+   ],
+   "noimp": true
+  },
+  {
+   "d": 13,
+   "cls": "ViewGroup",
+   "box": [
+    870,
+    120,
+    1032,
+    537
+   ],
+   "id": "layout_heart",
+   "noimp": true
+  },
+  {
+   "d": 12,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    289,
+    1080,
+    2241
+   ],
+   "id": "refresh_conversation",
+   "noimp": true
+  },
+  {
+   "d": 13,
+   "cls": "FrameLayout",
+   "box": [
+    0,
+    289,
+    1080,
+    2116
+   ],
+   "noimp": true
+  },
+  {
+   "d": 14,
+   "cls": "RecyclerView",
+   "box": [
+    0,
+    289,
+    1080,
+    2116
+   ],
+   "id": "list_conversation"
+  },
+  {
+   "d": 15,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    289,
+    1080,
+    744
+   ],
+   "id": "item_root",
+   "click": true
+  },
+  {
+   "d": 16,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    289,
+    1080,
+    744
+   ],
+   "id": "layout_content",
+   "noimp": true
+  },
+  {
+   "d": 17,
+   "cls": "FrameLayout",
+   "box": [
+    15,
+    312,
+    192,
+    489
+   ],
+   "id": "chat_avatar",
+   "click": true
+  },
+  {
+   "d": 18,
+   "cls": "FrameLayout",
+   "box": [
+    15,
+    312,
+    192,
+    489
+   ],
+   "noimp": true
+  },
+  {
+   "d": 19,
+   "cls": "ImageView",
+   "box": [
+    15,
+    312,
+    192,
+    489
+   ],
+   "id": "avatar",
+   "desc": "头像"
+  },
+  {
+   "d": 17,
+   "cls": "FrameLayout",
+   "box": [
+    204,
+    312,
+    915,
+    720
+   ],
+   "id": "container",
+   "click": true
+  },
+  {
+   "d": 18,
+   "cls": "ViewGroup",
+   "box": [
+    204,
+    336,
+    915,
+    696
+   ],
+   "id": "ll_item_content",
+   "noimp": true
+  },
+  {
+   "d": 19,
+   "cls": "TextView",
+   "box": [
+    204,
+    360,
+    915,
+    642
+   ],
+   "id": "tv_content",
+   "text": "刚下班到家，今天有点累但心情还不错。先歇一会儿，等会儿再慢慢聊～",
+   "trunc": true
+  },
+  {
+   "d": 15,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    744,
+    1080,
+    1265
+   ],
+   "id": "item_root",
+   "click": true
+  },
+  {
+   "d": 16,
+   "cls": "TextView",
+   "box": [
+    449,
+    768,
+    631,
+    809
+   ],
+   "id": "timestamp",
+   "text": "11月12日 16:11"
+  },
+  {
+   "d": 16,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    809,
+    1080,
+    1265
+   ],
+   "id": "layout_content",
+   "noimp": true
+  },
+  {
+   "d": 17,
+   "cls": "FrameLayout",
+   "box": [
+    15,
+    833,
+    192,
+    1010
+   ],
+   "id": "chat_avatar",
+   "click": true
+  },
+  {
+   "d": 18,
+   "cls": "FrameLayout",
+   "box": [
+    15,
+    833,
+    192,
+    1010
+   ],
+   "noimp": true
+  },
+  {
+   "d": 19,
+   "cls": "ImageView",
+   "box": [
+    15,
+    833,
+    192,
+    1010
+   ],
+   "id": "avatar",
+   "desc": "头像"
+  },
+  {
+   "d": 17,
+   "cls": "FrameLayout",
+   "box": [
+    204,
+    833,
+    915,
+    1241
+   ],
+   "id": "container",
+   "click": true
+  },
+  {
+   "d": 18,
+   "cls": "ViewGroup",
+   "box": [
+    204,
+    857,
+    915,
+    1217
+   ],
+   "id": "ll_item_content",
+   "noimp": true
+  },
+  {
+   "d": 19,
+   "cls": "TextView",
+   "box": [
+    204,
+    881,
+    915,
+    1163
+   ],
+   "id": "tv_content",
+   "text": "不用急着买新的，先把衣柜里的衣服翻一翻，重新搭一搭说不定有新感觉。你平时喜欢什么风格？",
+   "trunc": true
+  },
+  {
+   "d": 15,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    1265,
+    1080,
+    1786
+   ],
+   "id": "item_root",
+   "click": true
+  },
+  {
+   "d": 16,
+   "cls": "TextView",
+   "box": [
+    442,
+    1289,
+    639,
+    1330
+   ],
+   "id": "timestamp",
+   "text": "11月18日 16:00"
+  },
+  {
+   "d": 16,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    1330,
+    1080,
+    1786
+   ],
+   "id": "layout_content",
+   "noimp": true
+  },
+  {
+   "d": 17,
+   "cls": "FrameLayout",
+   "box": [
+    15,
+    1354,
+    192,
+    1531
+   ],
+   "id": "chat_avatar",
+   "click": true
+  },
+  {
+   "d": 18,
+   "cls": "FrameLayout",
+   "box": [
+    15,
+    1354,
+    192,
+    1531
+   ],
+   "noimp": true
+  },
+  {
+   "d": 19,
+   "cls": "ImageView",
+   "box": [
+    15,
+    1354,
+    192,
+    1531
+   ],
+   "id": "avatar",
+   "desc": "头像"
+  },
+  {
+   "d": 17,
+   "cls": "FrameLayout",
+   "box": [
+    204,
+    1354,
+    915,
+    1762
+   ],
+   "id": "container",
+   "click": true
+  },
+  {
+   "d": 18,
+   "cls": "ViewGroup",
+   "box": [
+    204,
+    1378,
+    915,
+    1738
+   ],
+   "id": "ll_item_content",
+   "noimp": true
+  },
+  {
+   "d": 19,
+   "cls": "TextView",
+   "box": [
+    204,
+    1402,
+    915,
+    1684
+   ],
+   "id": "tv_content",
+   "text": "浅色可以靠不同材质分出层次，针织配挺括的裤子，再加一点小配饰就很有精神。你更偏爱哪种？",
+   "trunc": true
+  },
+  {
+   "d": 14,
+   "cls": "View",
+   "box": [
+    0,
+    289,
+    3,
+    292
+   ],
+   "id": "c_ct_a11y_voice_focus_sink"
+  },
+  {
+   "d": 12,
+   "cls": "RelativeLayout",
+   "box": [
+    0,
+    890,
+    1080,
+    1490
+   ],
+   "id": "rl_animation",
+   "noimp": true
+  },
+  {
+   "d": 12,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    1490,
+    1080,
+    2241
+   ],
+   "id": "chat_media_menu",
+   "noimp": true
+  },
+  {
+   "d": 13,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    1490,
+    1080,
+    2241
+   ],
+   "id": "container",
+   "noimp": true
+  },
+  {
+   "d": 14,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    1490,
+    1080,
+    2241
+   ],
+   "id": "input_bar",
+   "noimp": true
+  },
+  {
+   "d": 15,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    1490,
+    1080,
+    2241
+   ],
+   "id": "input_bar",
+   "noimp": true
+  },
+  {
+   "d": 16,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    1490,
+    1080,
+    2241
+   ],
+   "id": "edit_layout",
+   "noimp": true
+  },
+  {
+   "d": 17,
+   "cls": "RelativeLayout",
+   "box": [
+    0,
+    1490,
+    1080,
+    2084
+   ],
+   "id": "rl_robot",
+   "noimp": true
+  },
+  {
+   "d": 18,
+   "cls": "ViewGroup",
+   "box": [
+    0,
+    1490,
+    1080,
+    2060
+   ],
+   "id": "cv_aigc_replay2",
+   "noimp": true
+  },
+  {
+   "d": 19,
+   "cls": "View",
+   "box": [
+    48,
+    1490,
+    1032,
+    2048
+   ],
+   "id": "v_bg",
+   "noimp": true
+  },
+  {
+   "d": 19,
+   "cls": "ImageView",
+   "box": [
+    84,
+    1526,
+    138,
+    1580
+   ],
+   "id": "c_ct_chat_aigc_start_icon",
+   "noimp": true
+  },
+  {
+   "d": 19,
+   "cls": "TextView",
+   "box": [
+    156,
+    1525,
+    618,
+    1582
+   ],
+   "id": "tv_status_content",
+   "text": "灵感回复可提升回复率哦"
+  },
+  {
+   "d": 19,
+   "cls": "TextView",
+   "box": [
+    929,
+    1526,
+    983,
+    1580
+   ],
+   "id": "tv_status_content_change",
+   "click": true
+  },
+  {
+   "d": 19,
+   "cls": "LinearLayout",
+   "box": [
+    84,
+    1616,
+    996,
+    2012
+   ],
+   "id": "c_ct_aigc_success",
+   "noimp": true
+  },
+  {
+   "d": 20,
+   "cls": "FrameLayout",
+   "box": [
+    84,
+    1616,
+    996,
+    1802
+   ],
+   "id": "ctl_content_1",
+   "noimp": true
+  },
+  {
+   "d": 21,
+   "cls": "FrameLayout",
+   "box": [
+    84,
+    1616,
+    996,
+    1802
+   ],
+   "noimp": true
+  },
+  {
+   "d": 22,
+   "cls": "ViewGroup",
+   "box": [
+    84,
+    1616,
+    996,
+    1802
+   ],
+   "id": "ctl_content",
+   "click": true
+  },
+  {
+   "d": 23,
+   "cls": "LinearLayout",
+   "box": [
+    120,
+    1640,
+    960,
+    1697
+   ],
+   "id": "container",
+   "noimp": true
+  },
+  {
+   "d": 24,
+   "cls": "TextView",
+   "box": [
+    120,
+    1640,
+    372,
+    1697
+   ],
+   "text": "本地生活嘛"
+  },
+  {
+   "d": 23,
+   "cls": "View",
+   "box": [
+    120,
+    1715,
+    960,
+    1717
+   ],
+   "id": "v_divider",
+   "noimp": true
+  },
+  {
+   "d": 23,
+   "cls": "TextView",
+   "box": [
+    120,
+    1735,
+    507,
+    1778
+   ],
+   "id": "tv_description",
+   "text": "带入省份，聊聊本地事儿"
+  },
+  {
+   "d": 20,
+   "cls": "FrameLayout",
+   "box": [
+    84,
+    1826,
+    996,
+    2012
+   ],
+   "id": "ctl_content_2",
+   "noimp": true
+  },
+  {
+   "d": 21,
+   "cls": "FrameLayout",
+   "box": [
+    84,
+    1826,
+    996,
+    2012
+   ],
+   "noimp": true
+  },
+  {
+   "d": 22,
+   "cls": "ViewGroup",
+   "box": [
+    84,
+    1826,
+    996,
+    2012
+   ],
+   "id": "ctl_content",
+   "click": true
+  },
+  {
+   "d": 23,
+   "cls": "LinearLayout",
+   "box": [
+    120,
+    1850,
+    960,
+    1907
+   ],
+   "id": "container",
+   "noimp": true
+  },
+  {
+   "d": 24,
+   "cls": "TextView",
+   "box": [
+    120,
+    1850,
+    381,
+    1907
+   ],
+   "text": "嗨< ><img>< >中午好呀"
+  },
+  {
+   "d": 23,
+   "cls": "View",
+   "box": [
+    120,
+    1925,
+    960,
+    1927
+   ],
+   "id": "v_divider",
+   "noimp": true
+  },
+  {
+   "d": 23,
+   "cls": "TextView",
+   "box": [
+    120,
+    1945,
+    477,
+    1988
+   ],
+   "id": "tv_description",
+   "text": "融入时间，更加贴心哦"
+  },
+  {
+   "d": 17,
+   "cls": "View",
+   "box": [
+    0,
+    2054,
+    1080,
+    2084
+   ],
+   "id": "fill_layout",
+   "noimp": true
+  },
+  {
+   "d": 17,
+   "cls": "LinearLayout",
+   "box": [
+    0,
+    2084,
+    1080,
+    2241
+   ],
+   "id": "top_layout",
+   "noimp": true
+  },
+  {
+   "d": 18,
+   "cls": "ImageView",
+   "box": [
+    33,
+    2090,
+    129,
+    2186
+   ],
+   "id": "menu_tab_voice_inner_outside",
+   "desc": "语音",
+   "click": true
+  },
+  {
+   "d": 18,
+   "cls": "LinearLayout",
+   "box": [
+    129,
+    2084,
+    1050,
+    2192
+   ],
+   "id": "keyboard_mode_container",
+   "noimp": true
+  },
+  {
+   "d": 19,
+   "cls": "ViewGroup",
+   "box": [
+    141,
+    2084,
+    921,
+    2192
+   ],
+   "id": "edit_content_layout",
+   "click": true
+  },
+  {
+   "d": 20,
+   "cls": "View",
+   "box": [
+    177,
+    2093,
+    819,
+    2183
+   ],
+   "id": "et_sendmessage",
+   "text": "对话由AI生成，非Soul立场",
+   "desc": "文本栏",
+   "click": true,
+   "edit": true
+  },
+  {
+   "d": 20,
+   "cls": "ImageView",
+   "box": [
+    819,
+    2090,
+    915,
+    2186
+   ],
+   "id": "menu_tab_emoji",
+   "desc": "表情",
+   "click": true
+  },
+  {
+   "d": 19,
+   "cls": "ViewGroup",
+   "box": [
+    951,
+    2090,
+    1047,
+    2186
+   ],
+   "id": "menu_tab_more_inner",
+   "click": true
+  },
+  {
+   "d": 20,
+   "cls": "ImageView",
+   "box": [
+    951,
+    2090,
+    1047,
+    2186
+   ],
+   "id": "menu_tab_more_inner_img",
+   "desc": "更多"
+  },
+  {
+   "d": 20,
+   "cls": "View",
+   "box": [
+    1023,
+    2096,
+    1041,
+    2114
+   ],
+   "id": "menu_tab_more_inner_red_pot",
+   "noimp": true
+  }
+ ]
+}

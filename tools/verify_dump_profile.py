@@ -32,6 +32,9 @@ LINE = re.compile(
     r'^(?P<cls>[A-Za-z0-9_.]+)\s+'
     r'(?:#(?P<vid>[A-Za-z0-9_-]+)\s+)?'
     r'(?:"(?P<text>[^"]*)")?\s*'
+    # NodeDumper 会在文案和坐标之间输出 desc="..."（Soul 的输入框/图标几乎都带 desc）。
+    # 不认这一段时整行被丢弃 —— 输入框显示「✗ 没找到」，看着像配置错。
+    r'(?:desc="(?P<desc>[^"]*)"\s*)?'
     r'\[(?P<l>-?\d+),(?P<t>-?\d+),(?P<r>-?\d+),(?P<b>-?\d+)\](?P<rest>.*)$'
 )
 
@@ -220,6 +223,7 @@ def parse(path):
             'cls': m.group('cls'),
             'vid': m.group('vid') or '',
             'text': m.group('text') or '',
+            'desc': m.group('desc') or '',
             'l': int(m.group('l')), 't': int(m.group('t')),
             'r': int(m.group('r')), 'b': int(m.group('b')),
             'hidden': ' hidden' in ' ' + rest,
