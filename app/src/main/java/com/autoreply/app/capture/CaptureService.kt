@@ -1693,6 +1693,15 @@ class CaptureService : AccessibilityService() {
     private var bossReplyLine = ""
     /** 查回复流程里的重试计数（切阶段清零）。 */
     private var bossReplyTries = 0
+    /** 上一次查回复结束时已经打过的招呼数（收工前判断还有没有没查过的新招呼）。 */
+    private var bossReplyCheckedGreeted = 0
+    /**
+     * 这一轮查回复有没有已经点过消息页的「全部」分类标签。
+     *
+     * 只点一次：BOSS 会记住上次停在哪个分类（2026-12-18 真机停在「新招呼」），
+     * 不切的话扫的全是别人主动打招呼的会话。点过之后无论成败都置 true，避免每拍都点。
+     */
+    private var bossReplyAllTabTapped = false
     /** 当前关键词连续翻了几屏都没有新岗位。 */
     private var bossSearchSwipeStreak = 0
     /** 认不出当前页面的连续次数。 */
@@ -3568,6 +3577,8 @@ class CaptureService : AccessibilityService() {
         bossReplyPeer = ""
         bossReplyLine = ""
         bossReplyTries = 0
+        bossReplyCheckedGreeted = 0
+        bossReplyAllTabTapped = false
         bossSearchSwipeStreak = 0
         bossSearchUnknownTries = 0
         bossSearchEntryTries = 0
@@ -3686,6 +3697,26 @@ class CaptureService : AccessibilityService() {
         scheduleBossSearch(1_800L)
     }
 
+    /**
+     * 收工前（到上限 / 关键词全搜完）如果还有打过招呼但没查过回复的岗位，
+     * 先进查回复阶段去消息页看一遍 —— 不能因为没凑满 30 个就直接停。
+     *
+     * 返回 true = 已排进查回复（这一拍不要 stopDemo）。
+     */
+    private fun bossSearchCheckBeforeStop(why: String): Boolean {
+        if (bossSearchGreeted <= 0 || bossSearchGreeted <= bossReplyCheckedGreeted) return false
+        bossReplyPhase = BOSS_REPLY_PHASE_LEAVE_SEARCH
+        bossReplyTries = 0
+        bossReplyDoneKeys.clear()
+        bossReplyAllTabTapped = false
+        logAuto(
+            "演示：BOSS 搜索 —— $why，收工前先回消息页查一遍已打过招呼的消息" +
+                "（共 $bossSearchGreeted 个）"
+        )
+        scheduleBossSearch(1_200L)
+        return true
+    }
+
     /** 一个 tick 只做一件事然后排下一拍（不写 while —— 界面切换要等，且随时能停）。 */
     private fun bossSearchStep(root: AccessibilityNodeInfo, profile: PlatformProfile, cfg: AppConfig) {
         // 只在演示里跑：点「立即沟通」是替你对外发招呼，和 FEATURE.DEMO 同一道闸。
@@ -3702,11 +3733,17 @@ class CaptureService : AccessibilityService() {
         }
 
         if (bossSearchGreeted >= demoLimit) {
+            // 收工前把还没查过回复的招呼先查一遍（正常在点最后一个时已进查回复阶段，
+            // 这里兜住计数被别的路径改动/上一轮查完又打过招呼的情况）。
+            if (bossSearchCheckBeforeStop("已到本场上限 $demoLimit 个")) return
             stopDemo("演示结束：BOSS 搜索已打招呼 $bossSearchGreeted/$demoLimit 个岗位")
             return
         }
         val keywords = cfg.bossSearchKeywords
         if (bossSearchIdx >= keywords.size) {
+            // 关键词全搜完 ≠ 直接停：没凑满 30 个也要先回消息页看一遍已经打过招呼的消息，
+            // 否则上限 > 招呼数时永远不回消息页。
+            if (bossSearchCheckBeforeStop("${keywords.size} 个关键词都处理完了")) return
             stopDemo(
                 "演示结束：BOSS 搜索的 ${keywords.size} 个关键词都处理完了" +
                     "（已打招呼 $bossSearchGreeted 个岗位，上限 $demoLimit）"
@@ -3783,8 +3820,11 @@ class CaptureService : AccessibilityService() {
             scheduleBossSearch(1_800L)
             return
         }
-        // 只在消息列表页点「职位」tab：这个 tab 在主界面一直在，别的页面反复点它会死循环
-        if (NodeQuery.firstMatch(root, profile.messageList) != null) {
+        // 只在消息列表页点「职位」tab：这个 tab 在主界面一直在，别的页面反复点它会死循环。
+        // 必须用 messageListPage（tab + 会话行）：BOSS 的 messageList 是聊天页的
+        // #mRecycleView，消息列表页的列表叫 #recyclerView —— firstMatch(messageList)
+        // 在消息页上恒不命中，会一直走到「认不出当前 BOSS 页面」。
+        if (NodeQuery.messageListPage(root, profile)) {
             val tab = NodeQuery.searchTabNode(root, profile)
             if (tab != null) {
                 bossSearchUnknownTries = 0
@@ -4093,6 +4133,7 @@ class CaptureService : AccessibilityService() {
                     bossReplyPhase = BOSS_REPLY_PHASE_LEAVE_SEARCH
                     bossReplyTries = 0
                     bossReplyDoneKeys.clear()
+                    bossReplyAllTabTapped = false
                     logAuto(
                         "演示：BOSS 搜索 —— 已打满 $bossSearchGreeted 个招呼，" +
                             "按节奏退出搜索页去消息页看有没有 BOSS 回复"
@@ -4208,6 +4249,18 @@ class CaptureService : AccessibilityService() {
             logAuto("演示：BOSS 回复检查 —— 本场还没记下打过招呼的岗位，直接回搜索")
             bossSearchReplyFinish(root, profile)
             return
+        }
+        // 先切到消息页的「全部」分类再扫：BOSS 会记住用户上次停在哪个分类，
+        // 停在「新招呼」时看到的全是对方主动打招呼的会话，会漏掉本场打过招呼的岗位回复。
+        // 每一轮只点一次（点完等它切页；本来就在「全部」上再点也不会坏）。
+        if (!bossReplyAllTabTapped) {
+            bossReplyAllTabTapped = true
+            val allTab = NodeQuery.convAllTabNode(root, profile)
+            if (allTab != null && tapNode(allTab, "消息页「全部」标签")) {
+                logAuto("演示：BOSS 回复检查 —— 切到消息页「全部」分类再看回复")
+                scheduleBossSearch(1_500L)
+                return
+            }
         }
         val rows = NodeQuery.convRows(root, profile)
         if (rows.isEmpty()) {
@@ -4561,6 +4614,9 @@ class CaptureService : AccessibilityService() {
         bossReplyLine = ""
         bossReplyTries = 0
         bossReplyDoneKeys.clear()
+        // 这一轮已经查到的招呼数：收工前判断「还有没有没查过的新招呼」就靠它
+        bossReplyCheckedGreeted = bossSearchGreeted
+        bossReplyAllTabTapped = false
         if (bossSearchGreeted >= demoLimit) {
             // 刚好打满上限：不用再切回职位页，下一步 bossSearchStep 会正常收工
             logAuto("演示：BOSS 回复检查 —— 查完了，本场也打满了 $bossSearchGreeted/$demoLimit 个招呼")

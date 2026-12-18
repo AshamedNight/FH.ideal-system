@@ -46,6 +46,13 @@ R38 查回复只认「打满 30 个」：上限 15 时永远不回去看消息�
 R39 对方主动发来交换微信请求仍先发固定话术：不直接同意交换
 R40 消息页会话行还没加载就切回职位页：看着像从没查过消息
 R41 倒计时仍按固定 30 算还差几个：上限小于 30 时显示自相矛盾
+R42 消息页识别退回 firstMatch(messageList)：BOSS 的 messageList 是 mRecycleView，恒认不出消息列表
+R43 到消息页不先切「全部」分类：停在「新招呼」时看的全是对方主动打招呼的会话
+R44 「全部」标签不设「只点一次」：每拍都点，永远在点标签不扫会话
+R45 关键词全搜完直接停：没凑满 30 个就永远不回消息页看已打过招呼的消息
+R46 收工前查回复不看「已查过的招呼数」：到上限/词用完又重复进查回复或永远不进
+R47 查完不记已查过的招呼数：收工时判定失真
+R48 全部标签不限在标签栏内找：页面别处的「全部」文字也会被点
 """
 import os
 import shutil
@@ -78,6 +85,9 @@ REL = [
     (PROFILES, None),
     (MAIN, None),
     (LAYOUT, None),
+    ("tools/verify_send_anchor.py", None),
+    ("tools/verify_assistant_greeting.py", None),
+    ("dumps/boss消息列表-20261218.txt", None),
 ]
 
 CASES = [
@@ -120,8 +130,14 @@ CASES = [
     ("R8 搜索框不排聊天输入框/消息搜索框",
      NQ,
      "            if (profile.input.any { it.matches(n) }) return@collect false\n"
+     "            // 结果页顶栏那个「当前关键词」框（searchHint）也是 EditText，但它不是输入框：\n"
+     "            // 把它当输入框会在结果页上走「填词→提交」分支（2026-12-16 真机反复点搜索）。\n"
+     "            if (profile.searchHint.any { it.matches(n) }) return@collect false\n"
      "            !looksLikeContactSearch(n, profile)\n",
-     "            true\n"),
+     "            // 结果页顶栏那个「当前关键词」框（searchHint）也是 EditText，但它不是输入框：\n"
+     "            // 把它当输入框会在结果页上走「填词→提交」分支（2026-12-16 真机反复点搜索）。\n"
+     "            if (profile.searchHint.any { it.matches(n) }) return@collect false\n"
+     "            !looksLikeContactSearch(n, profile)\n"),
 
     ("R9 写入不回读（返回 true 当写进去了）",
      NQ,
@@ -135,8 +151,8 @@ CASES = [
 
     ("R11 点卡片前不查去重账本",
      CAP,
-     "            if (store.isDone(key)) continue",
-     "            if (false) continue"),
+     "            if (store.isDone(key) || key in bossSearchSkipKeys) {",
+     "            if (key in bossSearchSkipKeys) {"),
 
     ("R12 排程不登记 demoRestTask（停止撤不掉）",
      CAP,
@@ -145,9 +161,9 @@ CASES = [
 
     ("R13 clearDemoState 不清搜索状态",
      CAP,
-     "        listFallbackPeer = \"\"\n        // BOSS 搜索也得按场清：不清的话下一场会从上一场停在的那个关键词/那张卡片接着走，\n"
-     "        // 连「已打够上限」的计数都带进来。\n        bossSearchReset()\n    }",
-     "        listFallbackPeer = \"\"\n    }"),
+     "        listFallbackPeer = \"\"\n        // BOSS / 58 搜索也得按场清：不清的话下一场会从上一场停在的那个关键词/那张卡片接着走，\n"
+     "        // 连「已打够上限」的计数都带进来。\n        bossSearchReset()\n        wubaSearchReset()\n    }",
+     "        listFallbackPeer = \"\"\n        wubaSearchReset()\n    }"),
 
     ("R14 关键词全搜完不拦（无限重搜）",
      CAP,
@@ -187,7 +203,14 @@ CASES = [
     ("R20 搜索输入页不排聊天输入框与消息搜索框",
      NQ,
      "            if (profile.input.any { it.matches(n) }) return@collect false\n"
+     "            // 结果页顶栏那个「当前关键词」框（searchHint）也是 EditText，但它不是输入框：\n"
+     "            // 把它当输入框会在结果页上走「填词→提交」分支（2026-12-16 真机反复点搜索）。\n"
+     "            if (profile.searchHint.any { it.matches(n) }) return@collect false\n"
      "            !looksLikeContactSearch(n, profile)\n",
+     "            if (profile.input.any { it.matches(n) }) return@collect false\n"
+     "            // 结果页顶栏那个「当前关键词」框（searchHint）也是 EditText，但它不是输入框：\n"
+     "            // 把它当输入框会在结果页上走「填词→提交」分支（2026-12-16 真机反复点搜索）。\n"
+     "            if (profile.searchHint.any { it.matches(n) }) return@collect false\n"
      "            true\n"),
 
     ("R22 打满 30 个招呼不触发查回复",
@@ -291,6 +314,51 @@ CASES = [
      CAP,
      "                val leftToCheck = bossReplyCheckLeft(bossSearchGreeted, demoLimit)",
      "                val leftToCheck = BOSS_SEARCH_REPLY_EVERY - bossSearchGreeted % BOSS_SEARCH_REPLY_EVERY"),
+
+    ("R42 消息页识别退回 firstMatch(messageList)",
+     CAP,
+     "        if (NodeQuery.messageListPage(root, profile)) {\n"
+     "            val tab = NodeQuery.searchTabNode(root, profile)",
+     "        if (NodeQuery.firstMatch(root, profile.messageList) != null) {\n"
+     "            val tab = NodeQuery.searchTabNode(root, profile)"),
+
+    ("R43 到消息页不先切「全部」分类",
+     CAP,
+     '            val allTab = NodeQuery.convAllTabNode(root, profile)\n'
+     '            if (allTab != null && tapNode(allTab, "消息页「全部」标签")) {',
+     '            val allTab = NodeQuery.convAllTabNode(root, profile)\n'
+     '            if (allTab != null && false) {'),
+
+    ("R44 「全部」标签不设只点一次",
+     CAP,
+     "        if (!bossReplyAllTabTapped) {\n"
+     "            bossReplyAllTabTapped = true",
+     "        if (true) {\n"
+     "            bossReplyAllTabTapped = true"),
+
+    ("R45 关键词全搜完直接停（不查回复）",
+     CAP,
+     '            if (bossSearchCheckBeforeStop("${keywords.size} 个关键词都处理完了")) return',
+     "            if (false) return"),
+
+    ("R46 收工前查回复不看已查过的招呼数",
+     CAP,
+     "        if (bossSearchGreeted <= 0 || bossSearchGreeted <= bossReplyCheckedGreeted) return false",
+     "        if (bossSearchGreeted <= 0) return false"),
+
+    ("R47 查完不记已查过的招呼数",
+     CAP,
+     "        bossReplyCheckedGreeted = bossSearchGreeted\n        bossReplyAllTabTapped = false",
+     "        bossReplyTries = 0\n        bossReplyAllTabTapped = false"),
+
+    ("R48 全部标签不限在标签栏内找",
+     NQ,
+     "        val scopes = if (profile.convTabBar.isEmpty()) {\n"
+     "            listOf(root)\n"
+     "        } else {\n"
+     "            collect(root) { n -> n.isVisibleToUser && profile.convTabBar.any { it.matches(n) } }\n"
+     "        }",
+     "        val scopes = listOf(root)"),
 ]
 
 

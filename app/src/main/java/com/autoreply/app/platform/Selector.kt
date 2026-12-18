@@ -410,6 +410,22 @@ data class PlatformProfile(
      * 底部导航和「职位」tab 一样常驻在主界面。
      */
     val messageTab: List<Selector> = emptyList(),
+    /**
+     * 消息列表页顶部的分类标签栏（BOSS `#contact_tab_view`：全部 / 新招呼 / 仅沟通 / 有交换）。
+     *
+     * 只用来限定 [convTabAll] 的查找范围 —— 页面别处也可能出现「全部」两个字。
+     * 留空 = 这个平台的消息页没有分类标签。
+     */
+    val convTabBar: List<Selector> = emptyList(),
+    /**
+     * 消息列表页的「全部」分类标签（BOSS `#tv_title "全部"`）。
+     *
+     * 查回复前先切到它：BOSS 会记住用户上次停在哪个分类（2026-12-18 真机 dump 停在
+     * 「新招呼」，那一页全是对方主动打招呼的会话）。只看当前分类会漏掉「全部」里
+     * 已经打过招呼的岗位会话，还可能把「新招呼」里别人的会话当成本场目标。
+     * 留空 = 这个平台的消息页没有分类标签（只看当前列表）。
+     */
+    val convTabAll: List<Selector> = emptyList(),
     /** 消息列表会话行里的「公司 | 职位」、最后一条消息、状态角标（`[送达]/[新招呼]`）。 */
     val convPosition: List<Selector> = emptyList(),
     val convLast: List<Selector> = emptyList(),
@@ -504,6 +520,8 @@ object Profiles {
                     applySuccess = o.selectors("applySuccess"),
                     applySuccessClose = o.selectors("applySuccessClose"),
                     messageTab = o.selectors("messageTab"),
+                    convTabBar = o.selectors("convTabBar"),
+                    convTabAll = o.selectors("convTabAll"),
                     convPosition = o.selectors("convPosition"),
                     convLast = o.selectors("convLast"),
                     convStatus = o.selectors("convStatus"),

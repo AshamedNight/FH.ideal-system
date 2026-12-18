@@ -25,6 +25,7 @@
 import json
 import os
 import re
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 J = os.path.join(ROOT, "app", "src", "main", "java", "com", "autoreply", "app")
@@ -143,7 +144,8 @@ print("\n[4] 选择器：PlatformProfile 字段、解析、profiles.json 值")
 # ---------------------------------------------------------------------------
 SEL_FIELDS = ["searchEntry", "searchHint", "searchTab", "searchInput", "searchSubmit",
               "jobList", "jobCard", "jobTitle", "jobCompany", "jobChatButton",
-              "jobDetail", "messageTab", "convPosition", "convLast", "convStatus"]
+              "jobDetail", "messageTab", "convTabBar", "convTabAll",
+              "convPosition", "convLast", "convStatus"]
 for f in SEL_FIELDS:
     check(re.search(rf"val {f}: List<Selector>", sel) is not None,
           f"PlatformProfile 有 {f}")
@@ -191,6 +193,8 @@ check("搜索联系人" in (boss.get("searchInputIgnore") or [])
       "searchInputIgnore 排掉消息页那个「搜索联系人、公司、聊天记录」的框")
 check("cl_tab_3" in vals("messageTab"),
       "messageTab 是底部「消息」tab #cl_tab_3（查回复时从搜索页切过去）")
+check("contact_tab_view" in vals("convTabBar") and "全部" in vals("convTabAll"),
+      "convTabBar=#contact_tab_view、convTabAll=文案「全部」（消息页分类标签，2026-12-18 dump）")
 check("tv_position" in vals("convPosition")
       and "tv_msg" in vals("convLast")
       and "iv_msg_status" in vals("convStatus"),
@@ -249,6 +253,10 @@ check("searchInputNode(root, profile) != null" in hc,
 mtn = fn_body(nq, "messageTabNode")
 check("profile.messageTab.any { it.matches(n) }" in mtn and "clickableAnchor(hit)" in mtn,
       "messageTabNode 按配置找底部「消息」tab")
+cat = fn_body(nq, "convAllTabNode")
+check("profile.convTabAll" in cat and "profile.convTabBar" in cat
+      and "clickableAnchor(hit)" in cat,
+      "convAllTabNode 在 convTabBar 范围内找 convTabAll 文案并返回可点祖先（全部标签）")
 mlp = fn_body(nq, "messageListPage")
 check("hasComposer(root, profile)" in mlp and "jobList(root, profile)" in mlp
       and "jobChatButton(root, profile)" in mlp and "searchInputNode(root, profile)" in mlp
@@ -528,11 +536,52 @@ fin = fn_body(cap, "bossSearchReplyFinish", 2000)
 check("NodeQuery.searchTabNode(root, profile)" in fin
       and "bossReplyPhase = BOSS_REPLY_PHASE_OFF" in fin,
       "一轮回复查完切回「职位」tab，退出查回复阶段")
-reset = fn_body(cap, "bossSearchReset", 1400)
+reset = fn_body(cap, "bossSearchReset", 1600)
 check("bossReplyPhase = BOSS_REPLY_PHASE_OFF" in reset
       and "bossReplyDoneKeys.clear()" in reset
-      and "bossReplyGreetedTitles.clear()" in reset,
+      and "bossReplyGreetedTitles.clear()" in reset
+      and "bossReplyCheckedGreeted = 0" in reset
+      and "bossReplyAllTabTapped = false" in reset,
       "bossSearchReset 把查回复状态清零（上一场不带到下一场）")
+
+# ---- 2026-12-18：消息列表页识别 / 切「全部」分类 / 收工前先查回复 ----
+check("NodeQuery.firstMatch(root, profile.messageList)" not in cap,
+      "CaptureService 不再用 firstMatch(messageList) 认消息页：BOSS 的 messageList 是聊天页 "
+      "#mRecycleView，消息页的列表是 #recyclerView（2026-12-18 dump），恒不命中")
+step = fn_body(cap, "bossSearchStep", 6000)
+check("NodeQuery.messageListPage(root, profile)" in step
+      and "NodeQuery.searchTabNode(root, profile)" in step
+      and "firstMatch(root, profile.messageList)" not in step,
+      "bossSearchStep 用 messageListPage 认消息列表页并点「职位」tab 回去")
+check('bossSearchCheckBeforeStop("已到本场上限' in step
+      and 'bossSearchCheckBeforeStop("${keywords.size} 个关键词都处理完了")' in step,
+      "打满上限 / 关键词全搜完两条收工路径都先走 bossSearchCheckBeforeStop")
+cbs = fn_body(cap, "bossSearchCheckBeforeStop", 1600)
+check("bossSearchGreeted <= bossReplyCheckedGreeted" in cbs
+      and "BOSS_REPLY_PHASE_LEAVE_SEARCH" in cbs
+      and "bossReplyDoneKeys.clear()" in cbs
+      and "bossReplyAllTabTapped = false" in cbs
+      and "scheduleBossSearch(1_200L)" in cbs and "return true" in cbs,
+      "收工前还有没查过回复的招呼就进查回复阶段（不是直接 stopDemo）")
+check("bossReplyCheckedGreeted = bossSearchGreeted" in fin,
+      "查回复结束记下已查过的招呼数（否则收工时反复进查回复或永远不进）")
+lst2 = fn_body(cap, "bossSearchReplyListStep", 4500)
+i_guard = lst2.find("if (!bossReplyAllTabTapped)")
+i_tab = lst2.find("NodeQuery.convAllTabNode(root, profile)")
+i_tap = lst2.find('tapNode(allTab, "消息页「全部」标签")')
+i_wait = lst2.find("scheduleBossSearch(1_500L)")
+i_rows = lst2.find("NodeQuery.convRows(root, profile)")
+check(0 < i_guard < i_tab < i_tap < i_wait < i_rows
+      and "bossReplyAllTabTapped = true" in lst2[i_guard:i_tab]
+      and "if (allTab != null && tapNode(allTab" in lst2[i_tab:i_tap + 80],
+      "扫消息列表前先切到「全部」分类（每轮只点一次，点完等 1.5s 重扫）")
+trig = fn_body(cap, "bossSearchOnDetail", 7000)
+fin2 = fn_body(cap, "bossSearchReplyFinish", 2200)
+check("bossReplyAllTabTapped = false" in trig
+      and "bossReplyAllTabTapped = false" in fin2
+      and "bossReplyAllTabTapped = false" in reset
+      and "bossReplyAllTabTapped = false" in cbs,
+      "「全部」标签开关在触发 / 查完 / 重置 / 收工前四处都清零")
 check("BOSS_SEARCH_REPLY_EVERY = 30" in cap,
       "每 30 个招呼查一次回复（常量是 30）")
 check("scheduleBossSearch(" in rep + chat + judge + exs,
@@ -588,6 +637,54 @@ check("autoCountdownText()" in ct and "1_000L" in ct and "GONE" in ct,
       "countdownTick 每 1 秒刷新倒计时，停跑/无等待时隐藏")
 check("postDelayed(countdownTick" in main_src and "removeCallbacks(countdownTick)" in main_src,
       "倒计时 tick 在 onResume 挂上、onStop 撤掉")
+
+# ---------------------------------------------------------------------------
+print("\n[7] 2026-12-18 真机消息列表页 dump（停在「新招呼」分类）")
+# ---------------------------------------------------------------------------
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import verify_send_anchor as V7  # noqa: E402
+
+_ml = os.path.join(ROOT, "dumps", "boss消息列表-20261218.txt")
+if not os.path.exists(_ml):
+    check(False, "dumps/boss消息列表-20261218.txt 入库（2026-12-18 用户抓的 BOSS 消息列表页）")
+else:
+    _nodes = V7.parse_dump(_ml)
+    _root = _nodes[0]
+    _vis = [n for n in _nodes if not n.hidden]
+    _head = [l.strip() for l in open(_ml, encoding="utf-8", errors="replace")][1]
+    check("[0,0,1080,2412]" in _head and _root.box == (0, 0, 1080, 2280),
+          "12-18 dump 根窗口 1080x2412（可用区 1080x2280，和 12-15 两份 BOSS dump 同尺寸）")
+    _titles = [n.text for n in _vis if n.vid == "tv_title"]
+    check(any(n.vid == "contact_tab_view" and not n.hidden for n in _vis)
+          and set(_titles) >= {"全部", "新招呼", "仅沟通", "有交换"},
+          f"顶部有分类标签栏 #contact_tab_view，标签是 {_titles}")
+    check("新招呼" in _titles,
+          "这份 dump 当前停在「新招呼」分类 —— 不切「全部」就只会看到对方主动打招呼的会话")
+    check(any(n.vid == "recyclerView" and not n.hidden for n in _nodes)
+          and not any(n.vid == "mRecycleView" for n in _nodes),
+          "消息列表页的列表容器是 #recyclerView，没有聊天页的 #mRecycleView —— "
+          "firstMatch(messageList) 在这一页恒不命中")
+    check(any(n.vid == "cl_tab_3" and not n.hidden for n in _vis),
+          "底部「消息」tab #cl_tab_3 可见（messageListPage 的 tab 判据成立）")
+    _names = [n for n in _vis if n.vid == "tv_name" and n.text]
+    check(len(_names) >= 4,
+          f"可见会话行 #tv_name {len(_names)} 个（messageListPage 的行判据成立）")
+    check(not any(n.vid in ("et_search", "recyclerView_list", "rv_list") for n in _vis)
+          and not any(n.vid == "editText_with_scrollbar" for n in _nodes),
+          "消息页上没有搜索输入框 #et_search / 结果列表 / 聊天输入框（三个排除条件不会误伤）")
+    check(any(s.get("by") == "viewId" and s.get("value") == "contact_tab_view"
+              for s in (boss.get("convTabBar") or []))
+          and any(n.vid == "contact_tab_view" and not n.hidden for n in _vis),
+          "convTabBar 的 viewId 选择器能命中这份 dump 的标签栏")
+    _all_tab = [n for n in _nodes if n.vid == "tv_title" and n.text == "全部"]
+    check(len(_all_tab) == 1
+          and any(n.vid == "contact_tab_view" for n in _nodes),
+          "「全部」标签（#tv_title）只有一处且在标签栏内 —— 按文案找不会拿到别处的「全部」")
+    # 会话行字段仍能读出来（convRows 依赖）
+    _row_txt = [n for n in _vis if n.vid in ("tv_position", "tv_msg", "tv_name")]
+    check(any(n.vid == "tv_position" and "|" in (n.text or "") for n in _vis)
+          and any(n.vid == "tv_msg" for n in _vis),
+          "行内 #tv_position（公司 | 职位）/ #tv_msg 仍可见 —— convRows 三个字段还能读")
 
 print()
 if fails:

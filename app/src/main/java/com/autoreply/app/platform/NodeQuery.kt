@@ -3231,11 +3231,39 @@ object NodeQuery {
     }
 
     /**
+     * 消息列表页顶部的「全部」分类标签（BOSS `#contact_tab_view` 里的 `#tv_title "全部"`）。
+     *
+     * 只在 [PlatformProfile.convTabBar] 命中的容器里找 [PlatformProfile.convTabAll]，
+     * 返回可点祖先（真正 click 的是外层 FrameLayout）—— 页面上别处也可能出现「全部」文案。
+     * 2026-12-18 真机 dump：消息页停在「新招呼」分类时，可见页里全是对方主动打招呼的会话；
+     * 查回复前先点「全部」才能看到本场打过招呼的岗位会话。
+     */
+    fun convAllTabNode(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.convTabAll.isEmpty()) return null
+        val scopes = if (profile.convTabBar.isEmpty()) {
+            listOf(root)
+        } else {
+            collect(root) { n -> n.isVisibleToUser && profile.convTabBar.any { it.matches(n) } }
+        }
+        for (scope in scopes) {
+            val hit = collect(scope) { n -> n.isVisibleToUser && profile.convTabAll.any { it.matches(n) } }
+                .firstOrNull() ?: continue
+            return clickableAnchor(hit) ?: hit
+        }
+        return null
+    }
+
+    /**
      * 现在是不是 BOSS 的**消息列表页**。
      *
-     * 消息列表 dump（2026-12-10）的特征：底部有 tab 栏、顶部有「搜索联系人…」框、
-     * 会话行锚点 `#tv_name`；聊天页有输入框（[hasComposer]）先排掉，结果页有
-     * `#recyclerView_list`、详情页有 `#btn_chat`、搜索输入页有可编辑搜索框也都排掉。
+     * 消息列表 dump（2026-12-10 / 2026-12-18）的特征：底部有 tab 栏、顶部有分类标签
+     * `#contact_tab_view`、会话行锚点 `#tv_name`；聊天页有输入框（[hasComposer]）先排掉，
+     * 结果页有 `#recyclerView_list`/`#rv_list`、详情页有 `#btn_chat`、搜索输入页有可编辑
+     * 搜索框也都排掉。
+     *
+     * **不要用 `firstMatch(root, profile.messageList)` 认消息列表页**：BOSS 的
+     * `messageList` 是聊天页的消息容器 `#mRecycleView`，消息列表页的列表叫
+     * `#recyclerView`（2026-12-18 dump）—— 在消息页上 `mRecycleView` 恒不命中。
      */
     fun messageListPage(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
         if (hasComposer(root, profile)) return false

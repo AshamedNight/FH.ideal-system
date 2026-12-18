@@ -136,6 +136,7 @@
 - 查回复触发 = **每满 30 个招呼或达到本场上限**（`bossReplyCheckDue(greeted, limit)`）。只认 `% 30` 时 demoLimit 15 永远不触发；进度/倒计时统一用 `bossReplyCheckLeft`，不许另写一套公式。
 - 对方主动发来交换微信请求（`exchangeRequestShown` / `exchangeAcceptNode`）：**先于固定话术**处理——`EXCHANGE_ACCEPT` 开着且认出「同意」就点同意记 `exchangeDonePeer`、不再发固定回复、返回消息列表；闸门关或认不出也不发固定话术，直接跳过。
 - 消息页 `convRows` 为空时先等 `BOSS_SEARCH_REPLY_LIST_WAIT_MAX` 拍（1.2s），别把加载中当「没有会话」切回职位页。
+- **消息列表页（2026-12-18 dump）**：BOSS 消息页顶部 `#contact_tab_view` 有 4 个 `#tv_title` 分类（「全部」/「新招呼」/「仅沟通」/「有交换」），且 BOSS 会**记住上次停在哪个分类**（真机停在「新招呼」）。消息页三页 ViewPager `#contact_vp` 的列表都是 `#recyclerView`，**不是 `#mRecycleView`（那个是聊天页）**。所以认消息页用 `NodeQuery.messageListPage`（底部 tab 可见 + 会话行 `#tv_name`），**不许用 `firstMatch(root, profile.messageList)`**。扫回复前每轮先点一次「全部」标签（`convTabBar` / `convTabAll` → `NodeQuery.convAllTabNode`，`bossReplyAllTabTapped` 只点一次），到上限 / 关键词全搜完的收工路径都先走 `bossSearchCheckBeforeStop`（还有 `bossReplyCheckedGreeted` 没查完的已招呼就先进查回复阶段再停）。
 
 ## 本机模拟器坑
 
