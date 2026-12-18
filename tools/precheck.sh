@@ -1012,6 +1012,15 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 87. 打招呼模式（他趣/觅友只出一句开场白，本地去重，不自动发送）=="
+# 2026-12-18：读不到聊天记录的平台只做「打招呼」——面板换成「打招呼」按钮，
+# 不等上下文、只出一条（不走多发、不点发送），GreetedStore 记去重（有昵称 3 天 / 无昵称 6 秒）。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_greet_only.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。

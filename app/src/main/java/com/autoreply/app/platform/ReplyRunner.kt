@@ -8,6 +8,7 @@ import com.autoreply.app.capture.CaptureService
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.Feature
 import com.autoreply.app.core.guard.DraftQueue
+import com.autoreply.app.core.guard.GreetedStore
 import com.autoreply.app.core.guard.ReplyDedup
 import com.autoreply.app.core.guard.ReplyFlow
 import com.autoreply.app.core.guard.SentenceSplitter
@@ -108,6 +109,14 @@ class ReplyRunner(
          * 而且这个判断本身就在 [com.autoreply.app.core.guard.GreetingProgress] 里。
          */
         greetingPart: Int = -1,
+        /**
+         * 主动打招呼：只生成**一句**开场白填进输入框，发送仍由人点。
+         *
+         * 给读不到聊天记录的平台（他趣/觅友）用 —— 这条路上不读消息、不等上下文、
+         * 不走去重/模型，也不排队多发；唯一的内容来源是开场白库/内置钩子库，
+         * 并且先用 [GreetedStore] 判一下这个人最近是不是已经招呼过。
+         */
+        greetOnly: Boolean = false,
         onDone: ((Result) -> Unit)? = null,
     ) {
         // var 且直接做成非空类型：后面会重赋 root（换同包名其他窗口、上滑重读），
@@ -137,6 +146,14 @@ class ReplyRunner(
         var peer = NodeQuery.peerName(root, profile).let { p ->
             if (p.isNotEmpty() || (!readFallback && profile.message.isNotEmpty())) p
             else notifyPeer.orEmpty().trim()
+        }
+
+        // 打招呼走单独一条短路：不读消息、不用上下文，只需要平台和昵称。
+        // 放在这里而不是塞进主流程的某个分支：主流程从头到尾都在围绕
+        // 「读到什么消息、要不要回、去重指纹」转，而这两样在打招呼里都不存在。
+        if (greetOnly) {
+            runGreetOnly(pkg, profile, peer, onDone)
+            return
         }
 
         var messages = NodeQuery.readMessages(root, profile)
@@ -702,6 +719,111 @@ class ReplyRunner(
                         false, false, onDone,
                     )
                 }
+            }
+        }.start()
+    }
+
+    /**
+     * 主动打招呼（「打招呼」按钮）：一句开场白 → 填进输入框 → 发送仍由人点。
+     *
+     * 这条短路刻意比正常回复薄得多：
+     *   - 不读消息、不查记忆、不调模型（开场白只来自用户库 / 内置钩子库）；
+     *   - 只出一条：不走多发、不排 [DraftQueue] —— 多条连发在风控眼里最像脚本；
+     *   - 先用 [GreetedStore] 查「这个人最近是不是已经打过招呼」：
+     *     读得到昵称按人记 3 天；读不到（他趣/觅友的常态）只拦 6 秒防手滑；
+     *   - 平台风险闸门（[ReplyFlow] 里的 PacerGuard）照常生效：
+     *     熔断、本小时上限都会拦，和「生成下一条」同一套。
+     */
+    private fun runGreetOnly(
+        pkg: String,
+        profile: PlatformProfile,
+        peer: String,
+        onDone: ((Result) -> Unit)?,
+    ) {
+        val now = System.currentTimeMillis()
+        // 面板状态行会拼「 · 上下文 N 条」；打招呼没有上下文，别把上一轮的旧值带上去
+        CaptureService.lastContextTurns = 0
+
+        GreetedStore.check(service, pkg, peer, now)?.let { hit ->
+            val short: String
+            val detail: String
+            if (hit.knownPeer) {
+                val hm = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+                    .format(java.util.Date(hit.at))
+                val hours = GreetedStore.KNOWN_TTL_MS / 3_600_000L
+                short = "「$peer」${hours} 小时内已打过招呼"
+                detail = "打招呼：跳过 —— 「$peer」$hm 已填过「${hit.text.take(14)}」" +
+                    "（同一人 ${hours} 小时内不重复；要再打招呼请等对方先回）"
+            } else {
+                val secs = ((hit.leftMs + 999L) / 1000L).coerceAtLeast(1L)
+                short = "刚打过招呼：${secs} 秒后再点"
+                detail = "打招呼：跳过 —— 读不到对方昵称，最近一次打招呼草稿刚填过" +
+                    "（${GreetedStore.UNKNOWN_COOLDOWN_MS / 1000} 秒防重复点击；换人稍等几秒即可）"
+            }
+            service.logAuto(detail)
+            finish(emptyList(), "", short, false, false, onDone)
+            return
+        }
+
+        Thread {
+            val flow = ReplyFlow(service, config)
+            val outcome = try {
+                flow.decide(
+                    emptyList(),
+                    now = now,
+                    respectEnergy = false,
+                    respectCooldown = false,
+                    manual = true,
+                    peer = peer,
+                    greetOnly = true,
+                    pkg = profile.pkg,
+                )
+            } catch (e: Throwable) {
+                val msg = e.message?.take(40) ?: e.javaClass.simpleName
+                mainHandler.post {
+                    finish(emptyList(), "", "打招呼生成出错：$msg", false, false, onDone)
+                }
+                return@Thread
+            }
+            val trace = flow.lastTrace
+            mainHandler.post {
+                val userDone = onDone
+                val fallbackKey = if (profile.readFallback) {
+                    ConversationMemory.fallbackKeyOf(pkg, peer)
+                } else {
+                    ""
+                }
+                val wrapped: (Result) -> Unit = { r ->
+                    val delivered = r.filled || r.pending || r.copied
+                    if (delivered) {
+                        val text = r.filledText.ifEmpty { r.draft }
+                        GreetedStore.record(service, pkg, peer, text, now)
+                        val state = when {
+                            r.filled -> "已填入输入框（未发送）"
+                            r.pending -> "已排队（点一下输入框出现）"
+                            else -> "已复制到剪贴板（未发送）"
+                        }
+                        service.logAuto("打招呼：$state · ${text.take(20)}")
+                    }
+                    userDone?.invoke(r)
+                }
+                deliver(
+                    outcome = outcome,
+                    trace = trace,
+                    profile = profile,
+                    peer = peer,
+                    messageText = "",
+                    lastSelfText = "",
+                    now = now,
+                    dedup = ReplyDedup(service),
+                    selfCount = 0,
+                    sessionKey = fallbackKey.ifEmpty { pkg },
+                    expectedLastText = "",
+                    expectedLastFromOther = true,
+                    fallbackKey = fallbackKey,
+                    onDone = wrapped,
+                    replay = false,
+                )
             }
         }.start()
     }

@@ -161,6 +161,13 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
          * 自动触发永远传 false —— 绝不自动连发。
          */
         reengage: Boolean = false,
+        /**
+         * 主动打招呼：用户显式点了「打招呼」，不等对方消息、直接出一句开场白。
+         *
+         * 只跳过「有没有对方消息 / 最后一句是谁 / 值不值得回 / 累不累」这几道
+         * 面向"回复"的判断 —— 平台风险闸门、边界词、禁忌词、输入边界照旧生效。
+         */
+        greetOnly: Boolean = false,
         /** 她提过的一个具体细节（"我妈的血压"），用来问后续。 */
         detail: String = "",
         /**
@@ -204,15 +211,18 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
             }
         }
 
-        if (turns.isEmpty()) {
+        if (!greetOnly && turns.isEmpty()) {
             step("② 该不该回：不参与（没有对话消息）")
             return Outcome.Silent("没有对话消息")
         }
 
         val last = turns.lastOrNull { it.fromOther }
-        if (last == null && !reengage) {
+        if (!greetOnly && last == null && !reengage) {
             step("② 该不该回：不参与（没有对方发来的消息）")
             return Outcome.Silent("对方还没回，想主动换话题请点「破冰」")
+        }
+        if (greetOnly) {
+            step("② 主动打招呼：不等对方消息，直接出一句开场白")
         }
 
         // ---- 2 之前：对方还没回，就别追一句 ----
@@ -230,7 +240,7 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         // 真想主动补一句，面板上有常用短语和话题页，不必走模型。
         val lastIsMine = turns.lastOrNull()?.fromOther != true
         val resumingGreeting = greetingPart >= 0
-        if (lastIsMine && !reengage && !resumingGreeting) {
+        if (!greetOnly && lastIsMine && !reengage && !resumingGreeting) {
             step("② 该不该回：对方还没回（最后一句是我说的），不主动追")
             return Outcome.Silent("对方还没回（最后一句是你发的），等对方回了再生成")
         }
@@ -250,7 +260,7 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         // 破冰不是"回最后一句"，所以不做 NecessityJudge —— 那套判据里
         // "说太近""对方在敷衍"这些理由在破冰场景下全都不适用。
         // 续发同理：这句话是用户写死的，不是"要不要接话"的判断对象。
-        val judgment = if (reengage || resumingGreeting || last == null) null else NecessityJudge.judge(
+        val judgment = if (greetOnly || reengage || resumingGreeting || last == null) null else NecessityJudge.judge(
             text = last.text,
             persona = persona,
             isPrivate = true,
@@ -287,7 +297,7 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         // ---- 3. 累不累 ----
         val tired = energy.isTired(now)
         val energyNow = "%.2f".format(energy.current(now))
-        if (tired && respectEnergy) {
+        if (tired && respectEnergy && !greetOnly) {
             step("③ 精力：$energyNow 偏低，稍等一下")
             return Outcome.Wait(
                 // 3 分钟而不是 8：精力低只该让人"慢一点"，不该让人"回不了"。
@@ -318,6 +328,7 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
             followup = followup,
             goodReplies = goodReplies,
             reengage = reengage,
+            greetOnly = greetOnly,
             detail = detail,
             recap = recap,
             greetingPart = greetingPart,

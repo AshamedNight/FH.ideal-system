@@ -149,7 +149,10 @@ class AutoReplyImeService : InputMethodService() {
         val phrases = AppConfig(this).quickPhrases.joinToString("\u241F")
         val feats = com.autoreply.app.core.Feature.values()
             .joinToString("") { if (com.autoreply.app.core.Features.isOn(this, it)) "1" else "0" }
-        return "$phrases\u241E$feats"
+        // 当前绑定的包名也要算进签名：面板上有按平台变的格子
+        //（读降级平台把「用开场白」换成「打招呼」），不算的话切到别的 App
+        // 仍会看到上一位平台的按钮 —— 同一次输入法实例不会重建视图。
+        return "$boundPkg\u241E$phrases\u241E$feats"
     }
 
     /**
@@ -336,7 +339,14 @@ class AutoReplyImeService : InputMethodService() {
             ))
             // 「破冰」按插件出现：「用开场白」归开场白库，「复制草稿」是最后手段，两者都常在。
             val actionCells = mutableListOf<android.view.View>()
-            if (cfg.feature(com.autoreply.app.core.Feature.GREETING)) {
+            // 读不到聊天记录的平台（他趣/觅友）换成「打招呼」：不等上下文，直接出
+            // 一句开场白（带本地已招呼去重），发送仍由人点。这类平台上「用开场白」
+            // 只是无去重地塞一句库里的句子，两条入口并存只会让人分不清点哪个。
+            val readDegraded =
+                com.autoreply.app.platform.Profiles.forPackage(boundPkg)?.readFallback == true
+            if (readDegraded) {
+                actionCells += panelCard("打招呼") { generate(clearFirst = true, greetOnly = true) }
+            } else if (cfg.feature(com.autoreply.app.core.Feature.GREETING)) {
                 actionCells += panelCard("用开场白") { useGreetingHook() }
             }
             // 破冰：对方沉默时主动换个话头。唯一会"在最后一句是我方时生成"的入口。
@@ -902,7 +912,7 @@ class AutoReplyImeService : InputMethodService() {
      * @param clearFirst 「换一句」先把我们上次写的那段擦掉，否则会叠成
      *   「怎么说怎么说」—— 和自动写入走同一个 [clearOwnDraft]，不另写一套。
      */
-    private fun generate(clearFirst: Boolean, reengage: Boolean = false) {
+    private fun generate(clearFirst: Boolean, reengage: Boolean = false, greetOnly: Boolean = false) {
         val svc = com.autoreply.app.capture.CaptureService.instance
         if (svc == null) {
             setStatus("读屏服务没开，读不到对话")
@@ -911,6 +921,7 @@ class AutoReplyImeService : InputMethodService() {
         if (clearFirst) currentInputConnection?.let { clearOwnDraft(it) }
         setStatus(
             when {
+                greetOnly -> "打招呼草稿生成中…"
                 reengage -> "破冰草稿生成中…"
                 clearFirst -> "换一句…"
                 else -> "生成中…"
@@ -919,7 +930,7 @@ class AutoReplyImeService : InputMethodService() {
 
         val cfg = AppConfig(this)
         com.autoreply.app.platform.ReplyRunner(svc, cfg)
-            .runOnce(manual = true, reengage = reengage) { r ->
+            .runOnce(manual = true, reengage = reengage, greetOnly = greetOnly) { r ->
             // 回调可能在后台线程，碰 View 必须回主线程
             mainHandler.post {
                 // 末尾带上"上下文 N 条"。草稿不对时，这是第一个要看的数：

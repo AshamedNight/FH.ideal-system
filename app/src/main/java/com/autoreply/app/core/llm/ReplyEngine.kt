@@ -132,6 +132,13 @@ class ReplyEngine(
          */
         reengage: Boolean = false,
         /**
+         * 主动打招呼：用户显式点了「打招呼」，不等对方说话、只要一句开场白。
+         *
+         * 和破冰的区别：破冰仍要上下文并交给模型；打招呼手里一条消息都没有，
+         * 直接用开场白库（或内置钩子库）**只出一条** —— 不走多发、不调模型。
+         */
+        greetOnly: Boolean = false,
+        /**
          * 她说过的**一个具体细节**（"我妈的血压"、"我家那只猫"）。
          *
          * 和 recall（整句回扣）不同：这个用来问"后来怎么样了"。
@@ -167,11 +174,11 @@ class ReplyEngine(
          */
         pkg: String = "",
     ): Result {
-        if (turns.isEmpty()) {
+        if (turns.isEmpty() && !greetOnly) {
             return Result.Blocked("没有对话消息")
         }
         val last = turns.lastOrNull { it.fromOther }
-        if (last == null && !reengage) {
+        if (last == null && !reengage && !greetOnly) {
             return Result.Blocked("没有对方发来的消息")
         }
 
@@ -210,6 +217,24 @@ class ReplyEngine(
         // 插件闸门与用户偏好分开：greetingEnabled 是"我勾没勾"，
         // Feature.GREETING 是"这个功能装没装"。两者都得成立才走模板。
         val greetAllowed = config.greetingEnabled && config.feature(Feature.GREETING)
+
+        // ---- 主动打招呼（他趣/觅友这类读不到页面的平台，人显式点）----
+        //
+        // 不等对方说什么、也不看「开场白库」开关：点「打招呼」就是要主动出一句。
+        // **只出一条**、不走多发 —— 连发几条是风控眼里最像脚本的形态
+        //（2026-12-18 欢友封号那台就是三条开场白连发 1.4 秒一条）。
+        // 也不调模型：主动打招呼手里没有任何上下文，模型只会写得更空泛。
+        // 用户库里有填得上的就用库（游标轮换，尽量不跟上次撞句），
+        // 全带 {昵称}/{原话} 填不上时用内置钩子库兜底；都没得填就明说。
+        if (greetOnly) {
+            pickGreeting(greetings, peer, echo)?.let {
+                return Result.Draft(it, 1, 0, 0, 0, single = true, source = "开场白库")
+            }
+            pickGreeting(GreetingHooks.DEFAULT, peer, echo)?.let {
+                return Result.Draft(it, 1, 0, 0, 0, single = true, source = "开场白库（内置）")
+            }
+            return Result.Blocked("开场白库里没有填得上的句子（都带 {昵称}/{原话}，而这里读不到）")
+        }
 
         // ---- 续发：这一套还没发完，这次只补第 N 条 ----
         //
