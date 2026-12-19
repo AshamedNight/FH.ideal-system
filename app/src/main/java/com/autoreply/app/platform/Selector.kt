@@ -268,6 +268,36 @@ data class PlatformProfile(
     val readFallback: Boolean = false,
 
     /**
+     * 主动打招呼：面板第一页把「用开场白」换成「打招呼」（走 [ReplyRunner.runOnce] 的 greetOnly）。
+     *
+     * 和 [readFallback] 的区别：读降级平台（他趣/觅友）读不到任何消息，所以每次只能打招呼；
+     * Soul 读得到聊天页，但从别人主页点「私聊」/新匹配进来是**空会话**（0 条消息，
+     * `#list_conversation` 里只有匹配卡），普通「生成下一条」会报「没有对话消息」。
+     * 「打招呼」不读上下文、只出一句开场白、记 GreetedStore（Soul 顶栏 `#tv_title`
+     * 读得到昵称 → 同一人 3 天内不重复），发送仍由人点。
+     */
+    val proactiveGreet: Boolean = false,
+
+    /**
+     * 会话列表页（消息 tab）的行容器（RecyclerView）—— **不是**聊天页的 [messageList]。
+     *
+     * Soul（2026-12-19 dump）：消息列表的 `#recycler_view` 的直接子节点就是会话行
+     * （每行可点击、约 228px 高），但行内昵称 / 最后一条 / 红点全对无障碍不可见。
+     * 为了能在会话间切换，配了它 + [chatBack] 才会在面板出现「回列表 / 下一位」
+     * 两个半自动按钮（只由人点，按行顺序盲点，不自动轮转）。
+     */
+    val convList: List<Selector> = emptyList(),
+
+    /**
+     * 聊天页的返回按钮（退回会话列表）。
+     *
+     * 只给「回列表 / 下一位」用：点 App 自己的返回键，不按系统返回 ——
+     * 系统返回在 AutoReply 前台时会把用户自己的界面退回桌面（见 CaptureService
+     * bringTargetToFront 的注释，踩过）。留空 = 这个平台没有半自动切换。
+     */
+    val chatBack: List<Selector> = emptyList(),
+
+    /**
      * 聊天内容区的上下边界（可选）。
      *
      * 心遇改版后消息 `TextView` 完全没有 id，只能按类型找；而按类型找会把
@@ -492,6 +522,9 @@ object Profiles {
                     sendEdgeTap = o.optBoolean("sendEdgeTap", false),
                     clipboardPreferred = o.optBoolean("clipboardPreferred", false),
                     readFallback = o.optBoolean("readFallback", false),
+                    proactiveGreet = o.optBoolean("proactiveGreet", false),
+                    convList = o.selectors("convList"),
+                    chatBack = o.selectors("chatBack"),
                     areaTop = o.selectors("areaTop"),
                     areaBottom = o.selectors("areaBottom"),
                     mineMinLeftRatio = o.optDouble("mineMinLeftRatio", 0.0)

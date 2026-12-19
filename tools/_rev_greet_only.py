@@ -93,9 +93,9 @@ CASES = [
      '    const val UNKNOWN_COOLDOWN_MS = 6_000L',
      '    const val UNKNOWN_COOLDOWN_MS = 60_000L'),
 
-    ("R14 面板不再区分读降级平台", IME,
-     '            val readDegraded =\n                com.autoreply.app.platform.Profiles.forPackage(boundPkg)?.readFallback == true',
-     '            val readDegraded = false'),
+    ("R14 面板不再区分打招呼平台", IME,
+     '            val greetMode = com.autoreply.app.platform.Profiles.forPackage(boundPkg)\n                ?.let { it.readFallback || it.proactiveGreet } == true',
+     '            val greetMode = false'),
 
     ("R15 panelSig 不带 boundPkg", IME,
      '        return "$boundPkg\\u241E$phrases\\u241E$feats"',

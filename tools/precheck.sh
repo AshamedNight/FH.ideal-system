@@ -1039,6 +1039,16 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 90. Soul 空会话主动打招呼 + 回列表/下一位（半自动盲点会话行、不发送）=="
+# 2026-12-19：Soul 消息列表行是空壳（无昵称/红点不可读），只能手动进会话。
+# 空会话页 proactiveGreet → 面板「打招呼」；chatBack+convList + ListHopper →
+# 面板「回列表 / 下一位」，一次一键、不自动轮转、不挑未读、不发送。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_soul_hop.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。

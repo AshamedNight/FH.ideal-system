@@ -366,12 +366,12 @@ class AutoReplyImeService : InputMethodService() {
             ))
             // 「破冰」按插件出现：「用开场白」归开场白库，「复制草稿」是最后手段，两者都常在。
             val actionCells = mutableListOf<android.view.View>()
-            // 读不到聊天记录的平台（他趣/觅友）换成「打招呼」：不等上下文，直接出
-            // 一句开场白（带本地已招呼去重），发送仍由人点。这类平台上「用开场白」
-            // 只是无去重地塞一句库里的句子，两条入口并存只会让人分不清点哪个。
-            val readDegraded =
-                com.autoreply.app.platform.Profiles.forPackage(boundPkg)?.readFallback == true
-            if (readDegraded) {
+            // 读不到聊天记录的平台（他趣/觅友）与需要主动打招呼的平台（Soul 空会话）都换成
+            // 「打招呼」：不等上下文，直接出一句开场白（带本地已招呼去重），发送仍由人点。
+            // 这两类平台上「用开场白」只是无去重地塞一句库里的句子，两条入口并存只会让人分不清。
+            val greetMode = com.autoreply.app.platform.Profiles.forPackage(boundPkg)
+                ?.let { it.readFallback || it.proactiveGreet } == true
+            if (greetMode) {
                 actionCells += panelCard("打招呼") { generate(clearFirst = true, greetOnly = true) }
             } else if (cfg.feature(com.autoreply.app.core.Feature.GREETING)) {
                 actionCells += panelCard("用开场白") { useGreetingHook() }
@@ -382,6 +382,17 @@ class AutoReplyImeService : InputMethodService() {
             }
             actionCells += panelCard("复制草稿") { copyCurrentDraft() }
             addView(rowOf(actionCells).apply { setPadding(0, dp(8), 0, 0) })
+            // 会话列表行读不到文字的平台（Soul）：半自动「回列表 / 下一位」。
+            // 只由人点，一次只切一个会话；不自动轮转、不盲点（行列表点顺序会因新消息变化）。
+            val hopProfile = com.autoreply.app.platform.Profiles.forPackage(boundPkg)
+            if (hopProfile != null && hopProfile.chatBack.isNotEmpty() && hopProfile.convList.isNotEmpty()) {
+                addView(
+                    rowOf(
+                        panelCard("回列表") { hopList(advance = false) },
+                        panelCard("下一位") { hopList(advance = true) },
+                    ).apply { setPadding(0, dp(8), 0, 0) }
+                )
+            }
             // 第三行两格：一个回 App 看判定链，一个手动换平台。
             //
             // 换平台从"连点自动切"改成"人点这一下" —— 切前台是整套流程里最显眼的动作，
@@ -1478,6 +1489,32 @@ class AutoReplyImeService : InputMethodService() {
             return
         }
         setStatus(svc.switchToNextPlatform())
+    }
+
+    /**
+     * 面板「回列表 / 下一位」：调 [com.autoreply.app.platform.ListHopper] 在后台线程跑一次。
+     *
+     * 只由人点 —— 和「生成」一样是手动动作，不接进自动触发 / 演示 / 连点，
+     * 所以不会出现"程序自己在会话间跳"的形态。
+     */
+    private fun hopList(advance: Boolean) {
+        val svc = com.autoreply.app.capture.CaptureService.instance
+        if (svc == null) {
+            setStatus("读屏服务没开，切不了")
+            return
+        }
+        setStatus(if (advance) "回列表找下一位…" else "回消息列表…")
+        Thread {
+            val msg = try {
+                com.autoreply.app.platform.ListHopper.hop(svc, advance)
+            } catch (e: Throwable) {
+                "切换出错：${e.message?.take(20) ?: e.javaClass.simpleName}"
+            }
+            mainHandler.post {
+                setStatus(msg.take(28))
+                refreshDraftLine()
+            }
+        }.start()
     }
 
     private fun openApp() {

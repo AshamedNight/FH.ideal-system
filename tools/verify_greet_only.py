@@ -277,12 +277,12 @@ check(check_window("", unk_ms, known_ms, unk_ms) is None,
       "复算：无昵称、窗口过后 → 放行（换人立刻能打）")
 
 print("\n【6】输入法面板：读降级平台显示「打招呼」，换了 App 会重建面板")
-check('Profiles.forPackage(boundPkg)?.readFallback == true' in IME,
-      "按当前绑定包名判断是否读降级平台")
+check('?.let { it.readFallback || it.proactiveGreet } == true' in IME,
+      "按当前绑定包名判断「打招呼」入口（读降级 或 需要主动打招呼的平台）")
 panel_zone = between(IME, "val actionCells = mutableListOf", 'actionCells += panelCard("复制草稿")')
 check('panelCard("打招呼") { generate(clearFirst = true, greetOnly = true) }' in panel_zone,
       "读降级平台出现「打招呼」按钮（只填不发）")
-check("if (readDegraded)" in panel_zone and "else if (cfg.feature(com.autoreply.app.core.Feature.GREETING))" in panel_zone,
+check("if (greetMode)" in panel_zone and "else if (cfg.feature(com.autoreply.app.core.Feature.GREETING))" in panel_zone,
       "「打招呼」与「用开场白」二选一（不会同时出现两条入口）")
 check('return "$boundPkg\\u241E$phrases\\u241E$feats"' in IME,
       "panelSig 含 boundPkg（切 App 时按平台重建面板，不留上一个平台的按钮）")
