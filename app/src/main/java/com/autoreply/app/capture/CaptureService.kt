@@ -2261,6 +2261,12 @@ class CaptureService : AccessibilityService() {
                     " —— 确认平台恢复正常后去 设置 → 节奏护栏 解除"
             )
         }
+        val pacerSt = pacer.status()
+        if (!cfg.drillMode && !allMock && pacerSt.usedThisHour >= pacerSt.hourlyCap) {
+            problems.add(
+                "本小时已达上限 ${pacerSt.hourlyCap} 条（全自动防风控限流，下小时再跑；手动点「生成下一条 / 换一句」仍可继续）"
+            )
+        }
 
         val profiles = installed.mapNotNull { Profiles.forPackage(it) }
         val usable = profiles.filter {
@@ -2335,7 +2341,7 @@ class CaptureService : AccessibilityService() {
         // 交友 / 聊赚平台每日硬上限（欢友/同城 40，其余交友 60）。
         if (!cfg.drillMode && ChatRiskGuard.exhausted(this, pkg)) {
             return "$name：今天全自动演示已达上限 ${ChatRiskGuard.used(this, pkg)}/${ChatRiskGuard.limitOf(pkg)} 条" +
-                "（${ChatRiskGuard.resetHint()}刷新）—— 防风控保护，今天不再继续全自动"
+                "（${ChatRiskGuard.resetHint()}刷新）—— 防风控保护，今天不再继续全自动（仍可手动点「生成下一条 / 换一句」辅助聊天）"
         }
         val feat = when (pkg) {
             "com.wuba" -> Feature.WUBA_SEARCH
@@ -3498,7 +3504,7 @@ class CaptureService : AccessibilityService() {
             val nowWall = System.currentTimeMillis()
             val st = PacerGuard(this, cfg).status(nowWall)
             if (st.usedThisHour >= st.hourlyCap) {
-                stopDemo("演示停下：本小时已达上限 ${st.hourlyCap} 条（防风控限流，下小时再跑）")
+                stopDemo("演示停下：本小时已达上限 ${st.hourlyCap} 条（防风控限流，下小时再跑；手动点「生成下一条 / 换一句」仍可继续）")
                 return
             }
             if (st.coolingUntil > nowWall) {
@@ -5518,7 +5524,7 @@ class CaptureService : AccessibilityService() {
         if (hasOther) {
             demoRotatePlatform(msg)
         } else {
-            stopDemo("演示停下：$msg —— 防风控保护，今天不再继续全自动")
+            stopDemo("演示停下：$msg —— 防风控保护，今天不再继续全自动（仍可手动点「生成下一条 / 换一句」辅助聊天）")
         }
     }
 
@@ -5948,6 +5954,16 @@ class CaptureService : AccessibilityService() {
                 "（${ChatRiskGuard.resetHint()}刷新）"
             stopOrRotateChatQuota(profile.pkg, msg)
             return
+        }
+        // 全自动演示的每小时硬上限（手动点「生成下一条 / 换一句」或半自动连点不在此受限）。
+        if (demoActive && !cfg.drillMode && !ChatRiskGuard.isExemptPkg(profile.pkg)) {
+            val pacerSt = PacerGuard(this, cfg).status()
+            if (pacerSt.usedThisHour >= pacerSt.hourlyCap) {
+                stopDemo(
+                    "演示停下：本小时已达上限 ${pacerSt.hourlyCap} 条（防风控限流，下小时再跑；手动点「生成下一条 / 换一句」仍可继续）"
+                )
+                return
+            }
         }
         // 平台已经在页面上报警（限流/验证/发送失败）—— 一步都不要再走。
         // 放在最前面：后面每一个动作（生成、填草稿、点下一个未读）都是"对外行为"。

@@ -20,6 +20,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TW = "app/src/main/java/com/autoreply/app/platform/TextWriter.kt"
 CAP = "app/src/main/java/com/autoreply/app/capture/CaptureService.kt"
 GUARD = "app/src/main/java/com/autoreply/app/core/guard/ChatRiskGuard.kt"
+PACER = "app/src/main/java/com/autoreply/app/core/guard/PacerGuard.kt"
+FLOW = "app/src/main/java/com/autoreply/app/core/guard/ReplyFlow.kt"
+RUNNER = "app/src/main/java/com/autoreply/app/platform/ReplyRunner.kt"
 NQ = "app/src/main/java/com/autoreply/app/platform/NodeQuery.kt"
 STRINGS = "app/src/main/res/values/strings.xml"
 
@@ -61,6 +64,9 @@ tw_raw = read(TW)
 tw = strip_comments(tw_raw)
 cap = strip_comments(read(CAP))
 guard = strip_comments(read(GUARD))
+pacer = strip_comments(read(PACER))
+flow = strip_comments(read(FLOW))
+runner = strip_comments(read(RUNNER))
 nq = strip_comments(read(NQ))
 strings = read(STRINGS)
 
@@ -210,6 +216,39 @@ for name, m in (("app_name", m_app), ("service_label", m_svc), ("service_notify_
 desc_val = m_desc.group(1) if m_desc else ""
 check(bool(desc_val) and "自动回复" not in desc_val,
       "accessibility_desc 已去掉「自动回复」字样")
+
+print("\n【6】全自动严管单日+每小时上限 / 半自动与手动「生成下一条/换一句」不限条数只保留熔断")
+pacer_chk = fn_body(pacer, "check")
+halted_pos = pacer_chk.find("val halted = haltedUntil()")
+cap_guard_pos = pacer_chk.find("if (respectHourlyCap)")
+cap_cmp_pos = pacer_chk.find("used >= config.hourlyCap")
+check("respectHourlyCap: Boolean = true" in pacer_chk
+      and 0 <= halted_pos < cap_guard_pos < cap_cmp_pos,
+      "PacerGuard.check 支持 respectHourlyCap（默认 true），熔断始终先于每小时上限判定")
+
+decide_fn = fn_body(flow, "decide", 12000)
+check("respectHourlyCap: Boolean = !manual" in decide_fn
+      and "pacer.check(now, respectCooldown, respectHourlyCap)" in decide_fn,
+      "ReplyFlow.decide 默认按 !manual 控制每小时上限并透传给 PacerGuard.check")
+
+run_once_fn = fn_body(runner, "runOnce", 28000)
+run_greet_fn = fn_body(runner, "runGreetOnly", 6000)
+check("respectHourlyCap = (!manual || service.demoActive) && !config.drillMode" in run_once_fn,
+      "ReplyRunner.runOnce：全自动演示与后台自动触发受每小时上限约束，手动/半自动连点放行")
+check("respectHourlyCap = false" in run_greet_fn,
+      "ReplyRunner.runGreetOnly：手动打招呼放开每小时上限（仍保留平台熔断与 72h 去重）")
+
+sb_fn = fn_body(cap, "startBatch")
+check("pacerSt.usedThisHour >= pacerSt.hourlyCap" in pre_fn
+      and "生成下一条 / 换一句" in pre_fn,
+      "demoPreflight 入口拦截每小时满额的全自动演示，并提示手动生成仍可用")
+check("pacerSt.usedThisHour >= pacerSt.hourlyCap" in stp_fn
+      and "if (demoActive && !cfg.drillMode && !ChatRiskGuard.isExemptPkg(profile.pkg))" in stp_fn,
+      "batchStep 仅在 demoActive 时拦截每小时满额，半自动连点不拦截")
+check("ChatRiskGuard" not in sb_fn and "hourlyCap" not in sb_fn,
+      "startBatch 半自动连点入口不受交友单日上限与每小时上限拦截")
+check("生成下一条 / 换一句" in blk_fn and "生成下一条 / 换一句" in sor_fn,
+      "单日上限停演示文案明确告知仍可手动点「生成下一条 / 换一句」辅助聊天")
 
 print("\n汇总：%d 通过，%d 失败" % (len(oks), len(fails)))
 sys.exit(1 if fails else 0)

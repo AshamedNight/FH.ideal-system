@@ -40,11 +40,15 @@ class PacerGuard(context: Context, private val config: AppConfig) {
      * @param respectCooldown 是否理会「程序自己歇的那段」。
      *   手动点按钮时传 false —— 冷却是拟人机制，不是平台风险；
      *   用户明确要求动手时还拿它拦人，就变成碍事。
-     *   **熔断（trip）不受这个开关影响**：那是平台已经报警了，必须等。
+     * @param respectHourlyCap 是否执行每小时硬上限。
+     *   全自动演示与后台自动触发传 true；手动点「生成下一条 / 换一句 / 打招呼 / 破冰」或半自动连点
+     *   传 false —— 发送权在人手里，不应因为全自动跑满限额而卡死人工辅助生成。
+     *   **熔断（trip）不受这两个开关影响**：那是平台已经报警了，必须等。
      */
     fun check(
         now: Long = System.currentTimeMillis(),
         respectCooldown: Boolean = true,
+        respectHourlyCap: Boolean = true,
     ): Decision {
         val halted = haltedUntil()
         if (halted > now) {
@@ -62,10 +66,12 @@ class PacerGuard(context: Context, private val config: AppConfig) {
             }
         }
 
-        val used = usedInCurrentHour(now)
-        if (used >= config.hourlyCap) {
-            val nextHour = nextHourStart(now)
-            return Decision.Block("本小时已达上限 ${config.hourlyCap} 条", nextHour - now)
+        if (respectHourlyCap) {
+            val used = usedInCurrentHour(now)
+            if (used >= config.hourlyCap) {
+                val nextHour = nextHourStart(now)
+                return Decision.Block("本小时已达上限 ${config.hourlyCap} 条", nextHour - now)
+            }
         }
 
         return Decision.Allow

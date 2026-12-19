@@ -193,10 +193,10 @@ check(0 < g_pos < gen.find("if (greetAllowed && config.greetingMulti && greeting
 print("\n【3】ReplyFlow：风险闸门照旧，只跳过「回复类」判断")
 check("greetOnly: Boolean = false" in FLOW, "ReplyFlow.decide 新增 greetOnly 参数")
 dec = fun_block(FLOW, "fun decide(")
-pacer_at = dec.find("pacer.check(now, respectCooldown)")
+pacer_at = dec.find("pacer.check(now, respectCooldown, respectHourlyCap)")
 greet_at = dec.find("if (greetOnly)")
 check(0 <= pacer_at < greet_at,
-      "平台风险闸门（PacerGuard：熔断/本小时上限）排在 greetOnly 之前，打招呼同样受限")
+      "平台风险闸门（PacerGuard：熔断在首位）排在 greetOnly 之前，打招呼遇熔断同样拦")
 for guard in (
     "if (!greetOnly && turns.isEmpty())",
     "if (!greetOnly && last == null && !reengage)",

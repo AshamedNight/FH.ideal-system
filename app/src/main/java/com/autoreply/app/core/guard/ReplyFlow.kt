@@ -114,7 +114,10 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
      * @param respectCooldown 是否理会「程序自己歇的那段」长冷却。**手动时同样传 false。**
      *   同理：冷却属于拟人，不属于平台风险。
      *
-     *   **两个开关都不影响平台闸门的核心部分**（每小时上限、熔断）—— 那才是真护栏。
+     * @param respectHourlyCap 是否执行每小时上限。全自动演示和后台自动触发传 true；
+     *   手动点「生成下一条 / 换一句 / 打招呼 / 破冰」或半自动连点传 false（由人决定发不发）。
+     *
+     *   **以上开关都不影响平台真报警后的整段熔断（haltedUntil）**—— 平台报警时必须等。
      */
     fun decide(
         turns: List<Turn>,
@@ -136,6 +139,11 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
          * 那是"说错代价大"，不是"时机不对"。
          */
         manual: Boolean = false,
+        /**
+         * 是否执行每小时发送上限。默认非手动时生效（`!manual`）；
+         * 全自动演示即使走 `manual = true` 也会显式传 `true`，保持严管。
+         */
+        respectHourlyCap: Boolean = !manual,
         /**
          * 「关于对方」的事实（"28 岁"、"在淄博"…），来自会话记忆库。
          * 读不到昵称的平台这里是空的 —— 那时宁可什么都不带，也不能串到别人身上。
@@ -200,14 +208,17 @@ class ReplyFlow(context: Context, private val config: AppConfig) {
         if (followup.isNotBlank()) step("⓪ 跟进：${followup.take(20)}")
 
         // ---- 1. 平台风险闸门 ----
-        when (val d = pacer.check(now, respectCooldown)) {
+        // 手动/半自动辅助（respectHourlyCap = false）放开每小时上限，只保留平台报警熔断；
+        // 全自动演示与后台自动触发（respectHourlyCap = true）严格执行每小时上限 + 熔断。
+        when (val d = pacer.check(now, respectCooldown, respectHourlyCap)) {
             is PacerGuard.Decision.Block -> {
                 step("① 平台闸门：拦截 — ${d.reason}")
                 return Outcome.Wait(d.retryAfterMs, d.reason)
             }
             is PacerGuard.Decision.Allow -> {
                 val st = pacer.status(now)
-                step("① 平台闸门：通过（本小时 ${st.usedThisHour}/${st.hourlyCap}）")
+                val suffix = if (respectHourlyCap) "" else "，手动/半自动不限"
+                step("① 平台闸门：通过（本小时 ${st.usedThisHour}/${st.hourlyCap}$suffix）")
             }
         }
 

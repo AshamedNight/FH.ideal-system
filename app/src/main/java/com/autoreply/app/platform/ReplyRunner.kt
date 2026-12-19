@@ -656,6 +656,10 @@ class ReplyRunner(
                     // 只放开护栏是不够的 —— 连发到第 16 条还是会卡在"精力低"。
                     respectEnergy = !(manual || config.drillMode),
                     respectCooldown = !(manual || config.drillMode),
+                    // 每小时上限只约束全自动演示与后台自动触发；
+                    // 手动点「生成下一条 / 换一句 / 破冰」或半自动连点（!service.demoActive）不拦，
+                    // 仍由人决定发不发；平台真报警后的整段熔断在 PacerGuard 里始终生效。
+                    respectHourlyCap = (!manual || service.demoActive) && !config.drillMode,
                     // 连点 / 演练也算"人要求现在就做"：第②层的"先等几分钟"同样要让路。
                     // 不让路的话连点一圈全是「想回但先等」，界面上看起来就是卡死。
                     manual = manual || config.drillMode,
@@ -773,6 +777,7 @@ class ReplyRunner(
                     now = now,
                     respectEnergy = false,
                     respectCooldown = false,
+                    respectHourlyCap = false,
                     manual = true,
                     peer = peer,
                     greetOnly = true,

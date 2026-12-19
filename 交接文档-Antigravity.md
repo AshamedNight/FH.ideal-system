@@ -1,117 +1,102 @@
 # Antigravity 交接文档 · AutoReply 项目
 
-> **最后更新**：2026-12-12 12:50  
-> **代码基线**：`main` @ `d41ea39`（含总后台面板/现场包/健康度/每日汇总、720/1080 机型自动发送修复、爱聊系统灰框救援、五格开场白）；**工作区含未提交的回复质量升级改动**（语义接地 `Grounding.kt`、语料挖掘 `mine_corpus.py`、`voice`/`emotion_pattern`、以及本轮新建的人设模板 V2 扩展字段 + 轻量 3 档关系节奏 + 上下文扩容 + 「小陈同学」V2 融合升级与旧版清理）  
-> **协作分工**：多 Agent 协作开发（另一协作线主攻总后台 / 自动发送与真机读屏兜底；Antigravity 负责架构诊断、回复质量与人设体系升级、Code Review 及改造方案设计）。
+> **最后更新**：2026-12-19 21:45  
+> **代码基线**：`main` @ `8266f88` + 半自动/手动每小时上限放行补丁（本机 `:app:assembleDebug` 编译通过，88/88 校验脚本全绿）  
+> **配套知识库**：`D:\zsk`（Obsidian Karpathy LLM Wiki，与本仓库独立存放，通过 `tools/sync_zsk_personas.py` 双向对账编译，同步规范见 `D:\zsk\outputs\同步书-zsk与autoreply闭环.md`）  
+> **协作分工**：多 Agent 协作开发（另一协作线主攻多平台 dump 接入 / BOSS & 58 / Soul / 总后台与发布；Antigravity 负责架构诊断、回复质量与人设体系升级、知识库闭环、风控审计与改造方案落地）。
 
 ---
 
 ## 一、项目速览与铁律（接手必读）
 
-- **形态**：Android 社交平台自动回复辅助 App（Kotlin，支持心遇 / 同城夜聊 / 爱聊 / 伊对 / 他趣 / 觅友 / 欢友 / 抖音），通过无障碍服务读屏 + 自带极简输入法（`AutoReplyImeService`）写入草稿；他趣/觅友等摘树且 `FLAG_SECURE` 平台走通知 + 复制即触发 + 自记账降级链路。
+- **形态**：Android 社交与招聘平台辅助回复 App（Kotlin，内置 11 个真实平台：抖音 / 心遇 / 同城夜聊 / 欢友 / 他趣 / 爱聊 / 伊对 / 觅友 / BOSS 直聘 / 58 同城 / Soul），通过无障碍服务读屏 + 自带极简输入法（`AutoReplyImeService` / 简输入）写入草稿；他趣/觅友等摘树平台走通知 + 复制即触发 + 打招呼降级链路。
 - **产品铁律**：
-  1. **永远不代点发送文字**（只填草稿，发送由人点）；语音条采用 `dispatchGesture` 长按平台「按住 说话」录用户真声。唯一例外是默认关闭的「全自动演示」（二次确认 + 条数/时长双闸，只在自动演示整条链路时用）。
+  1. **默认模式永远不代点发送文字**（只填草稿，发送由人点）；语音条采用 `dispatchGesture` 长按平台「按住 说话」录用户真声。唯一例外是出厂默认关闭的「全自动演示」（二次确认 + 条数/时长双闸 + 平台每日硬上限 + 夜间静默 + 熔断护栏）。
   2. **零第三方依赖**：不引 androidx / Material / OkHttp / Gson，网络/JSON/SQLite/UI 全部用 Android 原生 API。
-  3. **提交前必须跑预检**：`tools/precheck.sh` 已扩至 **64 步**（Windows 沙箱内可直接用 `python` 批量跑 `tools/check_*.py`、`tools/verify_*.py`、`voice_profile.py`、`export_voice_golden.py --check`、`mine_corpus.py --selfcheck` 等）。
-  4. **Kotlin 编译期高频踩坑（无本地编译或跨环境改码时必须人眼核对）**：
+  3. **本机可编译、可跑模拟器**：`D:\android-local` 已装好 JDK 17 + Android SDK + Gradle 8.2 + AVD + 固定签名密钥 `autoreply.p12`（**别再写本机编译不了**）。本地编译命令参考 `tools/local-dev.sh`，正式发布包仍走 GitHub Actions。
+  4. **提交前必须跑预检 + 反向验证**：`tools/precheck.sh` 已扩至 **96 步**（Windows 下可用 `python` 批量跑全部 `tools/check_*.py` + `tools/verify_*.py`、`voice_profile.py`、`export_voice_golden.py --check`、`mine_corpus.py --selfcheck`）；**新增 `verify_*.py` 必须配 `_rev_*.py` 反向破坏验证**，且直接用 `:app:assembleDebug` 验真编译。
+  5. **Kotlin 编译期高频注意项**：
      - SQLite `selectionArgs` 中时间戳/数字必须显式 `.toString()`，写库走后台线程；
      - **带尾随 lambda 的函数（如 `runOnce(..., onDone = ...)`）新增默认参数必须放在 lambda 参数之前**；
-     - **会被重新赋值的非空局部变量（如 `var root`）必须用 `?: run { ...; return }` 直接声明为非空类型**；
+     - **会被重新赋值的非空局部变量必须用 `?: run { ...; return }` 声明为非空类型**；
      - **块注释 / KDoc 内严禁出现 `/*` 或 `*/`**；
-     - **Java 静态嵌套类在 Kotlin 子类里写全限定名**；
      - **字符串模板 `$var` 紧跟汉字必须加花括号 `${var}汉字`**，且 Kotlin lambda 不支持 `vararg`；
-     - **API 34 平台可空注解**：如 `ClipData.Item.uri` 须 `mapNotNull { ... }.toTypedArray()`；
-     - **relay `adminPage()` 模板字符串**：严禁裸反引号和单反斜杠 `\n`（须双反斜杠或用「」）。
-  5. **保护上游 Prefix Cache**：`system` prompt 必须保持字面稳定（`few_shot`、`dialogues`、`core_tension`、`strategies`、`topic_heat` 固定顺序、绝不打乱），任何按轮次/概率/时间/关系阶段变化的内容一律放 `user`。
-  6. **隐私边界**：默认不落盘聊天原文（`ChatLogStore` 默认关），`/素材/` 在 `.gitignore` 内绝不入库，记忆库只存抽取后的事实、跟进项、统计与正样例。
-- **项目记忆库**：`.workbuddy/memory/MEMORY.md` 及每日 `.workbuddy/memory/YYYY-MM-DD.md` 记录全部踩坑与决策背景，排查前优先查阅最新日期日志。
+     - **relay `adminPage()` 模板字符串**：严禁裸反引号和单反斜杠 `\n`；
+     - **VoiceCheck 安全约束**：`VoiceCheck.kt` 调 `engine.oocOf(sample, "", burst = true)` 时 `lastOtherText` 为空，任何依赖对方原话的 `oocOf` 判据在 `lastOtherText.isBlank()` 时必须直接跳过。
+  6. **保护上游 Prefix Cache**：`ReplyEngine.buildSystem()` 必须保持字节稳定（字段与条目固定顺序、追加只往末尾加），任何按轮次/概率/时间/关系阶段/软钩子变化的内容一律放 `buildUser()`。
+  7. **隐私与目录边界**：默认不落盘聊天原文（`ChatLogStore` 默认关）；`素材/` 在 `.gitignore` 内绝不入库；`D:\zsk` 保持独立在仓库外（防止 `raw\` 隐私素材误入 Git）；**根目录当前有未跟踪的 vlog 素材（8 个 `.mp4`、`vlog/`、`制作清爽明亮vlog参考讨论.miora`），提交代码时切勿 `git add .` 误带入库**。
+- **项目记忆库**：`.workbuddy/memory/MEMORY.md`（精简硬约束）及每日 `.workbuddy/memory/YYYY-MM-DD.md` 记录全部踩坑与决策背景，排查前优先查阅最新日期日志。
 
 ---
 
-## 二、截至 2026-12-12 的核心进展
+## 二、截至 2026-12-19 的核心进展
 
-### A. 已提交到 `main`（截至 `d41ea39`）
-1. **前期基线（至 `05adaf5`）**：方向判定、会话记忆 SQLite（DB v7 含 `first_seen`/`details`/`followups`/`reply_stats`/`good_replies`）、原生多轮 `messages`、提问三模式、破冰、多发开场白续发、女娲/达尔文声音体检与棘轮、人设工坊进 App（支持从聊天记录导入）、分条盯输入框、引用气泡剥离。
-2. **全自动演示与真机发送链路深度加固（12-05 ~ 12-12，`d41ea39`）**：
-   - 同城/欢友自绘发送键落点与 `inputRowTail` 形状判据；草稿被平台清空后重放不重新生成 + 冷却自启动 + 手动粘贴等待；
-   - 720 机型窄屏 `demoBoxHasText` 单一判据 + 列表页无红点按首行兜底 + `RunLog` 日志落盘 + 窗口轨迹 + 前台 1.5s 轮询；
-   - 1080x2280 新机型（OPPO R15）`NodeQuery.sendTextButton()` 文案「发送」键优先 + 失败现场采集（`d41ea39`）；
-   - 爱聊 `#system_info` 灰框占位识别与自动/手动双路自动上滑救援（`e81a6fc`）；
-   - 多发开场白 3 格扩至 5 格（`GREETING_MULTI_SLOTS = 5`，填几条发几条，`c26407f`）。
-3. **总后台看板（`relay/relay.js` + 设备心跳/现场包，`8ee1fc7`）**：
-   - 设备五档状态 + `idleSec` 跨重启不撒谎 + 现场包 `/v1/incident` + 按机型健康度 + 按 `code` 统计影响台数 + 每日汇总横幅（邮件通道预留但不发信）。
+### A. 回复质量升级 & `D:\zsk` 知识库闭环（12-12 ~ 12-19）
+1. **人设 V2 体系 + 关系节奏 + 上下文扩容（`da4289e`）**：
+   - `Persona.kt` / `ReplyEngine.kt` 支持 V2 扩展字段：`core_tension`、`strategies`、`topic_heat`（固定进 `system`）与 `relationship_stages`（`newbie`/`familiar`/`close`，仅命中档位进 `user`）；
+   - 上下文扩容至最近 100 条（`CONTEXT_TURNS=50` + `OLDER_TURNS=50`），`SessionStore.digest` 扩至 10 条，接入 `Grounding.kt` 语义接地、`voice`/`emotion_pattern`、`mine_corpus.py`；
+   - 「小陈同学」完成 V2 融合升级并清理旧版「小陈大夫」，同步更新 `voice_golden.json`。
+2. **治敷衍与高聊欲防线（`1d5ef30`，precheck 第 69 步）**：
+   - 收紧极短轮 `shortTurn`（概率 20%→10%，新手期/问句/情绪轮/对方 ≥7 字禁用）；
+   - 新增非问句 **Soft Hook（软钩子）** 居中档位（`askMode==NONE` 且对方积极聊天时在 `user` 末尾轻推一句非问句接话引子，不破前缀缓存）；
+   - `oocOf` 增设第 ⑤ 步 `isPerfunctoryReply` 纯敷衍拦截与 `PERFUNCTORY` 专用重写（豁免空原话/告别语/`COLD`/安慰场景）；
+   - 放宽 `adaptiveMaxChars`，默认 `askGapMinutes` 从 `8 → 3` 分钟。
+3. **Obsidian `D:\zsk` 闭环落地（`f5438c8` + `D:\zsk` 全量同步）**：
+   - 确立 Karpathy LLM Wiki 无向量 RAG 离线编译路线（运行时 0ms 延迟）；
+   - 新建 [tools/sync_zsk_personas.py](file:///c:/Users/19506/Desktop/jobpilot/autoreply/tools/sync_zsk_personas.py)（`--check` / `--write` / `--sync-root` / `--bootstrap`），`小张-淄博` 与 `小陈同学` 各自 5 文件（`00`~`40.md`）与 `assets/personas/*.json` 已实现 0 差异对齐。
 
-### B. 工作区未提交：回复质量与人设体系升级（2026-12-06 ~ 12-12）
-1. **另一协作线留存的回复质量底层改动（未提交）**：
-   - **语义接地（`Grounding.kt`）**：拦截“问天气答吃饭”等答非所问，四类可枚举高频话题（天气/吃饭/几点/睡觉）命中即触发 `OFF_TOPIC` 重写；
-   - **角色声音与脾气（`Persona.kt` + `Emotion.kt`）**：新增 `voice`（专属口头反应词/语气词/打字习惯）与 `emotion_pattern`（高兴/生气/委屈/累四档行为描写）；
-   - **离线语料挖掘（`tools/mine_corpus.py` + `tools/mine.bat`）**：从手机导出的 `ChatLogStore` 日志里按“对方接话/口头禅/长度”打分回流高质量 `few_shot`。
-2. **本轮 Antigravity 完成的 4 项架构与人设升级（未提交，64 步预检已对齐）**：
-   - **选型结论固化**：
-     - **RAG vs 纯文本聊天记录**：现阶段先不上重型 RAG，继续提纯高质量纯文本聊天记录扩充 `dialogues` / `few_shot`（吃满 `system` Prefix Cache 红利）；等单人设精选案例超 150~200 条或需挂载大体积业务文档时，再在服务端做「BM25 + 中文 Embedding API 轻量混合检索 → Top-K 塞 `user`」。
-     - **Obsidian 评估**：Obsidian 本体无内置向量库，社区插件（如 Smart Connections）内置小模型中文差且无法直接作为 Android 生产后端服务；仅可当人类编辑/沉淀 `.md` 素材的前端工具，运行时 RAG 不应绑在 Obsidian 上。
-   - **新建融合精简版人设模板 V2 + 引擎字段支持**：
-     - 剥离“桃厂 111 灵魂引擎 V1.2”中不适合社交短句聊天的全部冗余（几十个浮点参数与七字段、括号动作描写、350 行伪 Python 代码、1~5 级亲昵/涉黄风险、250 分好感度公式、星火共鸣长模板），只抽取 4 个高价值维度融入现有 JSON 体系：
-       - `core_tension`（核心反差，1~2 句）→ `buildSystem()` 紧跟 `identity`；
-       - `strategies`（分场景做法与话术包装）→ `buildSystem()` 紧跟 `rules`；
-       - `topic_heat`（`hot`/`cold` 话题冷热开关）→ `buildSystem()` 紧跟 `opinions`；
-       - `relationship_stages`（`newbie`/`familiar`/`close` 三档分寸）→ 仅命中档位进 `buildUser()`。
-     - 新增根目录模板：[人设模板-V2.md](file:///c:/Users/19506/Desktop/jobpilot/autoreply/人设模板-V2.md) 与 [人设模板-V2.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/人设模板-V2.json)。
-   - **轻量级 3 档关系节奏全链路落地**：
-     - `SessionStore.relationStage()` / `classifyStage()` 按客观累计消息数与认识天数自动判档：`newbie`（≤8 条且 <2 天）/ `familiar`（9~25 条或满 2 天）/ `close`（≥26 条或满 3 天）；无昵称返回空串防串人；
-     - 修复 `SessionStore.observe()` 覆写 `msg_count` 导致重启后聊天深度倒退的问题（改为 `maxOf(prev.second, turns.size)`）；
-     - 贯通 `SessionStore` → `ReplyRunner` / `MainActivity` → `ReplyFlow` → `ReplyEngine.buildUser()`（放 `user` 端不破缓存）。
-   - **上下文太短系统性扩容**：
-     - `ConversationMemory.kt`：`MAX_TURNS` `60 → 120`、`MAX_SESSIONS` `32 → 48`、`OVERLAP_MAX` `6 → 8`；
-     - `ReplyEngine.kt`：`CONTEXT_TURNS` `32 → 50`、`OLDER_TURNS` `24 → 50`、`OLDER_CHARS` `26 → 36`（总覆盖深度达 100 条 / 约 40~50 轮），`buildHistory` 同步覆盖最近 100 条气泡；
-     - `SessionStore.kt`：`digest(limit)` `6 → 10`。
-   - **「小陈同学」V2 融合升级 & 旧版清理**：
-     - 确认原「小陈大夫」与新「小陈同学」为同一人设，**已删除旧版** `app/src/main/assets/personas/小陈大夫.json` 与 `人设-小陈大夫.json`；
-     - 生成新版 [app/src/main/assets/personas/小陈同学.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/assets/personas/小陈同学.json) 与根目录 [人设-小陈同学.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/人设-小陈同学.json)：融合云南曲靖师宗 + 文山高中 + 七兄妹排老三住校勤工俭学 + 158cm/46kg 爱笑反差穿搭 + 学医淄博实习毕业 + 济南历城华山 + 中律捷流量运营认知 + 务实重品质且尊重他人花钱自由的消费观 + 不接受被剥夺选择权底线；彻底剔除“老谢”剧本绑定（`老谢` 入 `taboo_words`）、另有所属、男女代词混用、2006 出生冲突、植物残留与书面采访腔；保留 5 段真实多轮 `dialogues` + 扩充至 36 条 `few_shot`（总样本 66 条，均长 13.4 字，p90 26 字，0 破功）并重算 [app/src/main/assets/voice_golden.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/assets/voice_golden.json)。
-   - **新增校验**：[tools/verify_persona_v2.py](file:///c:/Users/19506/Desktop/jobpilot/autoreply/tools/verify_persona_v2.py) 已接入 `tools/precheck.sh`（第 64 步），同步更新 `tools/verify_memory_merge.py`；25 项核心静态与逻辑校验全绿。
+### B. 平台扩展、半自动交互与发布基础设施（#219 ~ #229，至 `52de5b7`）
+1. **分发与构建防翻车**：地址发现 `bootstrap.json` + `activeRelayUrl`（防 cpolar 随机域名失效）、`signing.json` 唯一签名指纹（防本机/CI 密钥分叉）、`version.json` 版本号单一真相（防降级安装）。
+2. **招聘平台（BOSS 直聘 / 58 同城）**：搜索关键词逐岗打招呼/投递（60~150s 间隔）、BOSS 每 30 个查回复 + 固定话术 + 换微信开关、**`GreetQuota` 每日 50 个硬上限（9:00 刷新）+ 两包名同填自动互切**。
+3. **Soul / 他趣 / 觅友 / 陌陌**：
+   - 模拟打字 `Feature.TYPING_SIM`（1~3 字分段 90~260ms 上屏 + 标点停顿 + 四层防重复输入）；
+   - 他趣/觅友打招呼模式 `GreetedStore` + `ClipboardPeerText` 过滤包名/代码垃圾；
+   - Soul 普通聊天页 + 纯表情补 `[表情]` + 半自动「回列表/下一位」（`ListHopper`）+ 主页无障碍浮签「私聊打招呼」（`ProfileGreetBubble`，免悬浮窗权限）；
+   - `PlatformCatalog` 内置平台自动检测 + 设置页勾选/首页单多平台运行选择；
+   - 陌陌（`com.immomo.momo`）首批 3 份 dump 评估完成（列表可读、输入框可读可写、消息气泡为 WebView 需补普通文字气泡 dump）。
+
+### C. 欢友封号复盘 + 风控四件套 & 半自动辅助解绑（`8266f88` 起，precheck 第 96 步）
+1. **拟人化手势（`TextWriter.kt`）**：`tapNode` 节点安全区内 ±22%（≤14px，留 2px 边距）随机落点；`tapAt` 默认 ±6px 偏移 + 指尖微漂移（≤1.8px）+ **50~135ms** 随机按压时长；`swipeUpIn` 二次贝塞尔微弯轨迹 + **320~540ms** 随机时长。
+2. **演示节奏与冷却护栏（`CaptureService.kt`）**：
+   - 跨会话主间隔由 4~10s 收紧为 **35~90s** 随机（尊重更大的 `minGapSeconds`）+ **15% 长尾发呆停顿（30~120s）**，首页实时显示防风控倒计时；
+   - 修复欢友/同城 `inputText == null` 导致 `typingDelayMs` 恒定 1.8s 的 Bug（回退用 `demoDraftText` 算真实字数，区间提至 2.4~12s）；
+   - `recordPacerSent`（2s 去重）统一向 `PacerGuard` 记账，演示在预检/主循环/排下一轮接入每小时上限拦截与连发长冷却排程。
+3. **交友/聊赚每日硬上限 + 夜间静默 + 强风控告警 + 半自动解绑（`ChatRiskGuard.kt` + `PacerGuard.kt` + `ReplyFlow.kt` + `ReplyRunner.kt` + `NodeQuery.kt`）**：
+   - 高敏聊赚（欢友/同城夜聊）单日硬上限 **40 条**，其余交友平台 **60 条**（9:00 刷新、不受演示设置影响、沙盒 `com.mock.*` 豁免）；夜间静默窗口 **00:30–07:30**；
+   - **全自动严管、半自动/手动不卡生成**：单日硬上限与每小时条数上限仅约束全自动演示（及后台自动触发）；上限停演示后，半自动连点与简输入面板点「生成下一条 / 换一句 / 打招呼 / 破冰」均不限条数、继续由人发送（平台真报警后的整段熔断 `haltedUntil` 始终照常拦）；
+   - `riskBanner()` 扩充滑块/图形/人机验证、封禁、禁言、达上限等强告警短语（保留 ≤24 字防误报护栏）。
+4. **标签中性化（`strings.xml`）**：`app_name` / `service_label` / `service_notify_label` 统一改为「简助 / 简助 界面辅助 / 简助 通知辅助」，去除「AutoReply / 自动回复」明牌字样（保留 `applicationId = "com.autoreply.app"` 兼容覆盖升级）。
 
 ---
 
-## 三、新会话优先待办
+## 三、当前待办与下一步方向
 
-1. **统一提交工作区未提交的回复质量升级改动并打新包**：
-   - 工作区目前集中了 `Grounding.kt`、`mine_corpus.py`、`voice`/`emotion_pattern`、以及本轮 V2 人设字段 + 3 档关系节奏 + 上下文扩容 + 「小陈同学」升级 + `voice_golden.json` 更新，建议先跑一次完整 `bash tools/precheck.sh`（全 64 步）确认全绿后合并提交并触发 CI 出包。
-2. **同步升级「小张-淄博.json」到 V2 字段（可选）**：
-   - `小张-淄博.json` 目前仍是 V1 结构（向后兼容可正常运行），按 [人设模板-V2.md](file:///c:/Users/19506/Desktop/jobpilot/autoreply/人设模板-V2.md) 补上 `core_tension`、`strategies`、`topic_heat`、`relationship_stages` 4 个字段后，刚认识就喊「哥们/我靠」的问题也能被 `newbie` 档压住。
-3. **真机实测与语料沉淀**：
-   - 装新包后在「话术管理 → 同步最新内置人设」刷出新版「小陈同学」并切换生效，观察长对话记忆（20~40 轮不遗忘）、初识/渐熟/熟人语气过渡、以及 `strategies`/`topic_heat` 体感；
-   - 跑 3~7 天后导出 `ChatLogStore` 真机聊天日志，用 `python tools/mine_corpus.py` 挖掘高光多轮对话，把「小陈同学」和「小张」的 `dialogues` 各扩到 8~10 段；
-   - 跟踪 OPPO R15（1080x2280）装 `d41ea39` 新包后文案「发送」键实测日志。
-4. **注意根目录未跟踪的 2 份原始 `.docx` 参考文档**：
-   - 根目录留有莫菲丝、爱丽丝两份 `.docx` 参考文件（已被提炼进 V2 模板），提交前注意不要误 `git add` 进仓库（可移入 `.gitignore` 的 `素材/` 或删除）。
+1. **真机实测新包**：重点核验防风控节奏倒计时、全自动达单日/每小时上限停演示后手动「生成下一条 / 换一句」可继续生成、欢友/同城随机落点命中率、Soul 浮签与防重复输入、以及内置平台自动检测弹窗。
+3. **抓不到树平台的读侧破局（他趣 / 觅友 / 陌陌 WebView 气泡）**：
+   - 若坚持零第三方依赖：评估 **Android 11+ `AccessibilityService.takeScreenshot()` 按需单帧 + 中转 VLM 读图直回**（最省维护，需确认隐私边界）；
+   - 若坚持聊天图不离机：评估端侧 OCR（ML Kit / RapidOCR，见 [方案-他趣OCR评估.md](file:///c:/Users/19506/Desktop/jobpilot/autoreply/%E6%96%B9%E6%A1%88-%E4%BB%96%E8%B6%A3OCR%E8%AF%84%E4%BC%B0.md)）。
+4. **人设升级与 `D:\zsk` 沉淀（按需）**：
+   - 在 `D:\zsk\wiki\personas\小张-淄博\` 补齐 V2 字段（`core_tension` / `strategies` / `topic_heat` / `relationship_stages`）与 `10-事实库.md` 已知缺口，跑 `python tools/sync_zsk_personas.py --write --sync-root` 同步；
+   - 后续如单人设 `knowledge[]` 超 20 条，再开启本地 `keys` + BM25 轻量按需召回进 `user`（保 `system` 前缀缓存）。
+5. **独立换包名迁移（仅在确有需要时单开）**：若后续决定彻底改掉 `com.autoreply.app`，需同步更新 `app/build.gradle.kts`、`tools/local-dev.sh`、中转更新配置，并通知所有真机先导出数据后卸载重装。
 
 ---
 
-## 四、后续 Backlog（语料规模上来后再做）
-
-1. **轻量级动态 Few-Shot / 业务知识检索**：等单人设精选案例超过 150~200 条或需挂载副业项目业务资料时，在服务端接 BM25 + 中文 Embedding API，将 Top-3 召回片段注入 `user` 末尾（保 `system` Prefix Cache）。
-2. **人设工坊 UI 适配 V2 新字段（按需）**：目前 `tools/persona_studio.html` 通过 `state.extra` 自动无损透传 `core_tension` / `strategies` / `topic_heat` / `relationship_stages`，暂不丢数据；后续需要手机上可视化编辑这 4 项时再补表单控件。
-3. **会话滚动摘要**：跨天/超百轮超长对话可在后台按需生成滚动摘要存 `sessions`。
-4. **GitHub Actions Node 20 deprecation 升级** 与 **伊对/各平台 dump 补全**。
-
----
-
-## 五、核心文件快速定位
+## 四、核心文件快速定位
 
 | 模块 | 文件 |
 |---|---|
-| V2 融合精简人设模板 | [人设模板-V2.md](file:///c:/Users/19506/Desktop/jobpilot/autoreply/人设模板-V2.md)、[人设模板-V2.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/人设模板-V2.json) |
-| 内置人设与根目录导入副本 | [app/src/main/assets/personas/小陈同学.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/assets/personas/小陈同学.json)、[人设-小陈同学.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/人设-小陈同学.json)、[app/src/main/assets/personas/小张-淄博.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/assets/personas/小张-淄博.json)、[人设-小张-淄博.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/人设-小张-淄博.json) |
-| 提示词 / 情绪层 / 语义接地 / 关系节奏 | `core/llm/ReplyEngine.kt`、`Grounding.kt`、`LlmClient.kt`、`EmojiTokens.kt`、`core/persona/Emotion.kt` |
-| 人设模型 / 声音基线 / 工坊 | `core/persona/Persona.kt`、`VoiceCheck.kt`、`PersonaPresets.kt`、`app/src/main/assets/voice_golden.json`、`tools/persona_studio.html` |
-| 上下文记忆与关系分档 | `core/llm/ConversationMemory.kt`、`core/memory/SessionStore.kt`、`core/guard/ReplyFlow.kt`、`platform/ReplyRunner.kt`、`ui/MainActivity.kt` |
-| 读屏 / 发送兜底 / 总后台 | `platform/NodeQuery.kt`、`capture/CaptureService.kt`、`app/src/main/assets/profiles.json`、`relay/relay.js` |
-| 离线工具与 64 步预检 | `tools/precheck.sh`、`verify_persona_v2.py`、`verify_recall.py`、`verify_grounding.py`、`verify_emotion.py`、`mine_corpus.py`、`voice_profile.py`、`export_voice_golden.py` |
+| 风控与配额护栏 | [ChatRiskGuard.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/core/guard/ChatRiskGuard.kt)、[GreetQuota.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/core/guard/GreetQuota.kt)、[PacerGuard.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/core/guard/PacerGuard.kt)、[DraftRisk.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/core/guard/DraftRisk.kt) |
+| 拟人手势 / 输入法 / 平台目录 | [TextWriter.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/platform/TextWriter.kt)、[AutoReplyImeService.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/ime/AutoReplyImeService.kt)、[PlatformCatalog.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/platform/PlatformCatalog.kt)、[ProfileGreetBubble.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/platform/ProfileGreetBubble.kt) |
+| 读屏主循环 / 选择器 / 平台配置 | [CaptureService.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/capture/CaptureService.kt)、[NodeQuery.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/platform/NodeQuery.kt)、[profiles.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/assets/profiles.json) |
+| 提示词 / 反敷衍 / 情绪 / 接地 / 记忆 | [ReplyEngine.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/core/llm/ReplyEngine.kt)、[Grounding.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/core/llm/Grounding.kt)、[Emotion.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/core/persona/Emotion.kt)、[SessionStore.kt](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/java/com/autoreply/app/core/memory/SessionStore.kt) |
+| 人设资产与 `D:\zsk` 编译同步 | [sync_zsk_personas.py](file:///c:/Users/19506/Desktop/jobpilot/autoreply/tools/sync_zsk_personas.py)、[小陈同学.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/assets/personas/%E5%B0%8F%E9%99%88%E5%90%8C%E5%AD%A6.json)、[小张-淄博.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/assets/personas/%E5%B0%8F%E5%BC%A0-%E6%B7%84%E5%8D%9A.json)、[voice_golden.json](file:///c:/Users/19506/Desktop/jobpilot/autoreply/app/src/main/assets/voice_golden.json) |
+| 96 步预检与本机联调 | [precheck.sh](file:///c:/Users/19506/Desktop/jobpilot/autoreply/tools/precheck.sh)、[verify_risk_guards.py](file:///c:/Users/19506/Desktop/jobpilot/autoreply/tools/verify_risk_guards.py)、[_rev_risk_guards.py](file:///c:/Users/19506/Desktop/jobpilot/autoreply/tools/_rev_risk_guards.py)、[local-dev.sh](file:///c:/Users/19506/Desktop/jobpilot/autoreply/tools/local-dev.sh) |
 
 ---
 
-## 六、给下一个 Antigravity 会话的启动提示
+## 五、给下一个 Antigravity 会话的启动提示
 
 1. 接手后先跑 `git log -n 5 --oneline` 和 `git status --short` 确认最新提交与工作区状态，顺手查看 `.workbuddy/memory/` 最新日期日志。
-2. 改动代码或内置人设 JSON 后，必须同步跑 `python tools/export_voice_golden.py`（若动了内置人设）并跑完 `tools/precheck.sh` 对应的全部 64 步检查，逐行做 Kotlin 1.9.22 静态编译核对后再推包。
-3. 如工作区仍有跨协作线改动，提交前按文件拆分或先确认对方是否已收口，避免误带无关文件（特别是根目录未入库的 `.docx`）。
+2. 改动 Kotlin 代码或内置人设后，跑全量 `tools/check_*.py` + `tools/verify_*.py`（含 `voice_profile.py` / `export_voice_golden.py --check`），新增校验必须配 `_rev_*.py` 反向破坏验证，并用本机 `D:\android-local\gradle\bin\gradle.bat :app:assembleDebug --offline --no-daemon` 验真编译。
+3. 提交时按文件精确 `git add`，避开根目录未跟踪的 vlog 素材（`.mp4` / `vlog/` / `.miora`）及任何隐私素材。

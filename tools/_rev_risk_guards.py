@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""verify_risk_guards.py 的反向验证：14 项定向破坏全部变红，还原后全绿。"""
+"""verify_risk_guards.py 的反向验证：19 项定向破坏全部变红，还原后全绿。"""
 
 import os
 import subprocess
@@ -11,6 +11,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TW = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/platform/TextWriter.kt")
 CAP = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/capture/CaptureService.kt")
 GUARD = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/core/guard/ChatRiskGuard.kt")
+PACER = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/core/guard/PacerGuard.kt")
+FLOW = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/core/guard/ReplyFlow.kt")
+RUNNER = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/platform/ReplyRunner.kt")
 NQ = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/platform/NodeQuery.kt")
 STRINGS = os.path.join(ROOT, "app/src/main/res/values/strings.xml")
 VERIFY = os.path.join(ROOT, "tools/verify_risk_guards.py")
@@ -64,6 +67,21 @@ MUTATIONS = [
     ("R14 strings.xml 还原 AutoReply 服务名", STRINGS,
      '<string name="service_label">简助 界面辅助</string>',
      '<string name="service_label">AutoReply 界面读取</string>'),
+    ("R15 PacerGuard.check 删掉 respectHourlyCap 闸门", PACER,
+     "if (respectHourlyCap) {",
+     "if (true) {"),
+    ("R16 ReplyFlow.decide 不透传 respectHourlyCap", FLOW,
+     "pacer.check(now, respectCooldown, respectHourlyCap)",
+     "pacer.check(now, respectCooldown)"),
+    ("R17 ReplyRunner.runOnce 退回全员限每小时条数", RUNNER,
+     "respectHourlyCap = (!manual || service.demoActive) && !config.drillMode,",
+     "respectHourlyCap = !config.drillMode,"),
+    ("R18 ReplyRunner.runGreetOnly 删掉放行每小时上限", RUNNER,
+     "respectHourlyCap = false,",
+     "respectHourlyCap = true,"),
+    ("R19 demoPreflight 删掉演示每小时上限检查", CAP,
+     "if (!cfg.drillMode && !allMock && pacerSt.usedThisHour >= pacerSt.hourlyCap) {",
+     "if (false) {"),
 ]
 
 def write_text(path, content):
