@@ -50,6 +50,8 @@ SAMPLES = {
     # Soul 只放聊天页：消息列表页的行对无障碍不可见（没有 listItem 可配），
     # verify_dump_profile 在列表页上判不了「能托管」，不进 SAMPLES。
     "dumps/soul聊天页-有消息.txt": "cn.soulapp.android",
+    # 普通真人聊天页（2026-12-19）：消息正文 id 是 #content_text 而非 #tv_content。
+    "dumps/soul聊天页-普通聊天.txt": "cn.soulapp.android",
 }
 
 # 列表页 / 聊天页配对：用来反证 `listItem` 只在列表页命中。

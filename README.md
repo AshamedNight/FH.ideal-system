@@ -280,7 +280,7 @@ python tools/mock_from_dump.py dump.txt --write
 | 他趣 | 节点树摘掉，靠通知 / 剪贴板 | ✅ 输入法通道（点一下输入框） | 2026-11-25 复抓仍是 1 个节点：`readFallback` 读降级（通知攒 6 条 / 用户复制），写侧走输入法 `commitText`，写不进去才落剪贴板；连点用不了（读不到会话列表，也没有「下一个未读」）。**2026-12-18 起面板给读降级平台换成「打招呼」**：不等上下文，只出一句开场白填进输入框（本地已招呼去重：有昵称 3 天 / 无昵称 6 秒防手滑），**不生成多条、不替你点发送**，后续聊天真人接手 |
 | 觅友（com.jiaoliuqu.fengyue） | 节点树摘掉（1 个空 View），靠通知 / 剪贴板 | ✅（写入通道同他趣，待真机复核） | 2026-12-02 登记：`readFallback=true`、`message/messageList=[]`，输入框 `#editContent`/EditText；面板同样显示「打招呼」（一句开场白 + 本地去重，发送由人点） |
 | 爱聊（com.mosheng） | ✅ | ✅ | 真机 dump 确认全可读：对方 `#left_iv_text`、我方 `#right_iv_text`（旧版 `#right_tv`）、输入框 `#editText` 可编辑，还自带 `#unread_msg_view`「下一个未读」→ 连点可用 |
-| Soul（cn.soulapp.android） | ✅（聊天页） | ✅ | 2026-12-18 接入（4 份真机 dump）：聊天页消息容器 `#list_conversation`、正文 `#tv_content`、昵称 `#tv_title`、输入框 `#et_sendmessage`（空框时 text 直接是占位文案「对话由AI生成，非Soul立场」/「文明聊天，友善交友~」，已配 `inputPlaceholder`，不配会被当成已有草稿永不填）。**消息列表页的行只暴露空 ViewGroup**（`#content_layout`/`#swipe_msg_header`，昵称/最后一条/红点全不可见）→ 不配 `listItem`/`listUnread`/`nextUnread`，列表页挑不了未读会话：手动点进会话后，界面触发自动回复、连点、演示都可用；列表页本身不认作聊天页 |
+| Soul（cn.soulapp.android） | ✅（聊天页） | ✅ | 2026-12-18 接入（4 份真机 dump），2026-12-19 补普通真人聊天页 dump：聊天页消息容器 `#list_conversation`、正文两套 id（智能甄选页 `#tv_content`、普通聊天页 `#content_text`，都在 `message` 里按序命中）、纯表情行 `#llExpression` 补成 `[表情]`、昵称 `#tv_title`、输入框 `#et_sendmessage`（空框时 text 直接是占位文案「对话由AI生成，非Soul立场」/「文明聊天，友善交友~」，已配 `inputPlaceholder`，不配会被当成已有草稿永不填）。**消息列表页的行只暴露空 ViewGroup**（`#content_layout`/`#swipe_msg_header`，昵称/最后一条/红点全不可见）→ 不配 `listItem`/`listUnread`/`nextUnread`，列表页挑不了未读会话：手动点进会话后，界面触发自动回复、连点、演示都可用；列表页本身不认作聊天页 |
 | 抖音 | ⚠️ 未验证 | ⚠️ 未验证 | 选择器已配好，等实测 |
 
 ### 剪贴板交付（抓不到页面的平台怎么用）

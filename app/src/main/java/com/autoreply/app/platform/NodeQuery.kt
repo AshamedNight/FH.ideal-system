@@ -923,7 +923,9 @@ object NodeQuery {
      * 收成一个集合而不是逐个写 `pkg != "a" && pkg != "b"`：这个系列还有别的马甲，
      * 漏一处的症状是「文字消息读得到、纯表情消息全丢」——不报错，只是少几条。
      */
-    private val FLAT_ROW_PKGS = setOf("com.huwei.fox", "com.mosheng", "com.pangdaishu.huanyou")
+    // Soul（2026-12-19 普通聊天页 dump）：纯表情消息是 #item_root 下 #llExpression(desc="表情") > #image，无文字节点；不补抓的话对方最后一个表情会漏读、
+    // 程序以为最后一句是我方，直接不回。行结构：#item_root → #layout_content → 贴边 #avatar(177px) + #container。
+    private val FLAT_ROW_PKGS = setOf("com.huwei.fox", "com.mosheng", "com.pangdaishu.huanyou", "cn.soulapp.android")
 
     /**
      * 同城夜聊行内「内容容器」的 id：文字气泡 `#ccv_content`、语音正文 `#fl_audio_to_text`。

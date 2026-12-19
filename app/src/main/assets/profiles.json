@@ -1106,7 +1106,7 @@
     ]
   },
   "cn.soulapp.android": {
-    "_note": "Soul（2026-12-18 首次接入，4 份真机 dump：广场首页 / 消息列表 / 聊天页-有消息 / 聊天页-空会话）。聊天页（12:48、12:49）：消息列表 #list_conversation，消息正文 #tv_content（对方行 #chat_avatar 在左）；顶栏昵称 #tv_title（空会话页匹配卡里也有一个 #tv_title「Ta的星座：巨蟹座」，但顶栏那个排在前面，first 命中顶栏）；输入框 #et_sendmessage（class=View、节点 editable=true，空框时 text 直接是占位文案：「对话由AI生成，非Soul立场」或「文明聊天，友善交友~」，不写进 inputPlaceholder 会被当成已有草稿、永远不填）。空会话页（12:49，对方还没说话）#list_conversation 里只有匹配卡 #rootview 和点亮字母进度卡，没有 #tv_content；快捷语 #tv_menu_text 在 #rv_quick_menu 里（消息列表外），都不会被当成消息。消息列表页（12:45 消息）：#chatPager 可见页 #rl_msg_root > #recycler_view，但行只暴露空 ViewGroup（#content_layout / #swipe_msg_header），昵称/最后一条/红点/总未读全对无障碍不可见 —— 所以不配 nextUnread / listItem / listUnread / unreadCount：列表页没法自动挑未读会话；用户点进会话后，界面变化自动回复、连点、演示都可用。",
+    "_note": "Soul（2026-12-18 首次接入，4 份真机 dump：广场首页 / 消息列表 / 聊天页-有消息 / 聊天页-空会话）。聊天页（12:48、12:49）：消息列表 #list_conversation，消息正文两套布局（2026-12-19 真机新增第 5 份 dump「普通聊天页」）：智能甄选聊天页为 #tv_content，普通真人聊天页为 #content_text（在 #item_root 的 #content_text_container 里，对方行 #chat_avatar 在左 / 我方在右）；两者都放进 message，按序命中一个即止；顶栏昵称 #tv_title（空会话页匹配卡里也有一个 #tv_title「Ta的星座：巨蟹座」，但顶栏那个排在前面，first 命中顶栏）；输入框 #et_sendmessage（class=View、节点 editable=true，空框时 text 直接是占位文案：「对话由AI生成，非Soul立场」或「文明聊天，友善交友~」，不写进 inputPlaceholder 会被当成已有草稿、永远不填）。空会话页（12:49，对方还没说话）#list_conversation 里只有匹配卡 #rootview 和点亮字母进度卡，没有 #tv_content；快捷语 #tv_menu_text 在 #rv_quick_menu 里（消息列表外），都不会被当成消息。消息列表页（12:45 消息）：#chatPager 可见页 #rl_msg_root > #recycler_view，但行只暴露空 ViewGroup（#content_layout / #swipe_msg_header），昵称/最后一条/红点/总未读全对无障碍不可见 —— 所以不配 nextUnread / listItem / listUnread / unreadCount：列表页没法自动挑未读会话；用户点进会话后，界面变化自动回复、连点、演示都可用。 普通聊天页（2026-12-19 真机失败抓取）另有纯表情消息：对方最后一条是 #llExpression(desc=\"表情\") 无文字节点（已在 FLAT_ROW_PKGS 补成 [表情]）；系统提示条 #spannable_text「聊天气泡上新啦…」不在 #item_root 里、不命中 content_text。",
     "label": "Soul",
     "messageList": [
       {
@@ -1118,6 +1118,10 @@
       {
         "by": "viewId",
         "value": "tv_content"
+      },
+      {
+        "by": "viewId",
+        "value": "content_text"
       }
     ],
     "input": [
