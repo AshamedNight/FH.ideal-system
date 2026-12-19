@@ -613,7 +613,7 @@
     ]
   },
   "com.jiaoliuqu.fengyue": {
-    "_note": "觅友（2026-12-02 登记，依据用户抓的 dump）。**整棵树只有一个空 View** —— 和他趣同属「读侧降级」：拿不到消息节点，只能靠通知 / 用户贴原话补上下文（readFallback=true）。**写侧正常**：dump 末尾的可编辑节点清单里有 `EditText #editContent editable=true`，所以生成结果可以直接写进输入框，不需要走剪贴板。读到节点的希望不大（noimp 一片），先按降级档接入，等以后平台开放节点再说。",
+    "_note": "觅友（2026-12-02 首次登记，2026-12-19 真机复抓「dumps/觅友聊天页.txt」）：**整棵树仍只有 1 个空 View**（节点 1，可点击 0）—— 和 12-02 一样是「读侧降级」，屏幕上消息气泡（如「你好」）由自绘 View 渲染、完全不进无障碍树；焦点反向可达只能看到 RecyclerView #recyclerViewMsg 与广告卡（#tvContent「上传本人4张靓照即可领取30积分」/#tvConfirm「领取」），没有任何消息正文节点 —— 不要为它配 message 选择器（配了也命中不了广告以外的字）。**读侧唯一可用来源**：通知（后台收到时）或用户长按复制对方原话（复制即触发 / 手动点生成，readFallback=true，ClipboardPeerText 已过滤包名/应用名/代码串，避免把「com.jiaoliuqu.fengyue」这类剪贴板垃圾当对方消息喂给模型）；**写侧正常**：findFocus 能拿到 EditText #editContent，写入走输入法通道（Feature.TYPING_SIM 开着时分段打字上屏），不需要剪贴板交付。面板第一页在该平台显示「打招呼」（只出一句开场白、不连发、不自动发送）。",
     "label": "觅友",
     "readFallback": true,
     "message": [],

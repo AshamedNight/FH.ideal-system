@@ -945,7 +945,13 @@ class ReplyRunner(
                 // 所以这类平台把多段**合成一条**填出去，发的时候人自己决定分不分。
                 val canAdvance = profile.message.isNotEmpty()
                 val parts = if (!canAdvance && rawParts.size > 1) {
-                    listOf(rawParts.joinToString("\n"))
+                    // 读不到树的平台（他趣/觅友）没法靠"我方消息条数"推进多段：
+                    // 模型回复被断句器切出的几段（outcome.parts 为空）直接无分隔拼回整句，
+                    // 不再用 \n —— 那会在输入框里留下一条换行（用户看到的就是"换行了而已"），
+                    // 既不是分段输入也不是一句话。输入阶段再交给输入法分段打字（Feature.TYPING_SIM）。
+                    // 用户自写的多条开场白（outcome.parts 非空）仍保留换行，方便自己删改后分开送。
+                    val sep = if (outcome.parts.isNotEmpty()) "\n" else ""
+                    listOf(rawParts.joinToString(sep))
                 } else {
                     rawParts
                 }
@@ -1040,7 +1046,7 @@ class ReplyRunner(
                 }
                 // 多段被合成一条（读不到树的平台）：说清楚，否则用户以为只回了一半
                 val mergedHint = if (rawParts.size > 1 && parts.size == 1) {
-                    "（${rawParts.size} 段合在一起，发的时候可以分开）"
+                    "（${rawParts.size} 段合成一句写入，按段打字上屏）"
                 } else {
                     ""
                 }

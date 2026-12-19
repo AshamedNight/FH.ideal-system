@@ -278,10 +278,17 @@ python tools/mock_from_dump.py dump.txt --write
 | moyi / 心遇 | ✅（2026-11 改版后已修） | ✅ | 改版后消息节点**没有 id**，只能按 `TextView` 类型找；用 `#header_container` / `#bottom_container` 夹出聊天区，并跳过 WebView（挂件）与 HorizontalScrollView（快捷语）里的文字 |
 | 同城夜聊 | ✅ | ✅ | 输入框对无障碍不可见（全树 0 个可编辑节点），需启用「简输入」；**语音是主形态**：对方语音的正文在 `#tv_audio_to_text`，和文字气泡 `#tv_content` 一起用 `viewIdIn` 收，否则只能读到自己的话。**「来自缘分小助手」这类平台代发招呼会读成一句招呼**（`fromAssistant`，走开场白 /「刚看到」），不再当系统提示整条丢掉 —— 新会话的入口几乎全是它，丢掉等于永远「没读到消息」。**从列表进入未读会话已配好**（`listItem=#ll_root_view`、`listUnread=#tv_unread_count`、`listName=#tv_nickname`）：聊天页没有「下一个未读」时，演示会按一次返回、回到列表点带红点那行（点行右侧 62%，避开头像与时间列）。**注意 `#tv_unread_count` 是同一个 id 的两种含义** —— 列表页是每行红点、聊天页是顶栏总未读，靠「是否在 `listItem` 里」区分；同理 `pageHint` 里的 `#recyclerview` 列表页也有，不能拿它当聊天页判据 |
 | 他趣 | 节点树摘掉，靠通知 / 剪贴板 | ✅ 输入法通道（点一下输入框） | 2026-11-25 复抓仍是 1 个节点：`readFallback` 读降级（通知攒 6 条 / 用户复制），写侧走输入法 `commitText`，写不进去才落剪贴板；连点用不了（读不到会话列表，也没有「下一个未读」）。**2026-12-18 起面板给读降级平台换成「打招呼」**：不等上下文，只出一句开场白填进输入框（本地已招呼去重：有昵称 3 天 / 无昵称 6 秒防手滑），**不生成多条、不替你点发送**，后续聊天真人接手 |
-| 觅友（com.jiaoliuqu.fengyue） | 节点树摘掉（1 个空 View），靠通知 / 剪贴板 | ✅（写入通道同他趣，待真机复核） | 2026-12-02 登记：`readFallback=true`、`message/messageList=[]`，输入框 `#editContent`/EditText；面板同样显示「打招呼」（一句开场白 + 本地去重，发送由人点） |
+| 觅友（com.jiaoliuqu.fengyue） | 节点树摘掉（1 个空 View），靠通知 / 长按复制 | ✅ 输入法通道（2026-12-19 真机确认可填入） | `readFallback=true`、`message/messageList=[]`，输入框 `#editContent`/EditText（findFocus 可达）。**2026-12-19 复抓**仍是 1 个节点：消息气泡自绘不进无障碍树，焦点反向可达只有 `#recyclerViewMsg` + 广告卡（`#tvContent`/`#tvConfirm`），**不要为它配 message 选择器**。剪贴板兜底已过滤包名/应用名/代码串（`ClipboardPeerText`：`com.jiaoliuqu.fengyue`/「觅友」不再被当对方原话）。面板同样显示「打招呼」（一句开场白 + 本地去重，发送由人点） |
 | 爱聊（com.mosheng） | ✅ | ✅ | 真机 dump 确认全可读：对方 `#left_iv_text`、我方 `#right_iv_text`（旧版 `#right_tv`）、输入框 `#editText` 可编辑，还自带 `#unread_msg_view`「下一个未读」→ 连点可用 |
 | Soul（cn.soulapp.android） | ✅（聊天页） | ✅ | 2026-12-18 接入（4 份真机 dump），2026-12-19 补普通真人聊天页 dump：聊天页消息容器 `#list_conversation`、正文两套 id（智能甄选页 `#tv_content`、普通聊天页 `#content_text`，都在 `message` 里按序命中）、纯表情行 `#llExpression` 补成 `[表情]`、昵称 `#tv_title`、输入框 `#et_sendmessage`（空框时 text 直接是占位文案「对话由AI生成，非Soul立场」/「文明聊天，友善交友~」，已配 `inputPlaceholder`，不配会被当成已有草稿永不填）。**消息列表页的行只暴露空 ViewGroup**（`#content_layout`/`#swipe_msg_header`，昵称/最后一条/红点全不可见）→ 不配 `listItem`/`listUnread`/`nextUnread`，列表页挑不了未读会话：手动点进会话后，界面触发自动回复、连点、演示都可用；列表页本身不认作聊天页 |
 | 抖音 | ⚠️ 未验证 | ⚠️ 未验证 | 选择器已配好，等实测 |
+
+### 模拟打字（输入方式 →「模拟打字」，默认开）
+
+输入框不在无障碍树里的平台（同城 / 欢友 / 他趣 / 觅友）写入草稿时，不再整句 `commitText` 一次上屏：
+输入法把一句话切成 **1~3 个字一小段**，逐段 `commitText`，段间随机停 **90~260ms**，逗号/句末标点再多停一拍（像真人在打字）。
+写完仍由你点发送；演示模式会等 `isTyping()` 结束后才点发送，不会只发前半句。
+关掉该开关则退回整句一次写入。读不到树的平台（他趣 / 觅友）模型回复的断句段会**无分隔拼回整句**再分段打出，输入框里不再出现多余的换行。
 
 ### 剪贴板交付（抓不到页面的平台怎么用）
 

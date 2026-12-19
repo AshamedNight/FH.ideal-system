@@ -72,6 +72,33 @@ class AutoReplyImeService : InputMethodService() {
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
+    // ---- 模拟打字（Feature.TYPING_SIM）状态 ----
+    //
+    // 整句一次 commitText 上屏对平台是"瞬间出现一整段"；这里改成把一句话切成
+    // 1~3 个字的小段，每段隔 90~260ms 再 commit，标点后多停一拍。
+    // 写完后 lastCommitted 仍是整句，清除/回读/防重放逻辑完全复用原来那套。
+    @Volatile
+    private var typingActive: Boolean = false
+
+    /** 正在打的这段是给哪个 App 的（用于中途切 App 时立刻收手）。 */
+    @Volatile
+    private var typingPkg: String = ""
+
+    private var typingFull: String = ""
+    private var typingTyped: String = ""
+    private var typingChunks: List<String> = emptyList()
+    private var typingChunkIndex: Int = 0
+    private var typingRunnable: Runnable? = null
+
+    /**
+     * 输入法是不是正在分段落字（还没打完）。
+     *
+     * 给演示用：`commit()` 变得"提前返回 true"（字还在一段段上屏），
+     * 演示若不等它打完就看输入框，会看到第一段就点发送，发出去半句话。
+     */
+    fun isTyping(pkg: String? = null): Boolean =
+        typingActive && (pkg.isNullOrEmpty() || typingPkg.isEmpty() || typingPkg == pkg)
+
     /**
      * 简输入侧剪贴板监听（Android 10+ / 小米 MIUI 兜底）：
      * 后台无障碍服务读取剪贴板常被系统静默返回空，而当前激活的输入法拥有合法的前台级读取权。
@@ -1419,6 +1446,7 @@ class AutoReplyImeService : InputMethodService() {
 
     private fun backspace() {
         val ic = currentInputConnection ?: return
+        cancelTyping()
         val selected = try {
             ic.getSelectedText(0)
         } catch (_: Exception) {
@@ -1435,6 +1463,7 @@ class AutoReplyImeService : InputMethodService() {
     /** 「清空」：全清。这是用户明确点的，不区分"是不是我们写的"。 */
     private fun clearAll() {
         val ic = currentInputConnection ?: return
+        cancelTyping()
         ic.deleteSurroundingText(200, 200)
         lastCommitted = null
         setStatus("已清空")
@@ -1523,7 +1552,10 @@ class AutoReplyImeService : InputMethodService() {
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         // 收键盘就当断开了：下一次绑定之前不该再往里写字
-        if (finishingInput) boundPkg = ""
+        if (finishingInput) {
+            cancelTyping()
+            boundPkg = ""
+        }
     }
 
     /** 当前绑定的包名（可能是空串 = 未知）。给 TextWriter 判断"是不是写错地方了"。 */
@@ -1694,14 +1726,18 @@ class AutoReplyImeService : InputMethodService() {
 
         val ic = currentInputConnection ?: return
         clearOwnDraft(ic)
-        ic.commitText(pending, 1)
-        lastCommitted = pending
         val wrotePkg = boundPkg.ifEmpty { pendingPkg }
         pendingText = null
         pendingPkg = ""
-        noteFallbackSelfWrite(pending, wrotePkg)
-        statusView?.text = "已写入：${pending.take(16)}"
-        verifyWritten(pending)
+        if (useTypedCommit(pending)) {
+            startTyping(ic, pending, wrotePkg)
+        } else {
+            ic.commitText(pending, 1)
+            lastCommitted = pending
+            noteFallbackSelfWrite(pending, wrotePkg)
+            statusView?.text = "已写入：${pending.take(16)}"
+            verifyWritten(pending)
+        }
     }
 
     /**
@@ -1848,14 +1884,23 @@ class AutoReplyImeService : InputMethodService() {
         }
         // 只删光标两侧各 120 字符：草稿本来就短，
         // 这个范围足够清掉上一段，又不会误删更早的对话内容
-        if (replaceFirst) ic.deleteSurroundingText(120, 120) else clearOwnDraft(ic)
-        ic.commitText(text, 1)
-        lastCommitted = text
+        if (replaceFirst) {
+            cancelTyping()
+            ic.deleteSurroundingText(120, 120)
+        } else {
+            clearOwnDraft(ic)
+        }
         val wrotePkg = boundPkg.ifEmpty { expectedPkg.orEmpty() }
         pendingText = null
         pendingPkg = ""
-        noteFallbackSelfWrite(text, wrotePkg)
-        verifyWritten(text)
+        if (useTypedCommit(text)) {
+            startTyping(ic, text, wrotePkg)
+        } else {
+            ic.commitText(text, 1)
+            lastCommitted = text
+            noteFallbackSelfWrite(text, wrotePkg)
+            verifyWritten(text)
+        }
         return true
     }
 
@@ -1892,6 +1937,9 @@ class AutoReplyImeService : InputMethodService() {
             ""
         }
         val total = before.length + after.length
+        // 正在模拟打字的半句先停掉：否则旧的定时器会在我们提交完整新句后
+        // 继续把旧句的后半段插进来，变成两句粘一起。
+        cancelTyping()
         // 原来的内容不是我们写的那段 → 先备份再覆盖（是我们自己的草稿就不用备份）
         val ours = lastCommitted?.let { before.endsWith(it) } == true
         lastFillBackedUp = total > 0 && !ours && copyDraft(before + after)
@@ -1899,12 +1947,17 @@ class AutoReplyImeService : InputMethodService() {
             runCatching { ic.setSelection(0, total) }
                 .onFailure { ic.deleteSurroundingText(before.length, after.length) }
         }
-        ic.commitText(text, 1)
-        lastCommitted = text
+        val wrotePkg = boundPkg
         pendingText = null
         pendingPkg = ""
-        noteFallbackSelfWrite(text, boundPkg)
-        verifyWritten(text)
+        if (useTypedCommit(text)) {
+            startTyping(ic, text, wrotePkg)
+        } else {
+            ic.commitText(text, 1)
+            lastCommitted = text
+            noteFallbackSelfWrite(text, wrotePkg)
+            verifyWritten(text)
+        }
         return true
     }
 
@@ -1932,14 +1985,163 @@ class AutoReplyImeService : InputMethodService() {
      * 这条规则同时满足了它和"连点不要叠加"。
      */
     private fun clearOwnDraft(ic: android.view.inputmethod.InputConnection) {
-        val last = lastCommitted?.takeIf { it.isNotEmpty() } ?: return
+        // 正在模拟打字时，"我们写的"只有已经打出来的那半句，不是 lastCommitted 的整句。
+        // 按整句去找尾缀一定匹配不上，结果就是旧半句留在框里、新的一句接在后面。
+        val inFlight = typingActive
+        val mine = if (inFlight && typingTyped.isNotEmpty()) typingTyped else lastCommitted
+        val last = mine?.takeIf { it.isNotEmpty() }
+        if (last == null) {
+            if (inFlight) cancelTyping()
+            return
+        }
         val before = try {
             ic.getTextBeforeCursor(last.length + 8, 0)?.toString()
         } catch (_: Exception) {
             null
-        } ?: return
-        if (!before.endsWith(last)) return
-        ic.deleteSurroundingText(last.length, 0)
+        }
+        if (before == null) {
+            if (inFlight) cancelTyping()
+            return
+        }
+        if (before.endsWith(last)) ic.deleteSurroundingText(last.length, 0)
+        if (inFlight) cancelTyping()
+    }
+
+    // ------------------------------------------------------------ 模拟打字（分段上屏）
+
+    /** 这次写入要不要分段模拟打字：开关开着、而且是超过一个字的句子。 */
+    private fun useTypedCommit(text: String): Boolean {
+        if (text.length <= 1) return false
+        return AppConfig(this).feature(com.autoreply.app.core.Feature.TYPING_SIM)
+    }
+
+    /** 停掉正在进行的模拟打字（不发任何字，只清定时器与状态）。 */
+    private fun cancelTyping() {
+        typingRunnable?.let { mainHandler.removeCallbacks(it) }
+        typingRunnable = null
+        typingActive = false
+        typingPkg = ""
+        typingFull = ""
+        typingTyped = ""
+        typingChunks = emptyList()
+        typingChunkIndex = 0
+    }
+
+    /**
+     * 把一句话切成 1~3 个字的小段，模仿真实连打时的分段节奏。
+     *
+     * 标点跟着前一块走、且在这一块结束（后面会有更长的停顿）；
+     * 按 code point 切，不会把 emoji 的代理对劈成两半。
+     */
+    private fun buildTypingChunks(text: String): List<String> {
+        val out = ArrayList<String>()
+        var i = 0
+        while (i < text.length) {
+            val want = 1 + kotlin.random.Random.nextInt(3)
+            val sb = StringBuilder()
+            var n = 0
+            while (i < text.length && n < want) {
+                val cp = text.codePointAt(i)
+                val s = String(Character.toChars(cp))
+                sb.append(s)
+                i += Character.charCount(cp)
+                n++
+                if (s[0] in "，。！？…,.!?;；:：\n") break
+            }
+            if (sb.isNotEmpty()) out.add(sb.toString())
+        }
+        return out
+    }
+
+    /** 两小段之间停多久：普通 90~260ms，标点后多停一拍。 */
+    private fun typingGapMs(chunk: String): Long {
+        val base = 90L + kotlin.random.Random.nextLong(170L)
+        return when (chunk.lastOrNull()) {
+            '，', ',', '、', '；', ';', '：', ':' -> base + 120L + kotlin.random.Random.nextLong(160L)
+            '。', '！', '？', '…', '!', '?', '.', '\n' -> base + 160L + kotlin.random.Random.nextLong(220L)
+            else -> base
+        }
+    }
+
+    /** 开始分段上屏；调用前必须已清掉旧草稿并拿到可用的连接。 */
+    private fun startTyping(ic: android.view.inputmethod.InputConnection, text: String, wrotePkg: String) {
+        cancelTyping()
+        val chunks = buildTypingChunks(text)
+        if (chunks.size <= 1) {
+            ic.commitText(text, 1)
+            lastCommitted = text
+            noteFallbackSelfWrite(text, wrotePkg)
+            verifyWritten(text)
+            return
+        }
+        typingActive = true
+        typingPkg = wrotePkg
+        typingFull = text
+        typingTyped = ""
+        typingChunks = chunks
+        typingChunkIndex = 0
+        statusView?.text = "正在输入…（0/${chunks.size} 段）"
+        scheduleTypingStep(80L + kotlin.random.Random.nextLong(120L))
+    }
+
+    private fun scheduleTypingStep(delayMs: Long) {
+        val r = Runnable { typingStep() }
+        typingRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    /** 打下一小段。打完最后一段才回读校验、记读降级自账。 */
+    private fun typingStep() {
+        typingRunnable = null
+        if (!typingActive) return
+        val conn = currentInputConnection
+        if (conn == null || (typingPkg.isNotEmpty() && boundPkg.isNotEmpty() && boundPkg != typingPkg)) {
+            // 焦点没了 / 切到别的 App：立刻收手，不把剩下的字写到别处。
+            // 已经打出去的那半句记成 lastCommitted，下次清草稿还能按它精准删掉。
+            val got = typingTyped
+            cancelTyping()
+            lastCommitted = got.ifEmpty { null }
+            statusView?.text = "输入焦点已离开，停止分段输入"
+            return
+        }
+        if (typingChunkIndex >= typingChunks.size) {
+            finishTyping()
+            return
+        }
+        val chunk = typingChunks[typingChunkIndex]
+        try {
+            conn.commitText(chunk, 1)
+        } catch (_: Exception) {
+            cancelTyping()
+            return
+        }
+        typingTyped += chunk
+        typingChunkIndex++
+        statusView?.text = "正在输入…（${typingChunkIndex}/${typingChunks.size} 段）"
+        if (typingChunkIndex >= typingChunks.size) {
+            finishTyping()
+        } else {
+            scheduleTypingStep(typingGapMs(chunk))
+        }
+    }
+
+    private fun finishTyping() {
+        val text = typingFull
+        val pkg = typingPkg
+        typingRunnable = null
+        typingActive = false
+        typingPkg = ""
+        typingFull = ""
+        typingTyped = ""
+        typingChunks = emptyList()
+        typingChunkIndex = 0
+        lastCommitted = text
+        pendingText = null
+        pendingPkg = ""
+        noteFallbackSelfWrite(text, pkg)
+        statusView?.text = "已写入：${text.take(12)}"
+        verifyWritten(text)
+        refreshDraftLine()
     }
 
     companion object {

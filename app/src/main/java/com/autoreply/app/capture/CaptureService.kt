@@ -2972,6 +2972,14 @@ class CaptureService : AccessibilityService() {
     private fun demoDoSend(attempt: Int) {
         demoSendTask = null
         if (!demoGuardOk()) return
+        // 分段打字还没写完：框里此刻只有前半句，点发送 = 发半句。
+        // 350ms 后再来看一次，attempt 保持不变（这不是点失败的重试）。
+        if (com.autoreply.app.ime.AutoReplyImeService.instance?.isTyping() == true) {
+            val wait = Runnable { demoDoSend(attempt) }
+            demoSendTask = wait
+            mainHandler.postDelayed(wait, 350L)
+            return
+        }
         val root = targetRoot()
         val profile = root?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
         if (root == null || profile == null) {
@@ -6624,6 +6632,12 @@ class CaptureService : AccessibilityService() {
      */
     private fun demoAwaitFill(attempt: Int) {
         if (!demoActive) return
+        // 输入法还在分段打字（Feature.TYPING_SIM）：这时框里只有前半句，
+        // 读到的字数/非空都不代表写完了 —— 等它打完再判上屏。
+        if (com.autoreply.app.ime.AutoReplyImeService.instance?.isTyping() == true) {
+            mainHandler.postDelayed({ if (demoActive) demoAwaitFill(attempt) }, 300L)
+            return
+        }
         val root = targetRoot()
         val profile = root?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
         if (root == null || profile == null) {
@@ -6691,6 +6705,12 @@ class CaptureService : AccessibilityService() {
      */
     private fun demoAwaitRowText(attempt: Int) {
         if (!demoActive) return
+        // 分段打字进行中：右端那一格在第一小段上屏时就可能变成发送键，
+        // 必须等整句打完，否则点发送只发出前半句。
+        if (com.autoreply.app.ime.AutoReplyImeService.instance?.isTyping() == true) {
+            mainHandler.postDelayed({ if (demoActive) demoAwaitRowText(attempt) }, 300L)
+            return
+        }
         val root = targetRoot()
         val profile = root?.let { Profiles.forPackage(it.packageName?.toString() ?: "") }
         if (root == null || profile == null) {
@@ -6845,6 +6865,11 @@ class CaptureService : AccessibilityService() {
                     // 原来的写法在这里 return，于是"发完第一句顺手切了个应用"就再也等不到
                     // 第二句 —— 真机上表现为"有时要等两分钟"，其实是被别的界面事件叫醒的。
                     mainHandler.postDelayed(this, gap)
+                    return
+                }
+                // 分段打字（模拟打字）进行中：这一句还没写完，不能当成"上一段已发/框空"。
+                if (com.autoreply.app.ime.AutoReplyImeService.instance?.isTyping() == true) {
+                    mainHandler.postDelayed(this, 250L)
                     return
                 }
                 val cur = NodeQuery.inputText(root, profile)
