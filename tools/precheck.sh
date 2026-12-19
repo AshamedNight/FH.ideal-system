@@ -1049,6 +1049,24 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 91. BOSS / 58 每日 50 个招呼硬上限（9:00 刷新）+ 两个包名都填自动互切 =="
+# 2026-12-19：无论怎么设置，BOSS「立即沟通」/58「申请职位」当天满 50 → 禁止再跑
+# 全自动/半自动；隔天 9:00 刷新；目标应用同时填两个包名 → 跑完一个自动切另一个。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_greet_quota.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
+say "== 92. Soul 主页点「私聊」进聊天 + 自动填打招呼草稿（不盲点广场/不发送）=="
+# 2026-12-19：广场页推荐流 dump 无可读节点，不自动挑人；对方主页点 App 的「私聊」，
+# 等聊天页出现后按 greetOnly 填一句打招呼草稿（人点发送）。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_soul_profile.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。

@@ -18,6 +18,7 @@ import com.autoreply.app.core.diag.RunLog
 import org.json.JSONArray
 import org.json.JSONObject
 import com.autoreply.app.core.guard.BossSearchStore
+import com.autoreply.app.core.guard.GreetQuota
 import com.autoreply.app.core.guard.PacerGuard
 import com.autoreply.app.core.guard.WubaApplyStore
 import com.autoreply.app.core.guard.SentTracker
@@ -1556,6 +1557,12 @@ class CaptureService : AccessibilityService() {
     /** 这一轮已经看过、确实没有未读的平台。全部看过就休息，避免前台疯狂来回切。 */
     private val demoTriedPkgs = HashSet<String>()
 
+    /**
+     * 本场演示里「已经跑完」的平台（打到每日 50 / 本场上限 / 关键词全处理完）。
+     * 自动切到另一个（BOSS ↔ 58）后不再切回它 —— 否则两边都到上限时会来回弹。
+     */
+    private val demoFinishedPkgs = HashSet<String>()
+
     /** 已经点了发送、还没确认。防两条判据（输入框清空 / 列表出现新气泡）重复计数。 */
     private var demoPendingSend = false
 
@@ -2235,7 +2242,9 @@ class CaptureService : AccessibilityService() {
             // 所以 `message` 没配（58 目前只配了搜索/详情/投递成功）也算"能跑演示"。
             (it.message.isNotEmpty() || bossSearchPlannedFor(cfg, it.pkg) ||
                 wubaSearchPlannedFor(cfg, it.pkg)) &&
-                !it.clipboardPreferred && !it.readFallback
+                !it.clipboardPreferred && !it.readFallback &&
+                // 每日 50 硬上限：今天已打满的 BOSS / 58 不再算可用平台（另一个没满仍可跑）。
+                !GreetQuota.exhausted(this, it.pkg)
         }
         // 每个跑不了的目标平台都给出真正缺的那一步（去哪点哪个开关）。
         // 2026-12-17 真机：点完插件页「全开」后 BOSS 报「发送键定位不了」、58 报
@@ -2290,6 +2299,11 @@ class CaptureService : AccessibilityService() {
     private fun demoBlockReason(cfg: AppConfig, profile: PlatformProfile): String? {
         val pkg = profile.pkg
         val name = profile.label.ifEmpty { pkg }
+        // 每日 50 硬上限：BOSS / 58 今天已打满 → 直接说清什么时候刷新、今天不能再跑什么。
+        if (GreetQuota.isQuotaPkg(pkg) && GreetQuota.exhausted(this, pkg)) {
+            return "$name：今天已打招呼 ${GreetQuota.used(this, pkg)}/${GreetQuota.DAILY_LIMIT} 个" +
+                "（${GreetQuota.resetHint()}刷新）—— 今天禁止再运行全自动/半自动"
+        }
         val feat = when (pkg) {
             "com.wuba" -> Feature.WUBA_SEARCH
             "com.hpbr.bosszhipin" -> Feature.BOSS_SEARCH
@@ -2355,6 +2369,7 @@ class CaptureService : AccessibilityService() {
         demoServedPeer = ""
         demoServedAt = 0L
         demoTriedPkgs.clear()
+        demoFinishedPkgs.clear()
         demoPendingSend = false
         demoEmptyRetry = 0
         demoDraftText = ""
@@ -2408,6 +2423,13 @@ class CaptureService : AccessibilityService() {
         }
         // 上一句还在生成（往往是通知刚来）时说清现状：接下来主循环会在
         // "等上一步"上转一两圈。不写这一句，用户只会看到界面静止。
+        if (bothQuotaPkgsConfigured(cfg)) {
+            logAuto(
+                "演示：BOSS直聘 / 58同城 都填了目标应用 —— 任一个打满每日 " +
+                    "${GreetQuota.DAILY_LIMIT} 个或跑完后自动切到另一个接着跑；" +
+                    "两边都满就停，${GreetQuota.resetHint()}刷新"
+            )
+        }
         if (autoRunning) {
             val waited = SystemClock.elapsedRealtime() - autoStartedAt
             logAuto("演示：上一句还在生成（已 ${waited / 1000} 秒），等它完成后接着跑")
@@ -2467,6 +2489,7 @@ class CaptureService : AccessibilityService() {
         demoServedPeer = ""
         demoServedAt = 0L
         demoTriedPkgs.clear()
+        demoFinishedPkgs.clear()
         demoSendTask?.let { mainHandler.removeCallbacks(it) }
         demoRestTask?.let { mainHandler.removeCallbacks(it) }
         demoBeat?.let { mainHandler.removeCallbacks(it) }
@@ -3740,22 +3763,30 @@ class CaptureService : AccessibilityService() {
             return
         }
 
-        if (bossSearchGreeted >= demoLimit) {
+        // 每日硬上限（BOSS 50 个，不受 demoLimit 设置影响）：今天打满后不再点下一个岗位；
+        // 先查回复，能自动切到另一个已填包名的平台（58）就切，切不了就停。
+        val quotaHit = GreetQuota.exhausted(this, profile.pkg)
+        if (bossSearchGreeted >= demoLimit || quotaHit) {
+            val why = if (quotaHit) {
+                "BOSS 今天已打招呼 ${GreetQuota.used(this, profile.pkg)}/${GreetQuota.DAILY_LIMIT} 个"
+            } else {
+                "已到本场上限 $demoLimit 个"
+            }
             // 收工前把还没查过回复的招呼先查一遍（正常在点最后一个时已进查回复阶段，
             // 这里兜住计数被别的路径改动/上一轮查完又打过招呼的情况）。
-            if (bossSearchCheckBeforeStop("已到本场上限 $demoLimit 个")) return
-            stopDemo("演示结束：BOSS 搜索已打招呼 $bossSearchGreeted/$demoLimit 个岗位")
+            if (bossSearchCheckBeforeStop(why)) return
+            if (switchToQuotaPeer(profile.pkg, why)) return
+            stopDemo("演示结束：BOSS 搜索$why（本场已打招呼 $bossSearchGreeted 个）")
             return
         }
         val keywords = cfg.bossSearchKeywords
         if (bossSearchIdx >= keywords.size) {
             // 关键词全搜完 ≠ 直接停：没凑满 30 个也要先回消息页看一遍已经打过招呼的消息，
             // 否则上限 > 招呼数时永远不回消息页。
-            if (bossSearchCheckBeforeStop("${keywords.size} 个关键词都处理完了")) return
-            stopDemo(
-                "演示结束：BOSS 搜索的 ${keywords.size} 个关键词都处理完了" +
-                    "（已打招呼 $bossSearchGreeted 个岗位，上限 $demoLimit）"
-            )
+            val why = "${keywords.size} 个关键词都处理完了（本场已打招呼 $bossSearchGreeted 个）"
+            if (bossSearchCheckBeforeStop(why)) return
+            if (switchToQuotaPeer(profile.pkg, why)) return
+            stopDemo("演示结束：BOSS 搜索的 $why，上限 $demoLimit")
             return
         }
         val keyword = keywords[bossSearchIdx]
@@ -4113,6 +4144,8 @@ class CaptureService : AccessibilityService() {
                 bossSearchAwaitingGreet = true
                 bossSearchGreeted++
                 bossSearchMarkDone()
+                // 每日 50 硬上限账本：点出去成功才记（跳过/按钮认不出不记），跨重启/跨场次累计。
+                GreetQuota.record(this, profile.pkg)
                 // 打过招呼 = 确实发出了一条：让心跳的 sent / idleSec 跟着动。
                 // 不记的话后台检测页会把正在跑 BOSS 搜索演示的设备标成「卡住 · 本次已发 0」
                 // （2026-12-16 实测 #03 OPPO：demo=true、idleSec 一路涨到 14 小时）。
@@ -4811,6 +4844,8 @@ class CaptureService : AccessibilityService() {
                 wubaSearchMarkDone()
                 wubaAppliedDone = true
                 wubaApplied++
+                // 每日 50 硬上限账本：看到「投递成功」页才算，跳过/超时没确认的不记。
+                GreetQuota.record(this, profile.pkg)
                 // 投递成功 = 真的对外做成了一件事：让心跳的 sent / idleSec 跟着动，
                 // 后台检测页不会把正在跑 58 投递的设备标成「卡住 · 本次已发 0」。
                 noteSentOk()
@@ -4840,16 +4875,24 @@ class CaptureService : AccessibilityService() {
             return
         }
 
-        if (wubaApplied >= demoLimit) {
-            stopDemo("演示结束：58 同城搜索已投递 $wubaApplied/$demoLimit 个岗位")
+        // 每日 50 硬上限（58 同城，和 BOSS 一样）：今天投满 50 个就不再点下一个岗位；
+        // 先看能不能自动切到另一个已填包名的平台（BOSS），切不了就停。
+        val quotaHit = GreetQuota.exhausted(this, profile.pkg)
+        if (wubaApplied >= demoLimit || quotaHit) {
+            val why = if (quotaHit) {
+                "58 同城今天已投递 ${GreetQuota.used(this, profile.pkg)}/${GreetQuota.DAILY_LIMIT} 个"
+            } else {
+                "已到本场上限 $demoLimit 个"
+            }
+            if (switchToQuotaPeer(profile.pkg, why)) return
+            stopDemo("演示结束：58 同城搜索$why（本场已投递 $wubaApplied 个岗位）")
             return
         }
         val keywords = cfg.bossSearchKeywords
         if (wubaSearchIdx >= keywords.size) {
-            stopDemo(
-                "演示结束：58 同城搜索的 ${keywords.size} 个关键词都处理完了" +
-                    "（已投递 $wubaApplied 个岗位，上限 $demoLimit）"
-            )
+            val why = "${keywords.size} 个关键词都处理完了（本场已投递 $wubaApplied 个）"
+            if (switchToQuotaPeer(profile.pkg, why)) return
+            stopDemo("演示结束：58 同城搜索的 $why，上限 $demoLimit")
             return
         }
         val keyword = keywords[wubaSearchIdx]
@@ -5227,6 +5270,8 @@ class CaptureService : AccessibilityService() {
                 wubaSearchMarkDone()
                 wubaAppliedDone = false
                 wubaApplied++
+                // 按钮变成「已申请/已投递/继续沟通」也按投递成功算，同样入每日 50 账本。
+                GreetQuota.record(this, profile.pkg)
                 noteSentOk()
                 val now = SystemClock.elapsedRealtime()
                 wubaNextApplyAt = now + WUBA_SEARCH_GAP_MIN_MS +
@@ -5322,6 +5367,62 @@ class CaptureService : AccessibilityService() {
      * 但**必须记住这一轮看过哪些平台**：全部看过就休息一分钟左右再来。
      * 不记的话前台会疯狂来回切——一分钟切几十次，既不像人，也把手机电量烧光。
      */
+    /**
+     * 用户是否把 BOSS 与 58 两个包名都填进了「目标应用」—— 只有两个都填了才自动互切。
+     */
+    private fun bothQuotaPkgsConfigured(cfg: AppConfig): Boolean {
+        val pkgs = cfg.targetPackages.filter { it.isNotBlank() }
+        return pkgs.contains(GreetQuota.BOSS_PKG) && pkgs.contains(GreetQuota.WUBA_PKG)
+    }
+
+    /**
+     * 一个平台跑到头（每日 50 / 本场上限 / 关键词全处理完）之后，自动切到另一个
+     * 已经填进「目标应用」的平台继续跑（2026-12-19 用户要求：BOSS 与 58 互相接力）。
+     *
+     * 条件：BOSS、58 两个包名都在 targetPackages；对方今天还没满 50；对方能跑当前模式
+     * （演示：搜索模式已开或会话配置可用；连点：会话配置可用）。不满足返回 false，
+     * 由调用方按原来的方式停演示/停连点。这里只切前台 + 排下一拍，不发送、不读消息。
+     */
+    private fun switchToQuotaPeer(pkg: String, why: String): Boolean {
+        val cfg = config ?: return false
+        if (!bothQuotaPkgsConfigured(cfg)) return false
+        val peer = when (pkg) {
+            GreetQuota.BOSS_PKG -> GreetQuota.WUBA_PKG
+            GreetQuota.WUBA_PKG -> GreetQuota.BOSS_PKG
+            else -> return false
+        }
+        if (demoActive && peer in demoFinishedPkgs) return false
+        if (GreetQuota.exhausted(this, peer)) {
+            logAuto("${GreetQuota.labelOf(peer)} 今天也打满了 ${GreetQuota.DAILY_LIMIT} 个，不再切换")
+            return false
+        }
+        val pf = Profiles.forPackage(peer) ?: return false
+        val runnable = if (demoActive) {
+            (peer == GreetQuota.BOSS_PKG && bossSearchPlannedFor(cfg, peer)) ||
+                (peer == GreetQuota.WUBA_PKG && wubaSearchPlannedFor(cfg, peer)) ||
+                pf.message.isNotEmpty()
+        } else {
+            pf.message.isNotEmpty()
+        }
+        if (!runnable) return false
+        val err = bringTargetToFront(peer)
+        if (err != null) {
+            logAuto("切到「${GreetQuota.labelOf(peer)}」失败：$err")
+            return false
+        }
+        if (demoActive) demoFinishedPkgs.add(pkg)
+        demoServedPeer = ""
+        demoServedAt = 0L
+        frontFailCount = 0
+        logAuto(
+            "${if (demoActive) "演示" else "连点"}：$why → 自动切到「${GreetQuota.labelOf(peer)}」接着跑" +
+                "（今天 ${GreetQuota.labelOf(pkg)} ${GreetQuota.used(this, pkg)}/${GreetQuota.DAILY_LIMIT}，" +
+                "${GreetQuota.labelOf(peer)} ${GreetQuota.used(this, peer)}/${GreetQuota.DAILY_LIMIT}）"
+        )
+        if (batchActive) mainHandler.postDelayed({ if (batchActive) batchStep() }, 2_000L)
+        return true
+    }
+
     private fun demoRotatePlatform(why: String) {
         if (!demoActive) return
         val cfg = config ?: run { stopDemo("演示停下：配置读不到"); return }
@@ -5392,6 +5493,17 @@ class CaptureService : AccessibilityService() {
         // 而且更危险的那个（代发）还在跑。
         if (demoActive) stopDemo("切到连点，先停掉演示")
         if (batchActive) return
+        // 每日 50 硬上限（BOSS / 58）：今天打满就禁止再跑连点（半自动）。
+        // 「目标应用」里两个包名都填了、另一个还没满 → 自动切过去继续；都满 / 没法切就拒绝开始。
+        val herePkg = rootInActiveWindow?.packageName?.toString()?.takeIf { isTarget(it) } ?: lastTargetPkg
+        if (herePkg != null && GreetQuota.isQuotaPkg(herePkg) && GreetQuota.exhausted(this, herePkg)) {
+            val msg = "${GreetQuota.labelOf(herePkg)} 今天已打招呼 " +
+                "${GreetQuota.used(this, herePkg)}/${GreetQuota.DAILY_LIMIT} 个（${GreetQuota.resetHint()}刷新）"
+            if (!switchToQuotaPeer(herePkg, msg)) {
+                logAuto("连点没有开始：$msg —— 今天禁止再运行全自动/半自动")
+                return
+            }
+        }
         batchActive = true
         batchLeft = count
         batchWaitStart = 0L
@@ -5710,6 +5822,17 @@ class CaptureService : AccessibilityService() {
 
         val profile = Profiles.forPackage(root.packageName?.toString() ?: "") ?: run {
             stopWork("这个平台没有配置（profiles.json 里没有它的包名）")
+            return
+        }
+        // 每日 50 硬上限（BOSS / 58）：今天打满的当天禁止再跑全自动/半自动，次 9:00 才刷新。
+        // 搜索模式（BOSS 搜索 / 58 搜索）由各自的 step 处理（先查回复、再切另一个平台），这里只管会话模式。
+        if (GreetQuota.isQuotaPkg(profile.pkg) && GreetQuota.exhausted(this, profile.pkg) &&
+            !(demoActive && (bossSearchPlannedFor(cfg, profile.pkg) || wubaSearchPlannedFor(cfg, profile.pkg)))
+        ) {
+            val msg = "${GreetQuota.labelOf(profile.pkg)} 今天已打招呼 " +
+                "${GreetQuota.used(this, profile.pkg)}/${GreetQuota.DAILY_LIMIT} 个（${GreetQuota.resetHint()}刷新）"
+            if (switchToQuotaPeer(profile.pkg, msg)) return
+            stopWork("$msg —— 今天禁止再运行全自动/半自动")
             return
         }
         // 平台已经在页面上报警（限流/验证/发送失败）—— 一步都不要再走。

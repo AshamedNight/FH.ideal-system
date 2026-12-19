@@ -553,8 +553,10 @@ check("NodeQuery.messageListPage(root, profile)" in step
       and "NodeQuery.searchTabNode(root, profile)" in step
       and "firstMatch(root, profile.messageList)" not in step,
       "bossSearchStep 用 messageListPage 认消息列表页并点「职位」tab 回去")
-check('bossSearchCheckBeforeStop("已到本场上限' in step
-      and 'bossSearchCheckBeforeStop("${keywords.size} 个关键词都处理完了")' in step,
+check('bossSearchCheckBeforeStop(why)' in step
+      and step.count("bossSearchCheckBeforeStop(why)") >= 2
+      and "已到本场上限 $demoLimit 个" in step
+      and "${keywords.size} 个关键词都处理完了" in step,
       "打满上限 / 关键词全搜完两条收工路径都先走 bossSearchCheckBeforeStop")
 cbs = fn_body(cap, "bossSearchCheckBeforeStop", 1600)
 check("bossSearchGreeted <= bossReplyCheckedGreeted" in cbs

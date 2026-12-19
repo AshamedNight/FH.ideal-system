@@ -384,14 +384,19 @@ class AutoReplyImeService : InputMethodService() {
             addView(rowOf(actionCells).apply { setPadding(0, dp(8), 0, 0) })
             // 会话列表行读不到文字的平台（Soul）：半自动「回列表 / 下一位」。
             // 只由人点，一次只切一个会话；不自动轮转、不盲点（行列表点顺序会因新消息变化）。
+            // 配了主页私聊入口（Soul 的「私聊」）再加「私聊打招呼」：人点一次 → 点 App 的私聊 →
+            // 等聊天页 → 按「打招呼」规则填草稿（不发送）。广场挑人那一步仍由人点。
             val hopProfile = com.autoreply.app.platform.Profiles.forPackage(boundPkg)
+            val hopRow = mutableListOf<android.view.View>()
             if (hopProfile != null && hopProfile.chatBack.isNotEmpty() && hopProfile.convList.isNotEmpty()) {
-                addView(
-                    rowOf(
-                        panelCard("回列表") { hopList(advance = false) },
-                        panelCard("下一位") { hopList(advance = true) },
-                    ).apply { setPadding(0, dp(8), 0, 0) }
-                )
+                hopRow += panelCard("回列表") { hopList(advance = false) }
+                hopRow += panelCard("下一位") { hopList(advance = true) }
+            }
+            if (hopProfile != null && hopProfile.profileChat.isNotEmpty()) {
+                hopRow += panelCard("私聊打招呼") { profileChatGreet() }
+            }
+            if (hopRow.isNotEmpty()) {
+                addView(rowOf(hopRow).apply { setPadding(0, dp(8), 0, 0) })
             }
             // 第三行两格：一个回 App 看判定链，一个手动换平台。
             //
@@ -1513,6 +1518,42 @@ class AutoReplyImeService : InputMethodService() {
             mainHandler.post {
                 setStatus(msg.take(28))
                 refreshDraftLine()
+            }
+        }.start()
+    }
+
+    /**
+     * 面板「私聊打招呼」：在对方主页点 App 自己的「私聊」进聊天页，再自动填一句打招呼草稿。
+     *
+     * 只由人点一次（不接自动触发 / 演示 / 连点）；进了聊天页才调 [generate]（greetOnly），
+     * 只填不发、GreetedStore 去重；广场推荐流节点不可读，所以挑人这步不自动化。
+     */
+    private fun profileChatGreet() {
+        val svc = com.autoreply.app.capture.CaptureService.instance
+        if (svc == null) {
+            setStatus("读屏服务没开，进不了私聊")
+            return
+        }
+        val profile = com.autoreply.app.platform.Profiles.forPackage(boundPkg)
+        if (profile == null || profile.profileChat.isEmpty()) {
+            setStatus("这个平台没配主页私聊入口")
+            return
+        }
+        setStatus("找主页「私聊」…")
+        Thread {
+            val r = try {
+                com.autoreply.app.platform.ProfileChat.open(svc, profile)
+            } catch (e: Throwable) {
+                "进私聊出错：${e.message?.take(20) ?: e.javaClass.simpleName}"
+            }
+            mainHandler.post {
+                if (r.startsWith("已进")) {
+                    // 进聊天页了：接着走「打招呼」——只填草稿、不发送、本地已招呼去重。
+                    generate(clearFirst = true, greetOnly = true)
+                } else {
+                    setStatus(r.take(28))
+                    refreshDraftLine()
+                }
             }
         }.start()
     }

@@ -298,6 +298,17 @@ data class PlatformProfile(
     val chatBack: List<Selector> = emptyList(),
 
     /**
+     * 用户主页（资料页）上进入私聊的按钮 —— Soul 的「私聊」。
+     *
+     * 2026-12-19 用户确认：从广场点进别人主页后，**只需要点那个「私聊」** 就能进聊天页；
+     * 进来的新会话是空会话（0 条消息），接着由面板的「打招呼」（[proactiveGreet]）填草稿。
+     * 广场推荐流本身在 dump 里没有可读节点（只有顶部 tab 与底部导航），所以从广场挑人
+     * 这一步仍由人点；配了它平台才会在面板出现「私聊打招呼」按钮（人点一次，不自动轮转）。
+     * 留空 = 这个平台没有主页私聊入口。
+     */
+    val profileChat: List<Selector> = emptyList(),
+
+    /**
      * 聊天内容区的上下边界（可选）。
      *
      * 心遇改版后消息 `TextView` 完全没有 id，只能按类型找；而按类型找会把
@@ -525,6 +536,7 @@ object Profiles {
                     proactiveGreet = o.optBoolean("proactiveGreet", false),
                     convList = o.selectors("convList"),
                     chatBack = o.selectors("chatBack"),
+                    profileChat = o.selectors("profileChat"),
                     areaTop = o.selectors("areaTop"),
                     areaBottom = o.selectors("areaBottom"),
                     mineMinLeftRatio = o.optDouble("mineMinLeftRatio", 0.0)

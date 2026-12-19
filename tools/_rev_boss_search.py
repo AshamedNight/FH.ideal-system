@@ -338,8 +338,12 @@ CASES = [
 
     ("R45 关键词全搜完直接停（不查回复）",
      CAP,
-     '            if (bossSearchCheckBeforeStop("${keywords.size} 个关键词都处理完了")) return',
-     "            if (false) return"),
+     "            if (bossSearchCheckBeforeStop(why)) return\n"
+     "            if (switchToQuotaPeer(profile.pkg, why)) return\n"
+     '            stopDemo("演示结束：BOSS 搜索的 $why，上限 $demoLimit")',
+     "            if (false) return\n"
+     "            if (switchToQuotaPeer(profile.pkg, why)) return\n"
+     '            stopDemo("演示结束：BOSS 搜索的 $why，上限 $demoLimit")'),
 
     ("R46 收工前查回复不看已查过的招呼数",
      CAP,

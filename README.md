@@ -280,8 +280,23 @@ python tools/mock_from_dump.py dump.txt --write
 | 他趣 | 节点树摘掉，靠通知 / 剪贴板 | ✅ 输入法通道（点一下输入框） | 2026-11-25 复抓仍是 1 个节点：`readFallback` 读降级（通知攒 6 条 / 用户复制），写侧走输入法 `commitText`，写不进去才落剪贴板；连点用不了（读不到会话列表，也没有「下一个未读」）。**2026-12-18 起面板给读降级平台换成「打招呼」**：不等上下文，只出一句开场白填进输入框（本地已招呼去重：有昵称 3 天 / 无昵称 6 秒防手滑），**不生成多条、不替你点发送**，后续聊天真人接手 |
 | 觅友（com.jiaoliuqu.fengyue） | 节点树摘掉（1 个空 View），靠通知 / 长按复制 | ✅ 输入法通道（2026-12-19 真机确认可填入） | `readFallback=true`、`message/messageList=[]`，输入框 `#editContent`/EditText（findFocus 可达）。**2026-12-19 复抓**仍是 1 个节点：消息气泡自绘不进无障碍树，焦点反向可达只有 `#recyclerViewMsg` + 广告卡（`#tvContent`/`#tvConfirm`），**不要为它配 message 选择器**。剪贴板兜底已过滤包名/应用名/代码串（`ClipboardPeerText`：`com.jiaoliuqu.fengyue`/「觅友」不再被当对方原话）。面板同样显示「打招呼」（一句开场白 + 本地去重，发送由人点） |
 | 爱聊（com.mosheng） | ✅ | ✅ | 真机 dump 确认全可读：对方 `#left_iv_text`、我方 `#right_iv_text`（旧版 `#right_tv`）、输入框 `#editText` 可编辑，还自带 `#unread_msg_view`「下一个未读」→ 连点可用 |
-| Soul（cn.soulapp.android） | ✅（聊天页） | ✅ | 2026-12-18 接入（4 份真机 dump），2026-12-19 补普通真人聊天页 dump：聊天页消息容器 `#list_conversation`、正文两套 id（智能甄选页 `#tv_content`、普通聊天页 `#content_text`，都在 `message` 里按序命中）、纯表情行 `#llExpression` 补成 `[表情]`、昵称 `#tv_title`、输入框 `#et_sendmessage`（空框时 text 直接是占位文案「对话由AI生成，非Soul立场」/「文明聊天，友善交友~」，已配 `inputPlaceholder`，不配会被当成已有草稿永不填）。**消息列表页的行只暴露空 ViewGroup**（`#content_layout`/`#swipe_msg_header`，昵称/最后一条/红点全不可见）→ 不配 `listItem`/`listUnread`/`nextUnread`，列表页挑不了未读会话：手动点进会话后，界面触发自动回复、连点、演示都可用；列表页本身不认作聊天页。**2026-12-19 补空会话主动打招呼与半自动切换**：`proactiveGreet=true` → 空会话页（0 条消息）面板出「打招呼」（`GreetedStore` 按 `#tv_title` 昵称 3 天 / 无昵称 6 秒去重，只填不发，后续真人接手）；`chatBack=[#item_left_back]`（聊天页顶栏返回键）+ `convList=[#recycler_view]` → 面板出「回列表 / 下一位」：回列表点 App 自己的返回键，下一位按**可见、可点、整行宽、高 150~420px** 的会话行顺序盲点一次并循环游标，**一次一键、不自动轮转、不择未读、不发送**（广场页预加载的隐藏 `#recycler_view` 宽 0，`isVisibleToUser` 过滤后不算行） |
+| Soul（cn.soulapp.android） | ✅（聊天页） | ✅ | 2026-12-18 接入（4 份真机 dump），2026-12-19 补普通真人聊天页 dump：聊天页消息容器 `#list_conversation`、正文两套 id（智能甄选页 `#tv_content`、普通聊天页 `#content_text`，都在 `message` 里按序命中）、纯表情行 `#llExpression` 补成 `[表情]`、昵称 `#tv_title`、输入框 `#et_sendmessage`（空框时 text 直接是占位文案「对话由AI生成，非Soul立场」/「文明聊天，友善交友~」，已配 `inputPlaceholder`，不配会被当成已有草稿永不填）。**消息列表页的行只暴露空 ViewGroup**（`#content_layout`/`#swipe_msg_header`，昵称/最后一条/红点全不可见）→ 不配 `listItem`/`listUnread`/`nextUnread`，列表页挑不了未读会话：手动点进会话后，界面触发自动回复、连点、演示都可用；列表页本身不认作聊天页。**2026-12-19 补空会话主动打招呼与半自动切换**：`proactiveGreet=true` → 空会话页（0 条消息）面板出「打招呼」（`GreetedStore` 按 `#tv_title` 昵称 3 天 / 无昵称 6 秒去重，只填不发，后续真人接手）；`chatBack=[#item_left_back]`（聊天页顶栏返回键）+ `convList=[#recycler_view]` → 面板出「回列表 / 下一位」：回列表点 App 自己的返回键，下一位按**可见、可点、整行宽、高 150~420px** 的会话行顺序盲点一次并循环游标，**一次一键、不自动轮转、不择未读、不发送**（广场页预加载的隐藏 `#recycler_view` 宽 0，`isVisibleToUser` 过滤后不算行）。**2026-12-19 再补主页私聊入口**：`profileChat=[text「私聊」/ contentDesc「私聊」]` → 面板多一个「私聊打招呼」：在对方主页点一次 App 自己的「私聊」，等聊天页出现后自动按「打招呼」填一句草稿（仍由人点发送）。广场推荐流在 dump 里没有可见节点（`#list_common` 空、只有顶部 tab/底部导航），所以广场挑人仍由人点，不盲点坐标 |
 | 抖音 | ⚠️ 未验证 | ⚠️ 未验证 | 选择器已配好，等实测 |
+
+### BOSS 直聘 / 58 同城 每日 50 个招呼硬上限（2026-12-19）
+
+- **写死每天 50 个**（不受设置里演示条数/时长影响）：BOSS 点一次「立即沟通」算一个；58 看到「投递成功」/ 按钮变「已申请/已投递」算一次（只在平台确认成功那一下记，跳过/失败不记）。
+- 计数落盘（`GreetQuota`，独立 SharedPreferences），按 **每天 09:00 起算的窗口**存（09:00 前仍算前一天周期）；跨重启、跨场次都累计。
+- 当天满 50 后：**禁止再运行这个平台的全自动（演示）与半自动（连点）** —— 演示预检直接报「今天已打招呼 50/50（明天 9:00 刷新）」；连点 `startBatch` 拒绝；循环里每一拍（`batchStep` + BOSS/58 搜索 step）也会拦；直到次日 9:00 自动清零。
+- **两个包名都填进「目标应用」（`com.hpbr.bosszhipin` + `com.wuba`）时自动互切**：BOSS 打满 50 / 本场上限 / 关键词全跑完 → 自动切到 58 继续；58 跑完 → 切回 BOSS 继续；一个平台本场跑完过就不再切回（不会来回弹），两边都满 / 对方没配可跑就停并说明。只切前台，不发送、不读消息。
+- 只填其中一个包名：不互切（另一个平台照旧单独跑）。
+
+### Soul 主页「私聊打招呼」（2026-12-19）
+
+- 对方主页底部有「关注」「私聊」；Soul 配了 `profileChat=[text「私聊」/ contentDesc「私聊」]`，面板出现「私聊打招呼」按钮。
+- 人点一次：在主页点 App 自己的「私聊」→ 等聊天页出现（最多 2 秒）→ 自动按「打招呼」（`greetOnly`，本地按 `#tv_title` 昵称 3 天去重）填一句草稿，**不发送**；找不到按钮 / 没进聊天页会如实写状态行。
+- 广场推荐流在无障碍树里没有可见节点（新抓的广场 dump 同样只有顶部「关注/推荐/同城」tab 与底部导航），所以广场挑人这一步不自动化、不盲点坐标。
+
 
 ### 模拟打字（输入方式 →「模拟打字」，默认开）
 
