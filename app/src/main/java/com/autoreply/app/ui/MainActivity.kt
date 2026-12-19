@@ -38,6 +38,7 @@ import com.autoreply.app.platform.ChatMessage
 import com.autoreply.app.platform.ClipboardPeerText
 import com.autoreply.app.platform.FillResult
 import com.autoreply.app.platform.NodeQuery
+import com.autoreply.app.platform.PlatformCatalog
 import com.autoreply.app.platform.Profiles
 import com.autoreply.app.platform.TextWriter
 import kotlin.random.Random
@@ -221,23 +222,7 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
 
-        findViewById<Button>(R.id.btn_open_target).setOnClickListener {
-            val targets = config.targetPackages
-            if (targets.isEmpty()) {
-                toast("先在设置里填目标应用包名")
-                return@setOnClickListener
-            }
-            var opened = false
-            for (pkg in targets) {
-                val launch = packageManager.getLaunchIntentForPackage(pkg) ?: continue
-                startActivity(launch)
-                opened = true
-                break
-            }
-            if (!opened) {
-                toast("没找到已安装的目标应用：${targets.joinToString(" / ")}")
-            }
-        }
+        findViewById<Button>(R.id.btn_open_target).setOnClickListener { openTargetSmart() }
 
         // 「问一句」：本地数据问答。首页只放这个小方块，点进去才是完整界面 ——
         // 统计类问题用 SQL 答（模型会编数字），见 DataQA 的注释。
@@ -315,6 +300,98 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btn_probe).setOnClickListener { runProbe() }
         findViewById<Button>(R.id.btn_batch).setOnClickListener { toggleBatch() }
         findViewById<Button>(R.id.btn_demo).setOnClickListener { toggleDemo() }
+    }
+
+    /**
+     * 「打开目标应用」：自动检测本机装了哪个内置平台，不用先背包名。
+     *
+     * 规则：
+     *  - 设置里已经选了、且还装着的：直接打开（选了多个就打开第一个；
+     *    其余平台在后台按无障碍/通知照常工作，不用手动依次打开）；
+     *  - 一个都没选 / 选的全卸载了：自动检测已装的内置平台：
+     *      只装了一个 → 自动选中并打开；
+     *      装了多个   → 弹窗让人指定「运行一个」还是「运行多个」（多个时逐个勾选），
+     *                   选完写回「目标应用」再打开第一个。
+     * 全程只发启动 Intent，不点界面、不发送。
+     */
+    private fun openTargetSmart() {
+        val usable = PlatformCatalog.usableTargets(this, config.targetPackages)
+        if (usable.isNotEmpty()) {
+            val first = usable.first()
+            if (openPkg(first)) {
+                if (usable.size > 1) {
+                    toast("已打开「${PlatformCatalog.labelOf(this, first)}」（已选 ${usable.size} 个平台）")
+                }
+            } else {
+                toast("打不开「${PlatformCatalog.labelOf(this, first)}」")
+            }
+            return
+        }
+        val installed = PlatformCatalog.installed(this)
+        if (installed.isEmpty()) {
+            toast("没检测到已安装的内置平台：确认目标 App 已装，或去设置手填包名")
+            return
+        }
+        if (installed.size == 1) {
+            val only = installed[0]
+            config.targetPackages = listOf(only.pkg)
+            toast("检测到已装「${only.label}」，已自动选中并打开")
+            openPkg(only.pkg)
+            return
+        }
+        choosePlatformsToRun(installed) { picked ->
+            if (picked.isEmpty()) return@choosePlatformsToRun
+            config.targetPackages = picked
+            val first = picked.first()
+            if (openPkg(first)) {
+                toast("已选 ${picked.size} 个平台，先打开「${PlatformCatalog.labelOf(this, first)}」")
+            } else {
+                toast("打不开「${PlatformCatalog.labelOf(this, first)}」")
+            }
+        }
+    }
+
+    /** 只按包名发启动 Intent；拿不到启动 Intent（没装/被停用）返回 false。 */
+    private fun openPkg(pkg: String): Boolean {
+        val launch = packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        return runCatching { startActivity(launch); true }.getOrDefault(false)
+    }
+
+    /**
+     * 检测到多个已装平台时，让用户指定「运行一个」还是「运行多个」：
+     *  - 运行一个 → 单选列表，只把这个平台写进「目标应用」；
+     *  - 运行多个 → 多选列表（默认全勾），勾中的一起写进去。
+     * 回调收到空列表表示取消/一个没勾；不写配置、不启动。
+     */
+    private fun choosePlatformsToRun(installed: List<PlatformCatalog.Entry>, onPicked: (List<String>) -> Unit) {
+        val labels = installed.map { "${it.label}（${it.pkg}）" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("检测到本机装了 ${installed.size} 个平台")
+            .setMessage("只运行一个软件，还是多个一起运行？")
+            .setPositiveButton("运行一个") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("选一个要运行的平台")
+                    .setSingleChoiceItems(labels, 0) { d, which ->
+                        d.dismiss()
+                        onPicked(listOf(installed[which].pkg))
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+            .setNeutralButton("运行多个") { _, _ ->
+                val checked = BooleanArray(installed.size) { true }
+                AlertDialog.Builder(this)
+                    .setTitle("勾选要一起运行的平台")
+                    .setMultiChoiceItems(labels, checked) { _, i, on -> checked[i] = on }
+                    .setPositiveButton("一起运行") { _, _ ->
+                        val picked = installed.filterIndexed { i, _ -> checked[i] }.map { it.pkg }
+                        if (picked.isEmpty()) toast("一个都没勾，先不运行") else onPicked(picked)
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     /**

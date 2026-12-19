@@ -1085,6 +1085,17 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 95. 内置平台自动检测 + 单个/多个运行选择（不用手填包名）=="
+# 2026-12-19：profiles.json 已内置全部适配平台，但「目标应用」还要一个个手填包名。
+# 现在自动检测本机已装的内置平台（排除沙盒假平台）：设置页勾一个=只跑一个、勾多个=一起跑；
+# 首页「打开目标应用」没选时自动检测，只装一个自动选中打开、装了多个弹窗选「运行一个/多个」；
+# isTarget 有目标清单时只认清单里的（原来 || configured 让单/多选择失效）。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_platform_catalog.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。

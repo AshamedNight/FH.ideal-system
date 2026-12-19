@@ -479,7 +479,8 @@ data class PlatformProfile(
 /** 读取 assets/profiles.json。解析失败不抛异常，只是没有可用配置。 */
 object Profiles {
 
-    private val cache = HashMap<String, PlatformProfile>()
+    // LinkedHashMap：自动检测列表按 profiles.json 的顺序展示，不随哈希抖动
+    private val cache = LinkedHashMap<String, PlatformProfile>()
     private var loaded = false
 
     @Volatile

@@ -27,6 +27,7 @@ import com.autoreply.app.core.log.ChatLogStore
 import com.autoreply.app.core.persona.PersonaLoader
 import com.autoreply.app.core.persona.PersonaPresets
 import com.autoreply.app.core.update.UpdateChecker
+import com.autoreply.app.platform.PlatformCatalog
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,6 +59,12 @@ class SettingsActivity : Activity() {
     private lateinit var config: AppConfig
     private val inputs = LinkedHashMap<String, EditText>()
     private lateinit var levelGroup: RadioGroup
+
+    /**
+     * 「目标应用」自动检测出的已装内置平台勾选框（包名 → CheckBox）。
+     * 保存时以勾选框 + 手填框合并为准；取消勾选必须真的生效，不能只看手填框。
+     */
+    private val platformChecks = LinkedHashMap<String, CheckBox>()
 
     /** 导出时先把全文拿在手里，等系统对话框回来再写给用户选的 URI。 */
     private var pendingExport = ""
@@ -212,9 +219,31 @@ class SettingsActivity : Activity() {
         root.addView(levelGroup)
 
         root.addView(section("目标应用"))
-        root.addView(multi("targetPackages", config.targetPackages.joinToString("\n"), 4))
-        root.addView(note("一行一个包名，可填多个平台。留空表示抓取时不过滤（任何非本 App 界面都抓），方便第一次摸结构。"))
-        root.addView(note("改完包名要同步修改 AndroidManifest.xml 里 queries 的 package，否则打不开目标应用。"))
+        // 自动检测本机已装的内置平台（profiles.json 里的真实平台，沙盒假平台不算）。
+        // 不用再一个一个背包名：勾一个 = 只运行这一个；勾多个 = 一起运行。
+        val installedPlatforms = PlatformCatalog.installed(this)
+        val chosenNow = config.targetPackages.toSet()
+        if (installedPlatforms.isEmpty()) {
+            root.addView(note("没检测到本机已装的内置平台（确认目标 App 已安装；也可以在下面手填包名）。"))
+        } else {
+            root.addView(note("自动检测到本机已装 ${installedPlatforms.size} 个内置平台：勾一个 = 只运行这一个；勾多个 = 这些平台一起运行（哪个在前台/来通知就处理哪个）。"))
+            val platformBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            installedPlatforms.forEach { e ->
+                val cb = check("${e.label}（${e.pkg}）", e.pkg in chosenNow) {}
+                platformChecks[e.pkg] = cb
+                platformBox.addView(cb)
+            }
+            root.addView(platformBox)
+        }
+        // 手填框只留「已装内置平台之外」的包名：否则取消勾选的平台还留在框里，
+        // 保存时又被合并回去，勾选框形同虚设。
+        val installedPkgSet = installedPlatforms.map { it.pkg }.toSet()
+        val manualTargets = config.targetPackages.filter { it !in installedPkgSet }
+        root.addView(mono("其他包名（可选，一行一个；上面已装的内置平台不用再填）").apply {
+            setPadding(0, dp(10), 0, dp(4))
+        })
+        root.addView(multi("targetPackages", manualTargets.joinToString("\n"), 2))
+        root.addView(note("内置平台来自安装包里的 profiles.json；清单外 / 分身的包名才需要手填。一个都不勾且手填为空 = 所有内置平台都算目标。"))
 
         adv.addView(section("节奏护栏"))
         adv.addView(field("hourlyCap", "每小时最多处理（条）", config.hourlyCap.toString(), InputType.TYPE_CLASS_NUMBER))
@@ -1322,7 +1351,11 @@ class SettingsActivity : Activity() {
             else -> AppConfig.LEVEL_NOTIFY
         }
         config.level = level
-        config.targetPackages = textOf("targetPackages").split('\n')
+        // 已装内置平台以勾选框为准（手填框里只剩「其他包名」），两边合并去重。
+        // 只读手填框不行：用户取消勾选后旧包名已经不在框里，取消就白取消了。
+        val checkedPlatforms = platformChecks.filterValues { it.isChecked }.keys.toList()
+        val manualPackages = textOf("targetPackages").split('\n', ',', '，')
+        config.targetPackages = PlatformCatalog.mergeSelection(checkedPlatforms, manualPackages)
         config.hourlyCap = intOf("hourlyCap", config.hourlyCap)
         config.burstLimit = intOf("burstLimit", config.burstLimit).coerceAtLeast(1)
         config.cooldownMinutes = intOf("cooldownMinutes", config.cooldownMinutes)
