@@ -2424,6 +2424,17 @@ object NodeQuery {
             "请稍后再试", "稍后再试", "发送失败请稍后再试",
             "内容违规", "涉嫌违规", "账号异常", "账号存在风险",
             "请完成验证", "安全验证", "你已被禁言", "暂时无法发送",
+            "滑块验证", "图形验证", "人机验证", "行为异常",
+            "账号已被封", "账号已封禁", "封禁通知", "违规封禁",
+            "限制发言", "限制聊天", "限制登录", "暂不可发送",
+            "发送已达上限", "今日发送已达上限",
+        )
+        // 高置信风控短语（仍受 t.length <= 24 保护，不会命中 60 字常驻反诈提示或长聊天句）。
+        val strongAlert = listOf(
+            "滑块验证", "图形验证", "人机验证", "安全验证",
+            "账号已被封", "账号已封禁", "封禁通知", "违规封禁",
+            "你已被禁言", "限制发言", "限制聊天", "限制登录",
+            "今日发送已达上限", "发送已达上限", "账号存在风险",
         )
         var hit: String? = null
         collect(root, maxDepth = 40) { n ->
@@ -2433,7 +2444,7 @@ object NodeQuery {
             if (t.isEmpty() || t.length > 24) return@collect false
             val packed = t.replace(" ", "").replace("\u00A0", "")
                 .trimEnd('。', '！', '!', '.', '，', ',', '~')
-            if (packed in exact) hit = t
+            if (packed in exact || strongAlert.any { packed.contains(it) }) hit = t
             false
         }
         return hit

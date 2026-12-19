@@ -1096,6 +1096,17 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 96. 风控四件套：拟人手势 / 演示节奏与冷却 / 单日硬上限与夜间静默 / 标签中性化 =="
+# 2026-12-19 欢友封号复盘后收口：
+# ① TextWriter 坐标与时长随机化 + 曲线上滑；② 演示跨会话 35~90s + 长尾停顿 + 接入 PacerGuard 冷却/小时上限 + 欢友字数等待兜底；
+# ③ ChatRiskGuard 交友/聊赚单日硬上限（欢友/同城 40，其余 60）+ 00:30-07:30 夜间静默 + 扩充风控告警；
+# ④ strings.xml 去除 AutoReply 明牌标签（保留 applicationId 兼容覆盖升级）。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_risk_guards.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。

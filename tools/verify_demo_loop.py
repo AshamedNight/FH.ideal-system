@@ -521,12 +521,7 @@ def check_seams():
          "服务被回收时也要放（否则用户关了演示、屏幕还亮着）")
     need("WAKE_LOCK" in read(MANIFEST), "Manifest 声明了 WAKE_LOCK（普通权限，装上就有）")
 
-    # 11.3 节奏：跨会话间隔 = [MIN, MAX] 闭区间随机，MAX 不许超过 10 秒
-    #
-    # 这一节原来钉的是**相反的东西**：间隔必须接 PacerGuard 的「设置里最短间隔」
-    # ×[0.7,1.8]（31.5~81 秒），理由是 5 秒一条等于给平台递证据。2026-12-09
-    # 用户实测后要求「最高十秒、十秒内随机」—— 要求变了，判据必须跟着反过来，
-    # 否则改完代码这里会红，而红的是判据不是代码。
+    # 11.3 节奏：防风控跨会话间隔（2026-12-19 欢友封号复盘后收紧为 35~90 秒随机 + 15% 长尾发呆）
     gap_fn = between(cap, "private fun demoGapMs", "private fun demoPreflight", "demoGapMs")
 
     def const_ms(name):
@@ -535,37 +530,33 @@ def check_seams():
 
     gap_max = const_ms("DEMO_GAP_MAX_MS")
     gap_min = const_ms("DEMO_GAP_MIN_MS")
-    need(gap_max is not None and gap_max <= 10_000,
-         "DEMO_GAP_MAX_MS=%s 必须 ≤ 10000：用户要的是「最高十秒」" % gap_max)
-    need(gap_min is not None and gap_max is not None and 0 < gap_min < gap_max,
-         "DEMO_GAP_MIN_MS=%s 要在 (0, MAX) 之间：低于 1 秒时「扫列表 → 切过去」"
-         "来不及做完，日志上会表现为切过去了还停在原会话" % gap_min)
-    need("PacerGuard(this, cfg).randomizedGapMs()" not in gap_fn,
-         "跨会话间隔不许再接 PacerGuard —— 那是设置里「最短间隔」×[0.7,1.8] 的 "
-         "31.5~81 秒，切一个人要等一分多钟（用户报的就是这个）")
-    gap_code = re.sub(r"\s+", " ", gap_fn)
-    need("DEMO_GAP_MIN_MS + kotlin.random.Random.nextLong(DEMO_GAP_MAX_MS - DEMO_GAP_MIN_MS + 1)"
-         in gap_code,
-         "区间必须写成 [MIN, MAX] 闭区间：nextLong(MAX) 永远取不到 MAX，"
-         "而写死毫秒值等于改常量时这里静默不变")
+    need(gap_min is not None and gap_min >= 30_000,
+         "DEMO_GAP_MIN_MS=%s 必须 ≥ 30000（防风控下限，杜绝 4~10 秒连珠炮跨会话）" % gap_min)
+    need(gap_max is not None and gap_min is not None and gap_max > gap_min,
+         "DEMO_GAP_MAX_MS=%s 必须严格大于 DEMO_GAP_MIN_MS=%s" % (gap_max, gap_min))
+    need("cfg.minGapSeconds * 1000L" in gap_fn,
+         "demoGapMs 尊重设置里更大的 minGapSeconds")
+    need("DEMO_LONG_PAUSE_CHANCE" in gap_fn,
+         "demoGapMs 含长尾发呆停顿概率，打破均匀分布特征")
     need("cfg.drillMode" in gap_fn, "沙盒（演练模式）走短间隔，跑回归不用等")
     confirm_fn = between(cap, "private fun demoConfirmSent", "private fun demoRotatePlatform",
                          "demoConfirmSent")
     need("val gap = demoGapMs()" in confirm_fn and "mainHandler.postDelayed(rest, gap)" in confirm_fn,
          "确认发出之后等的是这个间隔（不是 600ms 往下冲）")
     need("DEMO_GAP_MIN_MS / 1000" in confirm_fn and "DEMO_GAP_MAX_MS / 1000" in confirm_fn,
-         "日志那句「几~几秒内随机」要按常量算：写死「10 秒」的话，改了常量"
-         "日志就开始撒谎，而用户正是拿这行判断有没有卡住")
+         "日志那句「几~几秒」要按常量算，不能写死撒谎")
     need("demoRestTask = rest" in confirm_fn and "demoRestTask = null" in confirm_fn,
          "这段间隔要登记在 demoRestTask 上：不登记，点「停止」撤不掉它、"
          "心跳还会把「排着下一条」误报成「30 秒没动静」")
     typing_fn = between(cap, "private fun typingDelayMs", "private fun demoGapMs", "typingDelayMs")
     need("draft?.trim()?.length" in typing_fn,
          "填完到发送按字数算（固定 1.2 秒、每条一样，一眼就是脚本）")
-    need("coerceIn(1_800L, 6_500L)" in typing_fn,
-         "有上下限：太长用户以为卡死，太短等于没算")
+    need("coerceIn(2_400L, 12_000L)" in typing_fn,
+         "有合理的防风控字数等待上下限（2.4~12 秒）")
     arm_fn = between(cap, "private fun armDemoSend", "private fun demoDoSend", "armDemoSend")
     need("typingDelayMs(draft)" in arm_fn, "armDemoSend 真的用了它（定义了不调用等于没做）")
+    need("demoDraftText.takeIf" in arm_fn,
+         "输入框不在无障碍树里（欢友/同城 inputText=null）时用 demoDraftText 兜底算字数")
 
     # 11.4 发送键兜底：语义判据找不到时，按**树里那个方块**点，比例只作最后退路
     nq_fn = between(nq, "fun sendTapPoint", "fun riskBanner", "sendTapPoint")
@@ -583,7 +574,8 @@ def check_seams():
     need('o.optJSONObject("sendTapOffset")' in sel, "profiles.json 的 sendTapOffset 被解析了")
     need("val sendTapOffset: TapOffset? = null" in sel, "PlatformProfile 有这个字段")
     tw = strip_comments(read(TEXT_WRITER))
-    need("fun tapAt(" in tw and "moveTo(x, y)" in tw, "TextWriter 有坐标点击")
+    need("fun tapAt(" in tw and "moveTo(tx, ty)" in tw and "TAP_HOLD_MIN_MS" in tw,
+         "TextWriter 有带随机抖动与随机按压时长的坐标点击")
     send_fn = between(cap, "private fun demoDoSend", "private fun demoAfterTap", "demoDoSend")
     need("NodeQuery.sendTarget(root, profile)" in send_fn,
          "找不到按钮时才用它兜底")

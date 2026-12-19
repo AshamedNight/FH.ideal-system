@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.provider.Settings
 import com.autoreply.app.capture.CaptureService
 import com.autoreply.app.ime.AutoReplyImeService
+import kotlin.random.Random
 
 /**
  * 把一句草稿写进目标 App 的输入框。**两条通道，按顺序试**。
@@ -133,14 +134,38 @@ object TextWriter {
         return tapNode(service, node)
     }
 
+    /** 纯坐标点击的默认随机偏移半径（像素）：避开像素级死坐标，同时留在发送键内部。 */
+    private const val DEFAULT_TAP_JITTER_PX = 6f
+
+    /** 节点点击时相对中心的最大随机偏移半径（像素），再按节点宽高 22% 封顶。 */
+    private const val NODE_TAP_JITTER_MAX_PX = 14f
+    private const val NODE_TAP_JITTER_RATIO = 0.22f
+
+    /** 按压时长随机区间（毫秒）：真人轻触一般在 50~135ms，绝不是恒定 60ms。 */
+    private const val TAP_HOLD_MIN_MS = 50L
+    private const val TAP_HOLD_MAX_MS = 135L
+
+    /** 按下到抬起之间的指尖微漂移上限（像素）。 */
+    private const val TAP_DRIFT_MAX_PX = 1.8f
+
+    /** 上滑手势随机时长区间（毫秒），替代恒定 420ms。 */
+    private const val SWIPE_MIN_MS = 320L
+    private const val SWIPE_MAX_MS = 540L
+
+    private fun jitter(radius: Float): Float =
+        if (radius <= 0f) 0f else ((Random.nextFloat() * 2f) - 1f) * radius
+
     /**
-     * 用坐标手势点一个节点。
+     * 用坐标手势点一个节点（带安全区随机偏移与随机按压时长）。
      *
      * 为什么需要它：`performAction(ACTION_CLICK)` 只对「声明了可点击、而且真的
      * 处理了点击事件」的 View 有效。很多 App 的自定义控件（输入框容器、
      * 列表里的"下一个未读"按钮）用自己的触摸逻辑，`ACTION_CLICK` 会**返回 true
      * 但界面上什么都没发生** —— 表现就是"点了没反应"，而且日志里看不出问题。
      * 一次真实的按下-抬起走完整触摸分发，这类控件才认。
+     *
+     * 防风控（2026-12-19）：不再每次精确点 `exactCenterX/Y`，在节点内部安全区
+     * （宽/高的 ±22%，封顶 14px，距边缘至少留 2px）内随机落点。
      */
     fun tapNode(
         service: CaptureService,
@@ -149,21 +174,47 @@ object TextWriter {
         val r = Rect()
         node.getBoundsInScreen(r)
         if (r.width() <= 0 || r.height() <= 0) return false
-        return tapAt(service, r.exactCenterX(), r.exactCenterY())
+        val dx = (r.width() * NODE_TAP_JITTER_RATIO).coerceAtMost(NODE_TAP_JITTER_MAX_PX)
+        val dy = (r.height() * NODE_TAP_JITTER_RATIO).coerceAtMost(NODE_TAP_JITTER_MAX_PX)
+        val x = if (r.width() > 4) {
+            (r.exactCenterX() + jitter(dx)).coerceIn(r.left + 2f, r.right - 2f)
+        } else {
+            r.exactCenterX()
+        }
+        val y = if (r.height() > 4) {
+            (r.exactCenterY() + jitter(dy)).coerceIn(r.top + 2f, r.bottom - 2f)
+        } else {
+            r.exactCenterY()
+        }
+        // 已在节点内部完成安全区抖动，传 jitterPx=0f 防止窄按钮二次偏移越界
+        return tapAt(service, x, y, jitterPx = 0f)
     }
 
     /**
-     * 在屏幕坐标上点一下。
+     * 在屏幕坐标上点一下（带微小落点随机偏移、指尖微移与随机按压时长）。
      *
-     * 只有一处调用：演示模式点那个**没有任何 id / 文案的自绘发送键**
-     * （同城夜聊 `[924,1992,1044,2106]`，见 `PlatformProfile.sendTapOffset`）。
-     * 坐标是 dump 里量出来的相对位置，不是猜的；点完仍要过"输入框清空 /
-     * 我方消息 +1"两道确认，点偏了就停，不会乱发。
+     * 主要用于演示模式点那个**没有任何 id / 文案的自绘发送键**
+     * （同城夜聊 / 欢友，见 `PlatformProfile.sendEdgeTap`）。
+     * 默认在 ±[DEFAULT_TAP_JITTER_PX] 像素内随机落点，按压时长在
+     * [TAP_HOLD_MIN_MS]~[TAP_HOLD_MAX_MS] 毫秒间随机，避免连续点击命中同一像素且恒定 60ms。
      */
-    fun tapAt(service: CaptureService, x: Float, y: Float): Boolean {
-        val path = Path().apply { moveTo(x, y) }
+    fun tapAt(
+        service: CaptureService,
+        x: Float,
+        y: Float,
+        jitterPx: Float = DEFAULT_TAP_JITTER_PX,
+    ): Boolean {
+        val tx = (x + jitter(jitterPx)).coerceAtLeast(1f)
+        val ty = (y + jitter(jitterPx)).coerceAtLeast(1f)
+        val endX = (tx + jitter(TAP_DRIFT_MAX_PX)).coerceAtLeast(1f)
+        val endY = (ty + jitter(TAP_DRIFT_MAX_PX)).coerceAtLeast(1f)
+        val holdMs = Random.nextLong(TAP_HOLD_MIN_MS, TAP_HOLD_MAX_MS + 1)
+        val path = Path().apply {
+            moveTo(tx, ty)
+            lineTo(endX, endY)
+        }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, holdMs))
             .build()
         return try {
             service.dispatchGesture(gesture, null, null)
@@ -190,7 +241,11 @@ object TextWriter {
         node.getBoundsInScreen(r)
         if (r.width() <= 0 || r.height() <= 0) return false
 
-        val path = Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
+        val dx = (r.width() * 0.12f).coerceAtMost(10f)
+        val dy = (r.height() * 0.12f).coerceAtMost(10f)
+        val tx = (r.exactCenterX() + jitter(dx)).coerceAtLeast(1f)
+        val ty = (r.exactCenterY() + jitter(dy)).coerceAtLeast(1f)
+        val path = Path().apply { moveTo(tx, ty) }
         val gesture = GestureDescription.Builder()
             // 单点不动 + 时长 = 按住。时长就是用户能说话的时间窗。
             .addStroke(GestureDescription.StrokeDescription(path, 0, holdMs.toLong()))
@@ -203,7 +258,7 @@ object TextWriter {
     }
 
     /**
-     * 在某个容器里**向上滑一屏**（职位结果列表翻页用）。
+     * 在某个容器里**向上滑一屏**（职位结果列表翻页用，带微弯二次贝塞尔轨迹与随机时长）。
      *
      * 用 `dispatchGesture` 而不是 `ACTION_SCROLL_FORWARD`：RecyclerView 的滚动节点
      * 在不同版本里位置不一样，而「手指从下往上划」永远有效。坐标按**该容器**
@@ -213,13 +268,23 @@ object TextWriter {
         val r = Rect()
         node.getBoundsInScreen(r)
         if (r.width() <= 0 || r.height() <= 0) return false
-        val x = r.exactCenterX()
+        val xSpan = (r.width() * 0.08f).coerceAtMost(36f)
+        val bowSpan = (r.width() * 0.06f).coerceAtMost(28f)
+        val startX = (r.exactCenterX() + jitter(xSpan)).coerceIn(r.left + 8f, r.right - 8f)
+        val endX = (startX + jitter(xSpan * 0.7f)).coerceIn(r.left + 8f, r.right - 8f)
+        val startRatio = 0.73f + Random.nextFloat() * 0.09f
+        val endRatio = 0.24f + Random.nextFloat() * 0.09f
+        val startY = r.top + r.height() * startRatio
+        val endY = r.top + r.height() * endRatio
+        val ctrlX = ((startX + endX) * 0.5f + jitter(bowSpan)).coerceIn(r.left + 4f, r.right - 4f)
+        val ctrlY = (startY + endY) * 0.5f + jitter(r.height() * 0.04f)
+        val durationMs = Random.nextLong(SWIPE_MIN_MS, SWIPE_MAX_MS + 1)
         val path = Path().apply {
-            moveTo(x, r.top + r.height() * 0.78f)
-            lineTo(x, r.top + r.height() * 0.28f)
+            moveTo(startX, startY)
+            quadTo(ctrlX, ctrlY, endX, endY)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 420L))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
             .build()
         return try {
             service.dispatchGesture(gesture, null, null)

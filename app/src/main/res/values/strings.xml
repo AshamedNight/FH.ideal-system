@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">AutoReply</string>
+    <string name="app_name">简助</string>
     <string name="title_settings">设置</string>
 
-    <string name="service_label">AutoReply 界面读取</string>
-    <string name="service_notify_label">AutoReply 消息通知读取</string>
+    <string name="service_label">简助 界面辅助</string>
+    <string name="service_notify_label">简助 通知辅助</string>
     <!--
       输入法的名字要对别的 App "隐身"。
 
@@ -16,10 +16,12 @@
 
       所以这里用中性名。注意**不是**为了骗平台，而是不让它变成一个
       一眼可见的信号：名字本身不承担任何功能，起个普通名字不损失什么。
+      同理，app_name / service_label / service_notify_label 也统一采用中性名「简助」，
+      避免在无障碍服务清单里直接挂出 "AutoReply" 字样（保持 applicationId 不变以兼容覆盖升级）。
     -->
     <string name="ime_label">简输入</string>
     <string name="ime_subtype_label">简输入</string>
-    <string name="accessibility_desc">在你开启自动回复后，读取当前聊天界面的消息内容并填入回复草稿。程序不会替你点发送，草稿是否发出始终由你决定。</string>
+    <string name="accessibility_desc">在你启用辅助输入后，读取当前聊天界面的消息内容并填入回复草稿。默认模式下不会替你点发送，草稿是否发出始终由你决定。</string>
 
     <string name="status_service_off">读屏服务：未开启</string>
     <string name="status_service_on">读屏服务：已连接</string>

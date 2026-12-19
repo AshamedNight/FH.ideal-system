@@ -18,6 +18,7 @@ import com.autoreply.app.core.diag.RunLog
 import org.json.JSONArray
 import org.json.JSONObject
 import com.autoreply.app.core.guard.BossSearchStore
+import com.autoreply.app.core.guard.ChatRiskGuard
 import com.autoreply.app.core.guard.GreetQuota
 import com.autoreply.app.core.guard.PacerGuard
 import com.autoreply.app.core.guard.WubaApplyStore
@@ -242,29 +243,22 @@ class CaptureService : AccessibilityService() {
         private const val DEMO_PASTE_POLL_MS = 3_000L
 
         /**
-         * 发完一条 → 切下一个会话，最多等多久。
+         * 发完一条 → 切下一个会话的防风控随机间隔区间（35~90 秒）。
          *
-         * 2026-12-09 用户要求：「发送之后切换到下一个会话时间有些长了，
-         * 调整为最高十秒即可，在十秒之内随机调整」。
-         *
-         * 原来这里接的是 [PacerGuard.randomizedGapMs]（设置里最短间隔 45 秒
-         * × [0.7, 1.8] = 31.5~81 秒），演示一轮下来光等就占掉一大半。
-         *
-         * **这条只改演示的跨会话节奏，不是风控参数**：连点、自动回复的主间隔
-         * 仍然走 PacerGuard，设置里填的最短间隔照旧生效。真机长期挂着跑
-         * （不是演示给人看）要把它改回去 —— 每 10 秒换一个人发消息，
-         * 在任何平台上都算高频。
+         * 2026-12-19 欢友封号复盘后收紧：原来 4~10 秒在聊赚/交友平台等同高频群发，
+         * 服务端行为模型极易直接判封。现在默认 35~90 秒随机，并尊重设置里更大的
+         * `minGapSeconds`，同时叠加长尾发呆停顿（[DEMO_LONG_PAUSE_CHANCE]）。
+         * 演练模式（`drillMode`）仍走 0.5~1.2 秒短间隔，方便沙盒回归。
          */
-        private const val DEMO_GAP_MAX_MS = 10_000L
+        private const val DEMO_GAP_MAX_MS = 90_000L
 
-        /**
-         * 跨会话间隔的下限，不是随手取的。
-         *
-         * 低于它，「确认发出 → 扫列表 → 找下一个未读 → 切过去」这串界面动作
-         * 来不及做完，日志上表现为「切过去了但还停在原会话」；而且一两秒换一个
-         * 会话，画面上就是来回弹，演示反而看不清。
-         */
-        private const val DEMO_GAP_MIN_MS = 4_000L
+        /** 跨会话间隔下限（35 秒），避免任何平台出现连珠炮式跨人回复。 */
+        private const val DEMO_GAP_MIN_MS = 35_000L
+
+        /** 长尾拟人发呆概率（15%）：模拟看会儿手机/喝口水，打破均匀分布特征。 */
+        private const val DEMO_LONG_PAUSE_CHANCE = 15
+        private const val DEMO_LONG_PAUSE_MIN_MS = 30_000L
+        private const val DEMO_LONG_PAUSE_MAX_MS = 120_000L
 
         /**
          * 演示还在跑、却「没有任何排着的定时任务、也没有草稿在等」这么久 → 自己接上。
@@ -646,10 +640,16 @@ class CaptureService : AccessibilityService() {
             0L
         }
         val wubaBusyLeft = if (wubaBusyUntil > now) wubaBusyUntil - now else 0L
+        val demoRestLeft = if (demoActive && demoNextRoundAt > now) {
+            demoNextRoundAt - now
+        } else {
+            0L
+        }
         val (label, left) = when {
             bossReplyPhase != BOSS_REPLY_PHASE_OFF && busyLeft > 0L -> "查回复的下一步" to busyLeft
             greetLeft > 1_500L -> "下一条招呼" to greetLeft
             wubaApplyLeft > 1_500L -> "下一条投递" to wubaApplyLeft
+            demoRestLeft > 1_500L -> "下一条回复（防风控）" to demoRestLeft
             busyLeft > 0L -> "下一步" to busyLeft
             wubaBusyLeft > 0L -> "下一步" to wubaBusyLeft
             else -> return ""
@@ -1347,6 +1347,16 @@ class CaptureService : AccessibilityService() {
     }
 
     /**
+     * 向 [PacerGuard] 记一次已发出（2 秒内去重，避免演示确认链与界面回调链对同一条消息记两遍）。
+     */
+    private fun recordPacerSent(cfg: AppConfig, nowWall: Long) {
+        val nowMono = SystemClock.elapsedRealtime()
+        if (nowMono - lastPacerRecordAt < 2_000L) return
+        lastPacerRecordAt = nowMono
+        PacerGuard(this, cfg).recordSent(nowWall)
+    }
+
+    /**
      * 跨重启的「多久没动」：由落盘的墙上时间算，单位秒；算不出来就 null。
      *
      * 三种情况必须给 null，而不是给个数：
@@ -1597,6 +1607,13 @@ class CaptureService : AccessibilityService() {
      * 只有后者能挡住这种假绿。
      */
     private var demoDraftText = ""
+
+    /** 演示跨会话防风控等待的目标时刻（elapsedRealtime，用于首页实时倒计时），0 = 当前无等待。 */
+    @Volatile
+    private var demoNextRoundAt = 0L
+
+    /** 上次向 PacerGuard 记账的单调时刻，防止演示确认链与界面回调链 2 秒内重复计数。 */
+    private var lastPacerRecordAt = 0L
 
     /**
      * 刚切进一个会话后，消息区读到 0 条时已经重读了几次（见 [DEMO_EMPTY_RETRY_MAX]）。
@@ -2165,26 +2182,28 @@ class CaptureService : AccessibilityService() {
     private fun typingDelayMs(draft: String?): Long {
         if (config?.drillMode == true) return 300L + kotlin.random.Random.nextLong(400L)
         val n = draft?.trim()?.length ?: 8
-        val perChar = 60L + kotlin.random.Random.nextLong(60L)
-        return (n * perChar).coerceIn(1_800L, 6_500L)
+        val perChar = 120L + kotlin.random.Random.nextLong(140L)
+        return (n * perChar).coerceIn(2_400L, 12_000L)
     }
 
     /**
-     * 两条消息之间该等多久（跨会话时的主间隔）。
+     * 两条消息之间该等多久（跨会话时的防风控主间隔）。
      *
-     * 在 [DEMO_GAP_MIN_MS, DEMO_GAP_MAX_MS] 之间随机（默认 4~10 秒）。
-     *
-     * 为什么不接设置里的「两条之间最短间隔」了：那个值是给**连点 / 自动回复**
-     * 用的风控参数（默认 45 秒 × [0.7, 1.8] = 31.5~81 秒）。演示套上去之后
-     * 一轮看下来大半时间在干等，2026-12-09 用户要求压到十秒以内。
-     *
-     * 改成随机而不是固定值，还是原来那条理由：等距节奏本身就是特征。
+     * 默认在 [DEMO_GAP_MIN_MS, DEMO_GAP_MAX_MS]（35~90 秒）内随机，若设置页填了
+     * 更大的 `minGapSeconds` 则从设置值起算；另有 [DEMO_LONG_PAUSE_CHANCE]% 概率
+     * 追加一段 30~120 秒的「真人发呆/喝口水」长尾停顿，打破均匀定时器分布。
      */
     private fun demoGapMs(): Long {
         val cfg = config ?: return DEMO_GAP_MAX_MS
         if (cfg.drillMode) return 500L + kotlin.random.Random.nextLong(700L)
-        return DEMO_GAP_MIN_MS +
-            kotlin.random.Random.nextLong(DEMO_GAP_MAX_MS - DEMO_GAP_MIN_MS + 1)
+        val minMs = maxOf(DEMO_GAP_MIN_MS, cfg.minGapSeconds * 1000L)
+        val maxMs = maxOf(DEMO_GAP_MAX_MS, minMs + 30_000L)
+        var gap = minMs + kotlin.random.Random.nextLong(maxMs - minMs + 1)
+        if (kotlin.random.Random.nextInt(100) < DEMO_LONG_PAUSE_CHANCE) {
+            gap += DEMO_LONG_PAUSE_MIN_MS +
+                kotlin.random.Random.nextLong(DEMO_LONG_PAUSE_MAX_MS - DEMO_LONG_PAUSE_MIN_MS + 1)
+        }
+        return gap
     }
 
     /**
@@ -2223,6 +2242,12 @@ class CaptureService : AccessibilityService() {
 
         screenBlockedReason()?.let { problems.add("$it —— 请先解锁并让屏幕亮着再点开始") }
 
+        // 夜间静默窗口（00:30–07:30）：沙盒/演练豁免，真平台防风控禁止凌晨连跑。
+        val allMock = installed.all { ChatRiskGuard.isExemptPkg(it) }
+        if (!cfg.drillMode && !allMock) {
+            ChatRiskGuard.quietBlockReason()?.let { problems.add(it) }
+        }
+
         // 已经熔断还开演示，等于"知道平台在报警还接着点"。
         // ReplyFlow 会在生成那一步拦住，但演示在此之前已经点了「下一个未读」、
         // 切了平台 —— 那些也是对外行为，所以入口直接拒。
@@ -2245,7 +2270,9 @@ class CaptureService : AccessibilityService() {
                 wubaSearchPlannedFor(cfg, it.pkg)) &&
                 !it.clipboardPreferred && !it.readFallback &&
                 // 每日 50 硬上限：今天已打满的 BOSS / 58 不再算可用平台（另一个没满仍可跑）。
-                !GreetQuota.exhausted(this, it.pkg)
+                !GreetQuota.exhausted(this, it.pkg) &&
+                // 交友/聊赚平台单日硬上限（欢友/同城 40，其余交友 60；演练豁免）。
+                (cfg.drillMode || !ChatRiskGuard.exhausted(this, it.pkg))
         }
         // 每个跑不了的目标平台都给出真正缺的那一步（去哪点哪个开关）。
         // 2026-12-17 真机：点完插件页「全开」后 BOSS 报「发送键定位不了」、58 报
@@ -2304,6 +2331,11 @@ class CaptureService : AccessibilityService() {
         if (GreetQuota.isQuotaPkg(pkg) && GreetQuota.exhausted(this, pkg)) {
             return "$name：今天已打招呼 ${GreetQuota.used(this, pkg)}/${GreetQuota.DAILY_LIMIT} 个" +
                 "（${GreetQuota.resetHint()}刷新）—— 今天禁止再运行全自动/半自动"
+        }
+        // 交友 / 聊赚平台每日硬上限（欢友/同城 40，其余交友 60）。
+        if (!cfg.drillMode && ChatRiskGuard.exhausted(this, pkg)) {
+            return "$name：今天全自动演示已达上限 ${ChatRiskGuard.used(this, pkg)}/${ChatRiskGuard.limitOf(pkg)} 条" +
+                "（${ChatRiskGuard.resetHint()}刷新）—— 防风控保护，今天不再继续全自动"
         }
         val feat = when (pkg) {
             "com.wuba" -> Feature.WUBA_SEARCH
@@ -2374,6 +2406,7 @@ class CaptureService : AccessibilityService() {
         demoPendingSend = false
         demoEmptyRetry = 0
         demoDraftText = ""
+        demoNextRoundAt = 0L
         // 上一场的「谁换过微信」必须清：不清的话，第二场遇到同一个人会整段跳过。
         exchangeDonePeer = ""
         cancelPasteWait()
@@ -2476,6 +2509,7 @@ class CaptureService : AccessibilityService() {
         releaseDemoWakeLock()
         demoPendingSend = false
         demoDraftText = ""
+        demoNextRoundAt = 0L
         // 换微信记账按**场**算：留着的话下一场对这个人的交换会被整段跳过。
         exchangeDonePeer = ""
         // 重放预算 / 收件人 / 已救标记都是**这条草稿**的状态。演示结束不清的话，
@@ -2680,6 +2714,16 @@ class CaptureService : AccessibilityService() {
         screenBlockedReason()?.let {
             stopDemo("演示停下：$it。手势只会落在锁屏上 —— 演示期间要保持亮屏（已申请常亮，手动锁屏仍会打断）")
             return false
+        }
+        // 夜间静默窗口（00:30–07:30）：跑到跨过 00:30 也要立刻收手（沙盒与演练豁免）。
+        val fgPkg = targetRoot()?.packageName?.toString()
+        val allMock = cfg.targetPackages.isNotEmpty() &&
+            cfg.targetPackages.all { ChatRiskGuard.isExemptPkg(it) }
+        if (!cfg.drillMode && !allMock && (fgPkg == null || !ChatRiskGuard.isExemptPkg(fgPkg))) {
+            ChatRiskGuard.quietBlockReason()?.let {
+                stopDemo("演示停下：$it")
+                return false
+            }
         }
         // 熔断之后每一步都该停：即使演示是"刚刚才被 trip 的"，
         // 也不能再点「下一个未读」或切平台 —— 那些同样是这个账号在动。
@@ -2891,9 +2935,11 @@ class CaptureService : AccessibilityService() {
         // 第一次按字数等（"看一眼再发"），重试用短的固定值 —— 重试时界面已经
         // 稳定了，再等几秒只会让用户以为卡住。
         val delay = delayOverride ?: if (attempt == 0) {
+            // 欢友/同城输入框不在无障碍树里，NodeQuery.inputText 恒返回 null；
+            // 用 demoDraftText 兜底算真实字数，防止按字数等待永远退化成默认 8 字下限。
             val draft = targetRoot()?.let { r ->
                 Profiles.forPackage(r.packageName?.toString() ?: "")?.let { NodeQuery.inputText(r, it) }
-            }
+            }?.takeIf { it.isNotBlank() } ?: demoDraftText.takeIf { it.isNotBlank() }
             typingDelayMs(draft)
         } else {
             1_500L
@@ -3402,6 +3448,13 @@ class CaptureService : AccessibilityService() {
         cancelPasteWait()
         demoSent++
         noteSentOk()
+        val cfgNow = config
+        val curPkg = targetRoot()?.packageName?.toString()
+        if (cfgNow != null && !cfgNow.drillMode) {
+            val nowWall = System.currentTimeMillis()
+            recordPacerSent(cfgNow, nowWall)
+            ChatRiskGuard.record(this, curPkg, nowWall)
+        }
         batchLeft = (demoLimit - demoSent).coerceAtLeast(0)
         logAuto("演示：已发出 $demoSent/$demoLimit 条（$why）")
         if (!demoGuardOk()) return
@@ -3432,22 +3485,49 @@ class CaptureService : AccessibilityService() {
      */
     private fun scheduleNextDemoRound() {
         if (!demoActive) return
-        // 跨会话的主间隔：4~10 秒内随机（[demoGapMs]）。原来是设置里最短间隔的
-        // 31.5~81 秒，切一个人要等一分多钟，演示看不下去（2026-12-09 用户要求）。
-        //
-        // 用 [demoRestTask] 记住这个待跑的定时器，三件事都靠它：
-        //   1. 「停止」能真的把它撤掉（原来点停止后那 40 秒到点还是会跑一次 batchStep）；
-        //   2. 演示心跳知道"这会儿没日志是因为排着下一条"，不会误报"30 秒没动静"；
-        //   3. 这个字段原来只被声明和清空、从来没人赋过值 —— 等于摆设。
+        val cfg = config
+        val curPkg = targetRoot()?.packageName?.toString()
+        if (cfg != null && !cfg.drillMode) {
+            if (curPkg != null && ChatRiskGuard.exhausted(this, curPkg)) {
+                val label = ChatRiskGuard.labelOf(curPkg)
+                val msg = "$label 今天全自动演示已达上限 ${ChatRiskGuard.used(this, curPkg)}/${ChatRiskGuard.limitOf(curPkg)} 条" +
+                    "（${ChatRiskGuard.resetHint()}刷新）"
+                stopOrRotateChatQuota(curPkg, msg)
+                return
+            }
+            val nowWall = System.currentTimeMillis()
+            val st = PacerGuard(this, cfg).status(nowWall)
+            if (st.usedThisHour >= st.hourlyCap) {
+                stopDemo("演示停下：本小时已达上限 ${st.hourlyCap} 条（防风控限流，下小时再跑）")
+                return
+            }
+            if (st.coolingUntil > nowWall) {
+                val waitMs = (st.coolingUntil - nowWall).coerceAtLeast(DEMO_GAP_MIN_MS)
+                val waitMin = ((waitMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                logAuto("防风控长冷却：连发已达 ${st.burstLimit} 条，休息约 $waitMin 分钟后继续")
+                demoNextRoundAt = SystemClock.elapsedRealtime() + waitMs
+                val rest = Runnable {
+                    demoRestTask = null
+                    demoNextRoundAt = 0L
+                    batchStep()
+                }
+                demoRestTask = rest
+                mainHandler.postDelayed(rest, waitMs)
+                return
+            }
+        }
+        // 跨会话的防风控随机间隔：35~90 秒起步（[demoGapMs]），含 15% 长尾发呆停顿。
         val gap = demoGapMs()
-        if (config?.drillMode != true) {
+        if (cfg?.drillMode != true) {
             logAuto(
                 "下一条约 ${(gap / 1000).coerceAtLeast(1)} 秒后" +
-                    "（${DEMO_GAP_MIN_MS / 1000}~${DEMO_GAP_MAX_MS / 1000} 秒内随机）",
+                    "（防风控随机 ${DEMO_GAP_MIN_MS / 1000}~${DEMO_GAP_MAX_MS / 1000} 秒起）",
             )
+            demoNextRoundAt = SystemClock.elapsedRealtime() + gap
         }
         val rest = Runnable {
             demoRestTask = null
+            demoNextRoundAt = 0L
             batchStep()
         }
         demoRestTask = rest
@@ -5424,6 +5504,24 @@ class CaptureService : AccessibilityService() {
         return true
     }
 
+    /**
+     * 交友/聊赚平台触及单日硬上限时的收口：若目标清单里还有其他未满额平台，切过去继续；
+     * 否则立刻停下演示（不进入「等未读箭头」循环）。
+     */
+    private fun stopOrRotateChatQuota(pkg: String, msg: String) {
+        demoFinishedPkgs.add(pkg)
+        val cfg = config
+        val hasOther = cfg != null && cfg.targetPackages.any { p ->
+            p.isNotBlank() && p != pkg && p !in demoFinishedPkgs &&
+                !ChatRiskGuard.exhausted(this, p) && !GreetQuota.exhausted(this, p)
+        }
+        if (hasOther) {
+            demoRotatePlatform(msg)
+        } else {
+            stopDemo("演示停下：$msg —— 防风控保护，今天不再继续全自动")
+        }
+    }
+
     private fun demoRotatePlatform(why: String) {
         if (!demoActive) return
         val cfg = config ?: run { stopDemo("演示停下：配置读不到"); return }
@@ -5468,7 +5566,14 @@ class CaptureService : AccessibilityService() {
             return
         }
 
-        val next = all.firstOrNull { !demoTriedPkgs.contains(it) } ?: return
+        val next = all.firstOrNull { p ->
+            !demoTriedPkgs.contains(p) && p !in demoFinishedPkgs &&
+                (cfg.drillMode || !ChatRiskGuard.exhausted(this, p)) &&
+                !GreetQuota.exhausted(this, p)
+        } ?: run {
+            stopDemo("演示停下：$why —— 所有目标平台均已跑完或达今日上限")
+            return
+        }
         val err = bringTargetToFront(next)
         if (err != null) {
             // 起不来（没装 / 包名写错）：记下来试下一个，别卡死在这一个上
@@ -5834,6 +5939,14 @@ class CaptureService : AccessibilityService() {
                 "${GreetQuota.used(this, profile.pkg)}/${GreetQuota.DAILY_LIMIT} 个（${GreetQuota.resetHint()}刷新）"
             if (switchToQuotaPeer(profile.pkg, msg)) return
             stopWork("$msg —— 今天禁止再运行全自动/半自动")
+            return
+        }
+        // 交友 / 聊赚平台每日硬上限（仅拦全自动演示，演练豁免；满额先试切平台、切不了就停）。
+        if (demoActive && !cfg.drillMode && ChatRiskGuard.exhausted(this, profile.pkg)) {
+            val msg = "${ChatRiskGuard.labelOf(profile.pkg)} 今天全自动演示已达上限 " +
+                "${ChatRiskGuard.used(this, profile.pkg)}/${ChatRiskGuard.limitOf(profile.pkg)} 条" +
+                "（${ChatRiskGuard.resetHint()}刷新）"
+            stopOrRotateChatQuota(profile.pkg, msg)
             return
         }
         // 平台已经在页面上报警（限流/验证/发送失败）—— 一步都不要再走。
@@ -7267,7 +7380,7 @@ class CaptureService : AccessibilityService() {
         if (sentByCount) tracker.clear()
         val sentConfirmed = if (demoActive) sentByText else (sentByCount || sentByText)
         if (sentConfirmed) {
-            PacerGuard(this, cfg).recordSent(nowWall)
+            recordPacerSent(cfg, nowWall)
             noteSentOk()
             // 记下"我说了什么、有没有带问号"，这些都是回复率的分析维度
             val myLastSent = messages.lastOrNull { !it.fromOther }?.text.orEmpty()
