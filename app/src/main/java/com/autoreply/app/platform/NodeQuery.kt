@@ -1471,9 +1471,12 @@ object NodeQuery {
 
         val existing = input.text?.toString()?.trim().orEmpty()
         // 提示文案（"发消息..."）不算用户内容：EditText 的 hint 在部分实现里
-        // 会出现在 text 上，所以内容与提示完全相同时也视为空
+        // 会出现在 text 上，所以内容与提示完全相同时也视为空。
+        // 还有一类平台（Soul）空框把占位文案**直接 setText 进 text**、hintText 是空的，
+        // 占位文案登记在 inputPlaceholder 里 —— 不认它会把空框当成已有草稿而拒绝写入。
         val hint = input.hintText?.toString()?.trim().orEmpty()
-        val hasText = existing.isNotEmpty() && existing != hint
+        val placeholder = existing.isNotEmpty() && profile.inputPlaceholder.any { it == existing }
+        val hasText = existing.isNotEmpty() && existing != hint && !placeholder
         if (hasText && !replaceExisting) {
             return FillResult.Unavailable("输入框已有内容，不覆盖")
         }

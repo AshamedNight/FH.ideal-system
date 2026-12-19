@@ -1377,6 +1377,7 @@ class CaptureService : AccessibilityService() {
         demoBeat = null
         stopFgWatch()
         stopDiagBeat()
+        com.autoreply.app.platform.ProfileGreetBubble.hide(this)
         super.onDestroy()
     }
 
@@ -7398,6 +7399,14 @@ class CaptureService : AccessibilityService() {
         // 看不出这 30 秒是"没人切窗口"还是"服务根本没在收事件"。见 [armFgWatch]。
         evRecv++
         val pkg = event.packageName?.toString()
+        // 用户主页（没有输入框）的「私聊打招呼」浮签：按当前页面显隐（人点一次才动）。
+        // 不把「窗口列表变化」那类事件算进来：太密（弹菜单/滚动都刷），
+        // 只留窗口切换与内容变化两类，足够覆盖「进主页 / 进聊天页 / 切走」。
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        ) {
+            com.autoreply.app.platform.ProfileGreetBubble.wake(this)
+        }
 
         // **窗口轨迹要在"只认目标平台"之前记。**
         //
@@ -7472,6 +7481,7 @@ class CaptureService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
+        com.autoreply.app.platform.ProfileGreetBubble.hide(this)
         instance = null
         cachedDump = ""
         attached = false

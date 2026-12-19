@@ -1067,6 +1067,24 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 93. Soul 主页无障碍浮签「私聊打招呼」（无输入框时也能点）=="
+# 2026-12-19：主页没有输入框，输入法面板不出现 → 用不抢焦点的无障碍浮签；
+# 只在配了 profileChat + 前台 + 非聊天页 + 主页有「私聊」按钮时显示，点一次只填草稿不发。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_soul_bubble.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
+say "== 94. Soul 分段输入防重复（占位文案当空框 / 并发守卫 / 幂等 / 树兜底回读）=="
+# 2026-12-19：占位文案、连点并发、自绘框读不到字导致清不掉+回读空误重放；
+# 逐条锁住 fillOnly/boxState、generateBusy、commit/replaceAll/flushPending/startTyping、clearOwnDraft/readBackWritten。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_typing_dedup.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。

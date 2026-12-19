@@ -22,7 +22,8 @@ class AccessibilityReplySink(
         val input = NodeQuery.firstEditable(root, profile.input) ?: return BoxState.MISSING
         val text = input.text?.toString()?.trim().orEmpty()
         val hint = input.hintText?.toString()?.trim().orEmpty()
-        return if (text.isEmpty() || text == hint) BoxState.EMPTY else BoxState.HAS_TEXT
+        val placeholder = text.isNotEmpty() && profile.inputPlaceholder.any { it == text }
+        return if (text.isEmpty() || text == hint || placeholder) BoxState.EMPTY else BoxState.HAS_TEXT
     }
 
     override fun fill(text: String, replaceExisting: Boolean): FillResult {

@@ -286,14 +286,14 @@ check("if (greetMode)" in panel_zone and "else if (cfg.feature(com.autoreply.app
       "「打招呼」与「用开场白」二选一（不会同时出现两条入口）")
 check('return "$boundPkg\\u241E$phrases\\u241E$feats"' in IME,
       "panelSig 含 boundPkg（切 App 时按平台重建面板，不留上一个平台的按钮）")
-check("private fun generate(clearFirst: Boolean, reengage: Boolean = false, greetOnly: Boolean = false)" in IME,
-      "generate 新增 greetOnly")
+check("private fun generate(clearFirst: Boolean, reengage: Boolean = false, greetOnly: Boolean = false, toast: Boolean = false)" in IME,
+      "generate 新增 greetOnly（以及主页浮签用的 toast 结果提示）")
 check('greetOnly -> "打招呼草稿生成中…"' in IME, "面板状态区分「打招呼草稿生成中」")
 check("runOnce(manual = true, reengage = reengage, greetOnly = greetOnly)" in IME,
       "面板的打招呼走同一套 ReplyRunner（去重/日志/闸门都生效）")
 
 print("\n【7】不能引入自动发送 / 多条连发")
-check("clearOwnDraft(it)" in IME[IME.find("private fun generate("): IME.find("private fun generate(") + 500],
+check("clearOwnDraft(it)" in IME[IME.find("private fun generate("): IME.find("private fun generate(") + 1200],
       "点打招呼前先清掉自己上次的草稿，避免新旧叠在一起")
 check("greetingTotal = 0" not in gr and "greetingTotal" not in gr,
       "打招呼不设置 greetingTotal（续发游标不会被它启动）")

@@ -80,6 +80,10 @@ class AutoReplyImeService : InputMethodService() {
     @Volatile
     private var typingActive: Boolean = false
 
+    /** 面板/浮签的「生成」正在跑：连点两次不并发两次写入（会各写一遍同一句）。 */
+    @Volatile
+    private var generateBusy: Boolean = false
+
     /** 正在打的这段是给哪个 App 的（用于中途切 App 时立刻收手）。 */
     @Volatile
     private var typingPkg: String = ""
@@ -955,12 +959,21 @@ class AutoReplyImeService : InputMethodService() {
      * @param clearFirst 「换一句」先把我们上次写的那段擦掉，否则会叠成
      *   「怎么说怎么说」—— 和自动写入走同一个 [clearOwnDraft]，不另写一套。
      */
-    private fun generate(clearFirst: Boolean, reengage: Boolean = false, greetOnly: Boolean = false) {
+    private fun generate(clearFirst: Boolean, reengage: Boolean = false, greetOnly: Boolean = false, toast: Boolean = false) {
         val svc = com.autoreply.app.capture.CaptureService.instance
         if (svc == null) {
             setStatus("读屏服务没开，读不到对话")
+            if (toast) toastMsg("读屏服务没开，读不到对话")
             return
         }
+        // 连点两次「生成 / 打招呼 / 换一句」：第一轮还在跑，第二次直接提示并丢掉。
+        // 两轮都跑会在同一轮里各写一遍（Soul 自绘输入框尤其容易叠成两条一样的）。
+        if (generateBusy) {
+            setStatus("上一条还在生成，等它写完")
+            if (toast) toastMsg("上一条还在生成，等它写完")
+            return
+        }
+        generateBusy = true
         if (clearFirst) currentInputConnection?.let { clearOwnDraft(it) }
         setStatus(
             when {
@@ -976,6 +989,7 @@ class AutoReplyImeService : InputMethodService() {
             .runOnce(manual = true, reengage = reengage, greetOnly = greetOnly) { r ->
             // 回调可能在后台线程，碰 View 必须回主线程
             mainHandler.post {
+                generateBusy = false
                 // 末尾带上"上下文 N 条"。草稿不对时，这是第一个要看的数：
                 // 3 条 = 读少了（先长按复制对方那句再换一句）；12 条 = 读到了，问题不在上下文。
                 val ctx = com.autoreply.app.capture.CaptureService.lastContextTurns
@@ -986,6 +1000,16 @@ class AutoReplyImeService : InputMethodService() {
                 // 立刻刷会读到写入前的内容（面板写着旧草稿、框里其实是新的）。
                 // 再补刷一次，成本接近零。
                 mainHandler.postDelayed({ refreshDraftLine() }, 250L)
+                if (toast) {
+                    toastMsg(
+                        when {
+                            r.filled -> "已填入打招呼草稿（自己点发送）"
+                            r.pending -> "正在把问候草稿写进输入框（未发送）"
+                            r.copied -> "草稿已复制到剪贴板（未发送）：${r.draft.take(14)}"
+                            else -> "打招呼：${r.note}"
+                        }
+                    )
+                }
             }
         }
     }
@@ -1558,6 +1582,17 @@ class AutoReplyImeService : InputMethodService() {
         }.start()
     }
 
+    /** 主页浮签（主页没有输入框、面板打不开）入口：进聊天页后只填一句打招呼草稿。 */
+    fun greetFromBubble() {
+        generate(clearFirst = true, greetOnly = true, toast = true)
+    }
+
+    private fun toastMsg(msg: String) {
+        runCatching {
+            android.widget.Toast.makeText(this, msg.take(60), android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun openApp() {
         runCatching {
             startActivity(
@@ -1803,8 +1838,16 @@ class AutoReplyImeService : InputMethodService() {
         if (want.isNotEmpty() && boundPkg.isNotEmpty() && want != boundPkg) return
 
         val ic = currentInputConnection ?: return
-        clearOwnDraft(ic)
         val wrotePkg = boundPkg.ifEmpty { pendingPkg }
+        // 同一句已经正在分段上屏：不再清掉进度重打一遍（会多写一遍）。
+        if (typingActive && typingFull == pending &&
+            (typingPkg.isEmpty() || wrotePkg.isEmpty() || typingPkg == wrotePkg)
+        ) {
+            pendingText = null
+            pendingPkg = ""
+            return
+        }
+        clearOwnDraft(ic)
         pendingText = null
         pendingPkg = ""
         if (useTypedCommit(pending)) {
@@ -1858,6 +1901,14 @@ class AutoReplyImeService : InputMethodService() {
                 mainHandler.postDelayed({ readBackWritten(text, round + 1) }, 600L)
             }
             before.isEmpty() -> {
+                // 交叉验证：输入法连接读回空，不代表框里真被清空。Soul 这类自绘输入框
+                // 在无障碍树里看得到框内文字 —— 只要树里有字（整句或半句），就不能判
+                // 成「被清空」去触发重放（重放+删不干净会变成一模一样的两遍）。
+                val box = boxTextNow()
+                if (!box.isNullOrEmpty()) {
+                    statusView?.text = "已写入 ${text.take(12)}（回读通道未同步，树里有字）"
+                    return
+                }
                 // 框里已经没了：我们记的那份也失效了，
                 // 不清掉的话下次会拿它去比对、白删
                 lastCommitted = null
@@ -1960,6 +2011,20 @@ class AutoReplyImeService : InputMethodService() {
             pendingAt = System.currentTimeMillis()
             return false
         }
+        val wrotePkg = boundPkg.ifEmpty { expectedPkg.orEmpty() }
+        // 同一句正在分段输入：跳过第二次（清掉重打只会让同一句出现两遍/从头再打）。
+        if (typingActive && typingFull == text &&
+            (typingPkg.isEmpty() || wrotePkg.isEmpty() || typingPkg == wrotePkg)
+        ) {
+            statusView?.text = "这句正在输入，不重复写"
+            return true
+        }
+        // 同一句已经完整在我们这边写完、而且框里确实还在：重复触发不再覆盖重写
+        //（Soul 这类自绘输入框 InputConnection 回读不到内容，删不掉旧句 → 会叠成两遍）。
+        if (!replaceFirst && lastCommitted == text && ownDraftStillThere(ic, text)) {
+            statusView?.text = "已写入：${text.take(12)}"
+            return true
+        }
         // 只删光标两侧各 120 字符：草稿本来就短，
         // 这个范围足够清掉上一段，又不会误删更早的对话内容
         if (replaceFirst) {
@@ -1968,7 +2033,6 @@ class AutoReplyImeService : InputMethodService() {
         } else {
             clearOwnDraft(ic)
         }
-        val wrotePkg = boundPkg.ifEmpty { expectedPkg.orEmpty() }
         pendingText = null
         pendingPkg = ""
         if (useTypedCommit(text)) {
@@ -2004,6 +2068,18 @@ class AutoReplyImeService : InputMethodService() {
             pendingAt = System.currentTimeMillis()
             return false
         }
+        // 同一句正在分段上屏：不再取消重打（会重复一遍）。
+        if (typingActive && typingFull == text &&
+            (typingPkg.isEmpty() || boundPkg.isEmpty() || typingPkg == boundPkg)
+        ) {
+            statusView?.text = "这句正在输入，不重复写"
+            return true
+        }
+        // 同一句已经写完且框里还在：重复点同一格不再清空重写（避免读不回来的框叠成两遍）。
+        if (lastCommitted == text && ownDraftStillThere(ic, text)) {
+            statusView?.text = "已写入：${text.take(12)}"
+            return true
+        }
         val before = try {
             ic.getTextBeforeCursor(2000, 0)?.toString().orEmpty()
         } catch (_: Exception) {
@@ -2014,16 +2090,33 @@ class AutoReplyImeService : InputMethodService() {
         } catch (_: Exception) {
             ""
         }
-        val total = before.length + after.length
+        var total = before.length + after.length
+        var backupText = before + after
+        // InputConnection 读不到框内文字（Soul 自绘输入框）：用无障碍树读到的框内文字兜底，
+        // 否则 total=0 不删旧句，新句按段接在后面就是「一模一样的两遍」。
+        var viaBox = false
+        if (total == 0) {
+            val box = boxTextNow()
+            if (!box.isNullOrEmpty()) {
+                total = box.length
+                backupText = box
+                viaBox = true
+            }
+        }
         // 正在模拟打字的半句先停掉：否则旧的定时器会在我们提交完整新句后
         // 继续把旧句的后半段插进来，变成两句粘一起。
         cancelTyping()
         // 原来的内容不是我们写的那段 → 先备份再覆盖（是我们自己的草稿就不用备份）
-        val ours = lastCommitted?.let { before.endsWith(it) } == true
-        lastFillBackedUp = total > 0 && !ours && copyDraft(before + after)
+        val ours = lastCommitted?.let { backupText.endsWith(it) } == true
+        lastFillBackedUp = total > 0 && !ours && copyDraft(backupText)
         if (total > 0) {
-            runCatching { ic.setSelection(0, total) }
-                .onFailure { ic.deleteSurroundingText(before.length, after.length) }
+            if (viaBox) {
+                // 不知道光标在哪：前后各删 total 个字符足以清完整框。
+                runCatching { ic.deleteSurroundingText(total, total) }
+            } else {
+                runCatching { ic.setSelection(0, total) }
+                    .onFailure { ic.deleteSurroundingText(before.length, after.length) }
+            }
         }
         val wrotePkg = boundPkg
         pendingText = null
@@ -2077,12 +2170,46 @@ class AutoReplyImeService : InputMethodService() {
         } catch (_: Exception) {
             null
         }
-        if (before == null) {
-            if (inFlight) cancelTyping()
-            return
+        if (!before.isNullOrEmpty()) {
+            if (before.endsWith(last)) ic.deleteSurroundingText(last.length, 0)
+        } else {
+            // 输入法连接读不到内容（Soul 自绘输入框）：用无障碍树读框内文字兜底。
+            // 只删「我们写的那段」尾巴；用户后打的字会让 endsWith 不成立，一个字都不动。
+            val box = boxTextNow()
+            if (!box.isNullOrEmpty() && box.endsWith(last)) {
+                runCatching { ic.deleteSurroundingText(last.length, 0) }
+            }
         }
-        if (before.endsWith(last)) ic.deleteSurroundingText(last.length, 0)
         if (inFlight) cancelTyping()
+    }
+
+    /**
+     * 输入框里现在的文字（走无障碍树；给 InputConnection 读不回来的自绘框兜底）。
+     * null = 读不到（平台摘了树 / 不在前台）；空串 = 确认空框（占位文案算空）。
+     */
+    private fun boxTextNow(): String? {
+        val svc = com.autoreply.app.capture.CaptureService.instance ?: return null
+        val root = svc.targetRoot() ?: return null
+        val pkg = root.packageName?.toString() ?: return null
+        val profile = com.autoreply.app.platform.Profiles.forPackage(pkg) ?: return null
+        return try {
+            com.autoreply.app.platform.NodeQuery.inputText(root, profile)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** 我们刚写的那句/半句还在不在框里（先问 InputConnection，读不到再问无障碍树）。 */
+    private fun ownDraftStillThere(ic: android.view.inputmethod.InputConnection, mine: String): Boolean {
+        if (mine.isEmpty()) return false
+        val before = try {
+            ic.getTextBeforeCursor(mine.length + 8, 0)?.toString()
+        } catch (_: Exception) {
+            null
+        }
+        if (!before.isNullOrEmpty()) return before.endsWith(mine)
+        val box = boxTextNow()
+        return !box.isNullOrEmpty() && box.endsWith(mine)
     }
 
     // ------------------------------------------------------------ 模拟打字（分段上屏）
@@ -2143,6 +2270,10 @@ class AutoReplyImeService : InputMethodService() {
 
     /** 开始分段上屏；调用前必须已清掉旧草稿并拿到可用的连接。 */
     private fun startTyping(ic: android.view.inputmethod.InputConnection, text: String, wrotePkg: String) {
+        // 同一句已经在分段输入：重复触发不再重启一轮（会多写一遍/从头再打）。
+        if (typingActive && typingFull == text &&
+            (typingPkg.isEmpty() || wrotePkg.isEmpty() || typingPkg == wrotePkg)
+        ) return
         cancelTyping()
         val chunks = buildTypingChunks(text)
         if (chunks.size <= 1) {

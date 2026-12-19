@@ -48,6 +48,13 @@ object ProfileChat {
         return "已点「私聊」，但没进聊天页（看一眼再决定）"
     }
 
+    /**
+     * 当前页（用户主页）上有没有「私聊」按钮 —— 给主页浮签判断该不该出现。
+     * 只读树，不点击、不循环。
+     */
+    fun hasEntry(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean =
+        profile.profileChat.isNotEmpty() && findVisible(root, profile.profileChat) != null
+
     /** 认聊天页：能看到输入框或消息列表之一（Soul 空会话也有输入框 #et_sendmessage）。 */
     private fun isChatPage(root: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
         if (profile.input.isNotEmpty() && findVisible(root, profile.input) != null) return true
