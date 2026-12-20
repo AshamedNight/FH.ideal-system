@@ -10,6 +10,7 @@
 
 ## 接平台 / 读消息 / 位置判据
 - **第一步永远先抓 dump**；只登记包名+选择器留空也有效。每个平台自己抓列表页（同源 SDK 行容器仍不同）。新字段进 profiles.json 必须同时加 Selector 解析 + verify 判据。
+- 新平台「装了却不在设置页列表」先查 profiles.json 登记 + `<queries>` 包声明（列表来自 profiles.json，Android 11+ 看不见包就当没装）。陌陌：`readFallback=true` / `message=[]`（文字气泡未拍到不猜）、输入框 `#message_ed_msgeditor` + 占位「请输入消息...」、不配 listItem/nextUnread、SOCIAL_PKGS 60/天。
 - Soul：空框 `text` 是占位文案→配 `inputPlaceholder`；列表页行只暴露空 ViewGroup→不配 listItem。`NodeQuery.MAX_DEPTH=32`。
 - 有没有字**只看 `inputRowTail`**（同城输入框不进树，读不到≠有字）；`RIGHT_EDGE_RATIO` 只许一份；`sendEdgePoint` x 现读、y=exactCenterY。沙盒「画着不在树里」只有 delegate `setBoundsInScreen(0,0,0,0)` 有效，uiautomator dump 不能当判据。
 - **唯一判据 `readableMessage`**（三处共用）。代发招呼（startsWith 缘分小助手）必须读出并强制判成对方；不写同名 `exclude`；读空先上滑；`messageList` 不许退化成 RecyclerView；纯表情白名单保守。

@@ -148,11 +148,11 @@ def between(text, a, b):
     return text[i:j]
 
 
-print("【1】平台：读降级 = 他趣 / 觅友，且两平台都没有发送键配置（不自动发送）")
+print("【1】平台：读降级 = 他趣 / 觅友 / 陌陌，且都没有发送键配置（不自动发送）")
 degraded = sorted(k for k, v in PROFILES.items()
                   if isinstance(v, dict) and v.get("readFallback"))
-check(degraded == ["com.jiaoliuqu.fengyue", "com.xingjiabi.shengsheng"],
-      "readFallback 平台恰为他趣 + 觅友：%s" % degraded)
+check(degraded == ["com.immomo.momo", "com.jiaoliuqu.fengyue", "com.xingjiabi.shengsheng"],
+      "readFallback 平台恰为他趣 + 觅友 + 陌陌：%s" % degraded)
 for pkg in degraded:
     p = PROFILES[pkg]
     check(p.get("message") == [] or p.get("message") is None,

@@ -158,10 +158,10 @@ def settings_render(cfg):
 
 checked0, manual0 = settings_render(cfg_in)
 check(checked0 == {_SOUL, _BOSS} and manual0 == [_MOMO],
-      "复算：已装内置平台进勾选框、清单外（如陌陌）留在手填框")
+      "复算：已装内置平台进勾选框、未装/清单外的包留在手填框")
 checked0.discard(_BOSS)  # 用户取消勾选 BOSS
 saved = merge(sorted(checked0), manual0)
-check(saved == [_SOUL, _MOMO], "复算：取消勾选 BOSS 后保存 → 只剩 Soul + 手填的陌陌")
+check(saved == [_SOUL, _MOMO], "复算：取消勾选 BOSS 后保存 → 只剩 Soul + 手填的包")
 check(_BOSS not in saved, "复算：取消勾选的已装平台不会被旧值写回")
 checked1, manual1 = settings_render([_SOUL])
 manual1.append(_BOSS)  # 手填框里写成别的
@@ -247,7 +247,7 @@ check(is_target([_SOUL], _SOUL, known) is True, "复算：只勾 Soul → Soul �
 check(is_target([_SOUL], _BOSS, known) is False,
       "复算：只勾 Soul → BOSS 即使内置也不算目标（单/多选择生效）")
 check(is_target([_MOMO], _MOMO, known) is True,
-      "复算：手填陌陌（未登记资料）→ 仍可当抓取目标")
+      "复算：手填一个当前没检测到的包名 → 仍可当抓取目标")
 check(is_target([_SOUL], "com.android.systemui", known, systemui=True) is False,
       "复算：系统 UI 永远不是目标")
 check(is_target([_SOUL, _BOSS], "com.wuba", known) is False,

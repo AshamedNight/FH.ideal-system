@@ -1107,6 +1107,16 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 97. 陌陌登记进内置平台目录（设置页能勾选 / 清单可见 / 风控档位）=="
+# 2026-12-20：用户装了陌陌但「目标应用」列表没有它 —— 之前只归档了 3 份 dump，没写进 profiles.json。
+# 现在只登记 dump 核实过的字段（输入框 #message_ed_msgeditor + 占位文案），普通文字气泡未拍到 → readFallback 暂不猜 message；
+# 列表行混官方行 → 不配 listItem/nextUnread；加进 ChatRiskGuard.SOCIAL_PKGS（单日 60+夜间静默）；清单 queries 显式声明。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_momo_profile.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。

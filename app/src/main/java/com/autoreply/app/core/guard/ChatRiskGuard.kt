@@ -36,6 +36,7 @@ object ChatRiskGuard {
         "cn.soulapp.android",        // Soul
         "com.xingjiabi.shengsheng",  // 他趣
         "com.jiaoliuqu.fengyue",     // 觅友
+        "com.immomo.momo",           // 陌陌
     )
 
     /** 高敏聊赚系单日自动回复硬上限。 */
@@ -79,6 +80,7 @@ object ChatRiskGuard {
         "cn.soulapp.android" -> "Soul"
         "com.xingjiabi.shengsheng" -> "他趣"
         "com.jiaoliuqu.fengyue" -> "觅友"
+        "com.immomo.momo" -> "陌陌"
         else -> pkg.orEmpty()
     }
 

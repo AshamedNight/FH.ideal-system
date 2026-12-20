@@ -57,6 +57,8 @@
         <package android:name="com.wuba" />
         <!-- Soul -->
         <package android:name="cn.soulapp.android" />
+        <!-- 陌陌 -->
+        <package android:name="com.immomo.momo" />
         <!--
           再兜一层「所有带启动图标的 App」：用户手填的包名不一定在 profiles.json 里
           （企业版 / 分身 / 以后新接的平台），只列固定包名的话，表现又是
