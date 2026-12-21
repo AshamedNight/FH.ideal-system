@@ -50,6 +50,10 @@ _legacy/gateway/recordings/
 # 留在这里只是为了将来想改时有个参照 —— 里面同样有真实聊天内容，不入库。
 /素材/
 
+# 从真实聊天记录派生的语料报告与风格指纹（tools/mine_corpus.py、style_fingerprint.py 的产物）。
+# 指纹只有统计量和 ≤4 字片段，但依然来自真实聊天，只留在本机，不入库。
+/corpus/
+
 # 从手机导出的安装包（体积大，不入库）
 _apk/
 
