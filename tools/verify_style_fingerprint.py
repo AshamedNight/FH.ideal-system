@@ -251,7 +251,14 @@ else:
             dr = sf.drift_against_persona(f, json.loads(read(pp)))
             check(not dr.get("error") and len(dr["rows"]) >= 10
                   and all("warn" in r and "corpus" in r and "sample" in r for r in dr["rows"]),
-                  "%s：人设样板漂移表 %d 维（%d 维漂移，仅提示）" % (name, len(dr["rows"]), dr["warn_count"]))
+                  "%s：人设样板漂移表 %d 维" % (name, len(dr["rows"])))
+            # 2026-12-21：两份人设样板已按指纹改短（few_shot 原来比真人长一倍）。
+            # 这里把「0 维漂移」钉成门：以后改 few_shot/dialogues 若是又把样板写长、
+            # 语气词写少，会在这里红，而不是等真机聊天才发现模型又变回模板腔。
+            check(dr.get("warn_count") == 0,
+                  "%s：人设样板与真实语料 0 维漂移（当前 %d 维：%s）"
+                  % (name, dr.get("warn_count", -1),
+                     "、".join(r["label"] for r in dr.get("rows", []) if r.get("warn")) or "无"))
     chk = subprocess.run([sys.executable, SF_PATH, "--check"], capture_output=True, text=True,
                          encoding="utf-8", errors="replace")
     check(chk.returncode == 0 and "✓" in chk.stdout, "CLI --check 对当前基线返回 0")
