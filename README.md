@@ -272,6 +272,31 @@ python tools/style_fingerprint.py --persona 小陈同学 --rank drafts.txt
 小张 7 字 vs 13 字），小陈样板反而比真人少用语气词 —— 这解释了「模板感」从哪来，下一步按这份数字改样板/拆句，
 再谈检索和多候选重排。
 
+### 真实语料评测集：改前改后跑同一批题（2026-12-21）
+
+风格指纹回答「样板像不像本人」「这一条像不像本人」；`tools/style_eval.py` 回答
+「这次改动到底有没有变好」——从真实语料切固定题集，改人设/换模型/加候选重排后同题对比。
+
+- **切题**：按会话段走，只收「对方说完 → 我连续回了一串」的题：`context` 是之前对话（最多 12 条，
+  以对方文字结尾），`reply` 是这轮连发的那串（纯贴纸/打码行不进）。当前小陈 49 题、小张 44 题，共 93 题。
+- **题 id**：`<人设>#s<段>#t<轮>`，同一份语料重切两次完全一样，改动后能按 id 对上同一题。
+- **overlap 标记**：`reply` 有整句原样出现在人设 `few_shot`/`dialogues` 里的题标 `overlap=true`
+  （小陈 11、小张 6），统计时单独算「见过」，别和没见过的题混在一起冒充泛化。
+- **打分**：草稿按换行拆成这轮连发的多条，逐条过 `style_fingerprint.score_text`，对比真实回复的
+  风格分、句长、带语气词占比、问句占比、条数、AI 腔命中。真实回复自评约 78 分（参照线，不是满分 100）；
+  「达标」参考线 = 风格分 ≥ 真实 85%、句长差 ≤ max(2 字, 50%)、无 AI 腔。
+- **草稿格式**：JSONL 一行一题 `{"id":"小陈同学#s02#t05","draft":"你好呀\n你呢"}`（`draft` 里 `\n` 表示想连发多条；
+  缺省兼容 `reply`/`text` 键）；或 `.txt` 一行一题按题集顺序对齐（不推荐，容易错位）。未知 id / 重复 id /
+  txt 行数对不上直接报错。题集、草稿、报告都在 `corpus/eval/`（`/corpus/` 已 gitignore）——含真实原句，不入库。
+- **只量「像不像本人」**：不判断回复内容对不对、接没接住；模型草稿从真机日志或导出文件来，脚本本身不调模型。
+
+```
+python tools/style_eval.py build --show 5          # 切题集到 corpus/eval/sets/
+python tools/style_eval.py baseline                # 真实回复自评（参照线）
+python tools/style_eval.py template --out corpus/eval/drafts.jsonl   # 导出待填模板
+python tools/style_eval.py score --drafts corpus/eval/drafts.jsonl --json corpus/eval/report.json
+```
+
 ### 开场白钩子库
 
 对方先发招呼时用它开口，不调模型、不花 token。一行一条，**一条就是一条要发出去的消息**。

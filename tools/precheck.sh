@@ -1128,6 +1128,17 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 99. 真实语料评测集（对方上文→本人真回复 固定题集 + 草稿打分 + 未见/见过拆分）=="
+# 2026-12-21：改人设/换模型/加候选重排之前先有固定题集：style_eval.py 从素材切 93 题
+# （小陈 49 / 小张 44），题集在 corpus/eval/sets/（含真实原句，/corpus/ 已 gitignore）。
+# 题 id 稳定唯一，reply 原句在样板里出现过的标 overlap 单独一组；草稿文件未知/重复 id 直接报错。
+# 本机没有真实语料时第 5 节自动跳过，前 4 节用合成语料自证切题/打分/读取/CLI。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_style_eval.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。
