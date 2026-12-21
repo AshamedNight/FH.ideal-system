@@ -81,6 +81,9 @@ def main() -> int:
     m_adapt = re.search(r"private fun adaptiveMaxChars\([\s\S]*?\n    \}", eng)
     adapt_fn = m_adapt.group(0) if m_adapt else ""
     check("adaptiveMaxChars 对 ≥6 字或提问保留完整 base", "len >= 6 || Grounding.isQuestion(lastOther.text) -> base" in adapt_fn)
+    check("adaptiveMaxChars 只收紧不放宽：没有 base*2 / 没有 18 字地板",
+          "base * 2" not in adapt_fn and "coerceAtLeast(18)" not in adapt_fn
+          and "coerceAtLeast(minOf(base, 6))" in adapt_fn)
 
     # ---- 6. 行为语义模拟验证 ----
     # 从源码抽出的集合直接驱动本地规则验证，保证不与 Kotlin 漂移
@@ -151,11 +154,10 @@ def main() -> int:
         return len(peer_bare) >= 12 and len(my_bare) <= 4 and not looks_like_q(reply)
 
     def adaptive_cap(peer: str, base: int = 35) -> int:
-        if len(peer) >= 40:
-            return max(40, min(90, base * 2))
+        # 与 ReplyEngine.adaptiveMaxChars 同义：只收紧、不越过 base（人设节奏接上后 base 可以很小）
         if len(peer) >= 6 or is_question(peer):
             return base
-        return max(18, int(base * 0.75))
+        return max(min(base, 6), int(base * 0.75))
 
     # shortTurn 行为用例
     check("shortTurn：初识 newbie 不允许极短敷衍", not can_short(False, "NONE", "在看剧", "newbie"))
@@ -187,6 +189,11 @@ def main() -> int:
     check("字数空间：对方 6 字分享保留完整 35 字", adaptive_cap("周末去爬山了", 35) == 35, f"实际 {adaptive_cap('周末去爬山了', 35)}")
     check("字数空间：对方 4 字提问保留完整 35 字", adaptive_cap("你在哪呢", 35) == 35, f"实际 {adaptive_cap('你在哪呢', 35)}")
     check("字数空间：对方 3 字短陈述留足 26 字", adaptive_cap("在看剧", 35) == 26, f"实际 {adaptive_cap('在看剧', 35)}")
+    check("字数空间：对方 50 字长文不再翻倍（保持 base）", adaptive_cap("刚" * 50, 3500 // 100) == 35,
+          f"实际 {adaptive_cap('刚' * 50, 35)}")
+    check("字数空间：人设 base=11 时短陈述收成 8、长消息仍是 11",
+          adaptive_cap("在看剧", 11) == 8 and adaptive_cap("周末去爬山了", 11) == 11,
+          f"实际 {adaptive_cap('在看剧', 11)} / {adaptive_cap('周末去爬山了', 11)}")
 
     ok_all = True
     for desc, ok, detail in cases:

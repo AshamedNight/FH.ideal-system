@@ -1149,6 +1149,17 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 101. 回复节奏按真实语料收口（人设 rhythm 只能收紧 / 句中句号 / 超长重写 / 口癖密度 / 默认值）=="
+# 2026-12-21：首轮 93 题草稿 18.6 字 vs 真实 7.5（达标 20%）、小陈带语气词 62% vs 29%、
+# 句中句号、问句偏多 —— 人设新增 rhythm（max_chars/burst_pct/note），生效值 = min(设置页, 人设)；
+# adaptiveMaxChars 只收紧不放宽；超长走重写；stripPeriods 去句中句号；样板口癖降回真实密度；
+# burstChance 默认 55、askChance 默认 25。真实指纹不在时那几条打印跳过，其余永远会跑。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_reply_rhythm.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。

@@ -181,7 +181,8 @@ else:
         ok("没收「礼物」「红包」这类真人也会说的词")
 
 # 重写条件里必须有 jargon；重写文案要说出"平台"两个字（否则模型不知道在改什么）
-if re.search(r"\(needAsk \|\| slop != null \|\| jargon != null\)", re_src):
+# 2026-12-21：合并条件里又加了超长（overlong > 0），这里只要求 jargon 在三项之内，不再钉死右括号
+if re.search(r"\(needAsk \|\| slop != null \|\| jargon != null(?: \|\| overlong > 0)?\)", re_src):
     ok("jargon 进了那道「重写一次」的合并条件")
 else:
     bad("jargon 没进重写条件 —— 命中后既不重写也不拦，等于白算")

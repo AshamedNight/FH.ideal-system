@@ -377,8 +377,11 @@ class ReplyEngine(
         // **掷骰子只发生在这一处**，所以同一次生成里重试的几次都保持同一策略，
         // 不会"第一次单条、重写时又变三条"。
         // 破冰只发轻松的一句，不触发分条连发（对方已经沉默，再连发 2~3 条更像刷屏）。
+        // 概率也按人设节奏收一次：设置页是上限，小陈真实一轮 66% 会连发、小张只有 37%，
+        // 全局一个默认值满足不了两个人（见 Persona.effectiveBurstChance）。
+        val burstPct = persona.effectiveBurstChance(config.burstChance)
         val burst = !reengage && config.feature(Feature.BURST) &&
-            config.burstChance > 0 && Random.nextInt(100) < config.burstChance
+            burstPct > 0 && Random.nextInt(100) < burstPct
 
         // 回完递个话头：概率命中 **且** 距上次提问够久。
         //
@@ -517,11 +520,12 @@ class ReplyEngine(
             -1
         }
 
-        // system 里只放**稳定**的字数上限（config 的基准值）。
-        // 自适应出来的那个数是随对方消息长度变的，放进 system 等于每次都换一份前缀 ——
+        // system 里只放**稳定**的字数上限：设置页与人设节奏取更小的那个（[Persona.effectiveMaxChars]）。
+        // 自适应出来的那个数会随对方消息长度变，放进 system 等于每次都换一份前缀 ——
         // 上游按字面命中缓存，一个字变了就整段重算，费用照样翻倍。
         // 自适应值改在 buildUser 里给（见"这一条的长度"那一段）。
-        val system = buildSystem(persona, config.maxReplyChars)
+        val baseCap = persona.effectiveMaxChars(config.maxReplyChars)
+        val system = buildSystem(persona, baseCap)
         // 原生多轮的历史：合并连续同向气泡 → 纯对话 → user/assistant 交替。
         // 只放原文，不放任何规则（规则在 tail 的那条 user 里）——
         // 让模型以自己的身份延续，而不是读一份"转述的聊天记录"。
@@ -602,11 +606,12 @@ class ReplyEngine(
             inTokens += ok.inputTokens
             outTokens += ok.outputTokens
 
-            // 去掉句尾的句号：小陈打字不发句号（微习惯，见人设 few_shot）。
-            // 只处理末尾一个字符，问号、感叹号、省略号都保留 —— 那些是有意义的。
+            // 去掉句号：小陈/小张打字都不发句号（微习惯，见人设 few_shot；两份真实语料
+            // 110/64 条消息一个句号都没有）。原来只去末尾一个，中间管不到；
+            // 现在句中的「。」也换成逗号（见 stripPeriods）。问号、感叹号、省略号保留 —— 那些有意义。
             // 同时还原模型偶发吐出的英文表情短码或直译英文词（如对方发 🌙，模型写成 moon）。
             val text = EmojiTokens.restorePeerEmojiWords(
-                stripTrailingPeriod(clear(ok.text)),
+                stripPeriods(clear(ok.text)),
                 recentOtherText,
             )
             if (text.isEmpty()) {
@@ -645,7 +650,11 @@ class ReplyEngine(
                 // 它的文本是平台写的标签，正是要拦的那类。
                 val peerSaid = if (last != null && !last.fromAssistant) last.text else ""
                 val jargon = platformJargonOf(text, peerSaid)
-                if ((needAsk || slop != null || jargon != null) && !reinforced) {
+                // 单条超长：提示词里的"每条最多 N 字"是软约束，首轮 93 题里 73/93 长度不合；
+                // 超过上限时和没提问 / 套话共用上面那唯一一次重写机会，让它自己压短或拆成两条。
+                // 分条时逐行判，单条时就是整段。
+                val overlong = overlongLine(text, baseCap)
+                if ((needAsk || slop != null || jargon != null || overlong > 0) && !reinforced) {
                     reinforced = true
                     reinforceTail = buildString {
                         append("\n\n# 重写")
@@ -653,6 +662,21 @@ class ReplyEngine(
                             append(
                                 "\n- 你上一条没有提问。这次末尾必须真的带一个具体的问题" +
                                     "（一句，只问一个点）。"
+                            )
+                        }
+                        if (overlong > 0) {
+                            // 未触发分条时不能叫它「拆成两行」：分行是 burst 专用的形状，
+                            // 第二轮 12 题试跑里 2/8 条小陈草稿没掷中分条却仍是两行（均条数 2.17，
+                            // 真实 1.67）就是这么来的。非 burst 只让它砍内容，不许多出一行。
+                            append(
+                                "\n- 你上一条太长了（最长一行 $overlong 字，上限 $baseCap 字）。" +
+                                    if (burst) {
+                                        "压到 $baseCap 字以内：能拆成两条短的就拆成两行，不然只留最要紧的那一句，" +
+                                            "别把'接话 + 反问'硬塞进同一句。"
+                                    } else {
+                                        "这次只发一条，不要分行：只留最要紧的那一句，次要的半句直接砍掉，" +
+                                            "压到 $baseCap 字以内，别把'接话 + 反问'硬塞进同一句。"
+                                    }
                             )
                         }
                         if (slop != null) {
@@ -740,7 +764,7 @@ class ReplyEngine(
      * 这一步比接模型更能说明问题：如果 few_shot 不在提示词里，
      * 换任何模型都写不出你要的语气，而这一点靠看输出是反推不出来的。
      */
-    fun previewSystem(): String = buildSystem(persona, config.maxReplyChars)
+    fun previewSystem(): String = buildSystem(persona, persona.effectiveMaxChars(config.maxReplyChars))
 
     fun previewUser(turns: List<Turn>): String = buildUser(turns)
 
@@ -993,14 +1017,32 @@ class ReplyEngine(
      * 也不要把"问了"误判成"没问"（白花一次调用，还可能把句子改坏）。
      * 所以只看两件事：问号，以及**最后一句**是否落在疑问句常见的收尾/疑问词上。
      */
-    /** 去掉句尾的「。」（可能还带着前面的空格）。问号、省略号不动。 */
-    private fun stripTrailingPeriod(s: String): String {
-        val t = s.trimEnd()
-        return when {
-            t.endsWith("。") -> t.dropLast(1).trimEnd()
-            t.endsWith("，") -> t.dropLast(1).trimEnd()
-            else -> t
+    /**
+     * 去掉句号。真实语料里「我」的消息 110/64 条一个句号都没有：想停一下用逗号、
+     * 换行、或者干脆没有标点。
+     *
+     * 原来只去**句尾**那一个（stripTrailingPeriod），首轮 93 题里小陈 8/72、小张 5/57
+     * 条草稿带着句中句号（「A。B」）原样留下 —— 真人的微信里不会出现它。
+     * 规则：每行句中的连续「。」换成「，」，行尾的「，」「。」去掉，连续逗号并成一个。
+     * 问号、感叹号、省略号不动 —— 那些是有意义的。
+     */
+    private fun stripPeriods(s: String): String {
+        val lines = s.split('\n').map { raw ->
+            var t = raw.trim().replace(Regex("。+"), "，")
+            t = t.replace(Regex("，{2,}"), "，")
+            t.trim().trimEnd('，')
         }
+        return lines.filter { it.isNotEmpty() }.joinToString("\n")
+    }
+
+    /**
+     * 第一行超过字数上限的那一行有多长（没超 = 0）。
+     * 单条时整段就是一行；分条时每行各自是一条要发出去的消息，逐行判。
+     */
+    private fun overlongLine(text: String, cap: Int): Int {
+        if (cap <= 0) return 0
+        val line = text.split('\n').map { it.trim() }.firstOrNull { it.isNotEmpty() && it.length > cap }
+        return line?.length ?: 0
     }
 
     private fun looksLikeQuestion(text: String): Boolean {
@@ -1018,20 +1060,21 @@ class ReplyEngine(
     }
 
     /**
-     * 按对方这条消息的长度决定回复上限。
+     * 按对方这条消息的长度决定回复上限。**只收紧，绝不越过 [base]。**
      *
-     * 固定 35 字的问题是两头不讨好：
-     * 对方倾诉了一大段（"不是的妹妹，我和你说的是真的…"），回一句「这样啊」像没听；
-     * 对方只回一个「嗯」，回 35 字又太热情。
+     * 原来固定 base=35 时还按对方字数反过来放宽（≥40 字翻倍到 40~90）；接上人设节奏之后
+     * 那套是反的：真实语料里对方发得再多，本人回的仍然是短句 ——
+     * 小陈对方 0~4 / 5~10 / 11~20 字时，本人均长 5.9 / 5.6 / 6.5，平的；
+     * 小张 8.8 / 8.6 / 11.6，也只微微抬一点。所以对方长就按满 base，短就缩到 0.75 base。
      */
     private fun adaptiveMaxChars(turns: List<Turn>, base: Int): Int {
         val lastOther = turns.lastOrNull { it.fromOther } ?: return base
         val len = lastOther.text.length
         return when {
-            len >= 40 -> (base * 2).coerceIn(40, 90)
             // 对方发了 ≥6 字实质分享或在提问：保留完整基准字数，给足「反应 + 接话 + 递球」的空间
             len >= 6 || Grounding.isQuestion(lastOther.text) -> base
-            else -> (base * 0.75).toInt().coerceAtLeast(18)
+            // 对方只回几个字：收一点，但别低到写不出一句话（最多收到 base，绝不反超）
+            else -> (base * 0.75).toInt().coerceAtLeast(minOf(base, 6))
         }
     }
 
@@ -1549,6 +1592,9 @@ class ReplyEngine(
         /** 软钩子手法下标（-1 = 本轮不启用），放 user 末尾不破 system 缓存。 */
         softHookMode: Int = -1,
     ): String = buildString {
+        // 本轮的基准上限：设置页与人设节奏取更小的那个（和 system 里那个数字同源）。
+        val baseCap = persona.effectiveMaxChars(config.maxReplyChars)
+
         // 现在几点。放这里而不是 system：system 变动会让整段缓存失效（见上面的注释）。
         // 模型自己没有时钟，不说的话它早上九点也在讲"刚下班"。
         appendLine("# 现在")
@@ -1677,17 +1723,19 @@ class ReplyEngine(
 
         // 长度跟着对方走。**放 user 不放 system** —— 这个数随对方消息长度变，
         // 塞进 system 会让前缀缓存每次都失效（按字面命中，一个字变了就整段重算）。
-        // system 里留的是 config 的基准值，这里的数字与它不同时以这里为准。
+        // system 里留的是基准上限（设置页与人设节奏取更小），这里的数字与它不同时以这里为准。
         // 破冰模式由文末「# 这一次是沉默破冰」单独约束 25 字以内，且视口可能没有对方消息，
         // 不再输出「对方刚说了 0 字」这类自相矛盾的长度指令。
-        // 要提问时多给 12 字：字数压得太紧，"自然接话 + 顺势问一句"会被压成干瘪模板。
+        //
+        // 原来「要提问时多给 12 字（至少 26）」是拿 35 字基准换来的空间；接上人设节奏后
+        // 基准本身就小（小陈 11 字），再 +12 等于把上限翻倍，等于没设 —— 所以去掉了：
+        // 要提问时把问题放在最后一行（分条）或就着短句问（"你呢"），不加预算。
         if (!reengage && lastOther != null) {
-            val cap = adaptiveMaxChars(turns, config.maxReplyChars)
-                .let { if (askMode == AskMode.NONE) it else maxOf(it + 12, 26) }
+            val cap = adaptiveMaxChars(turns, baseCap)
             if (cap != config.maxReplyChars) {
                 val otherLen = lastOther.text.length
                 appendLine("# 这一条的长度")
-                appendLine("对方刚说了 $otherLen 字，这条控制在 $cap 字以内（比系统里那个通用上限优先）。")
+                appendLine("对方刚说了 $otherLen 字，每条控制在 $cap 字以内（以这里为准）。")
                 appendLine()
             }
         }
@@ -1699,8 +1747,10 @@ class ReplyEngine(
         // 放 user 的代价是每次都能省下缓存，多出来的几十字本来也每条都要发。
         if (burst) {
             appendLine("# 这一次可以分几条发")
-            appendLine("如果这句话本来就有两三个小点，就拆成 2~3 条，每条单独一行：")
-            appendLine("- 每条都是能独立成立的短句，不超过 20 字，别用「1.」「-」这类列表符号")
+            // 原来写「拆成 2~3 条」：第二轮 12 题试跑小张 4 题里 2 题写成三行（均条数 2.5，
+            // 真实 1.25；三连在真实语料里只有 2%）。改成「多数是两条」并点明三条很少。
+            appendLine("如果这句话本来就有两三个小点，就拆成 2~3 条（多数是两条，真有三件事才三行），每条单独一行：")
+            appendLine("- 每条都是能独立成立的短句，不超过 $baseCap 字，别用「1.」「-」这类列表符号")
             appendLine("- 顺序按你想说的先后，第一行最要紧")
             appendLine("- 一句话就能说完的，就只回一行 —— 不要为了凑条数硬拆")
             appendLine()

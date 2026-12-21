@@ -94,6 +94,32 @@ data class Voice(
 )
 
 /**
+ * 回复节奏：单条多长、多常连发、给模型看的节奏说明。**按真实语料标定**。
+ *
+ * 为什么不能只靠设置页的 `maxReplyChars`：
+ * 设置页那个 35 字对真人语料来说太宽了 —— 小陈 110 条消息 p90 只有 10 字、最长 20，
+ * 小张 p90 17 字；同一份 93 题评测里两人草稿均长 17.5 / 19.8，真实是 5.8 / 9.4。
+ * 字数上限是「不能超过」，不是「大概写这么长」；只有贴着这个人的真实句长，
+ * 模型才会写短。而两个人设的节奏本来就不一样，所以它属于人设，不放进全局设置。
+ *
+ * 和设置页的关系：**人设只能往紧里收，不能越过用户设的上限** ——
+ * 生效值 = min(设置值, 人设值)，见 [Persona.effectiveMaxChars] / [Persona.effectiveBurstChance]。
+ * 这样用户把「回复最长字数」调到 15，小张（18）就会跟着变成 15；调到 0 关闭分条也是真的关。
+ */
+data class ReplyRhythm(
+    /** 每条消息的字数上限。0 = 不设（只用设置页的）。 */
+    val maxChars: Int = 0,
+    /** 分条概率的上限（0~100）。-1 = 不设（只用设置页的）；设置页为 0 时仍然以关闭为准。 */
+    val burstPct: Int = -1,
+    /**
+     * 放进 system 的节奏说明（稳定文本，不随对话变，前缀缓存照样命中）。
+     * 用「这个人实际怎么发消息」的口吻写：常发几个字、连不连发、带不带语气词，
+     * 比干巴巴一句「不超过 N 字」模型听得进去。
+     */
+    val note: String = "",
+)
+
+/**
  * 这个人的**情绪反应方式**：高兴、烦、委屈、累的时候各是什么样。
  *
  * ## 为什么 [Voice] 之外还要这一段
@@ -285,7 +311,31 @@ data class Persona(
 
     /** 关系阶段分寸（初识 / 渐熟 / 熟人）。按当前会话阶段只取命中那一档进 user 提示词。 */
     val relationshipStages: RelationshipStages = RelationshipStages(),
+
+    /**
+     * 回复节奏（单条字数上限 / 分条概率上限 / 节奏说明）。留空 = 完全听设置页的，
+     * 老人设一个字节都不变。
+     */
+    val rhythm: ReplyRhythm = ReplyRhythm(),
 ) {
+
+    /**
+     * 生效的单条字数上限：**设置页是上限，人设只能往短里收**。
+     * 传进来的 [configCap] 是设置页的 `maxReplyChars`。
+     */
+    fun effectiveMaxChars(configCap: Int): Int {
+        return if (rhythm.maxChars > 0) minOf(configCap, rhythm.maxChars) else configCap
+    }
+
+    /**
+     * 生效的分条概率：设置页 0 = 明确关闭（人设不能把它打开）；
+     * 否则取 min(设置值, 人设上限)；人设没写（-1）就用设置值。
+     */
+    fun effectiveBurstChance(configPct: Int): Int = when {
+        configPct <= 0 -> 0
+        rhythm.burstPct >= 0 -> minOf(configPct, rhythm.burstPct)
+        else -> configPct
+    }
 
     /**
      * 表情档位那句话 —— 提示词与「声音体检」的**唯一来源**。
@@ -309,8 +359,10 @@ data class Persona(
         // 长度**不再是"每句必须 20~35 字"**。
         //
         // 均匀的长短是最容易露馅的一种"AI 感"：真人是一句「嗯」接着一句三十字，
-        // 看的是语境。这里只给上限，不给下限 —— 下限交给模型的语感。
-        appendLine("- 一般控制在 $maxChars 个字以内，但长短要跟着语境走：短答可以只有几个字")
+        // 看的是语境。上限由调用方算好：设置页的 maxReplyChars 与人设节奏取更小的那个
+        // （见 [effectiveMaxChars]）。"每条消息最多"比"一般控制在"硬 —— 93 题首轮里
+        // 模型把"一般控制在 35 字"当成参考值，均长写到了 18.6，真实只有 7.5。
+        appendLine("- 每条消息最多 $maxChars 个字（连着发几条时每一条都按这个算）：能短就短，平时几个字一条，只有真要展开时才写长一点")
         when {
             tone.formal <= 20 -> appendLine("- 完全口语，像微信打字，可以有语气词")
             tone.formal <= 50 -> appendLine("- 口语为主，别用书面语和成语")
@@ -323,9 +375,21 @@ data class Persona(
         // 一条一条全是陈述句，连"真的？！"都写不出来。现在交给 tone.emotion 决定 ——
         // emotion <= 35（克制型人设）照旧不给，其余放一个，但不许连串。
         val exclaimRule = if (allowsExclaim()) "感叹号一条里最多一个，不许连串" else "不用感叹号"
-        appendLine("- $exclaimRule，不用波浪号，$emojiRule，不分点罗列，不复述对方刚说过的话")
+        // 句号：两份真实语料里「我」的消息一个句号都没有（句尾、句中都没有）。
+        // 只写"句尾不打"挡不住模型写"A。B"，所以提示词和清洗（stripPeriods）两处都管。
+        appendLine("- $exclaimRule，不用波浪号，$emojiRule，不打句号（句尾句中都不用），不分点罗列，不复述对方刚说过的话")
         if (tone.catchphrases.isNotEmpty()) {
-            appendLine("- 偶尔可以用这些口头禅：" + tone.catchphrases.joinToString("、"))
+            // 原来写的是"偶尔可以用这些口头禅"：模型把它读成"每条挑一个用"，
+            // 93 题首轮小陈草稿「唉」14%、「好家伙」10%，真实各 3.6% / 1.8%。
+            appendLine("- 口头禅极少用：下面这些词十条里顶多露一两次，别当句首口头禅、别连着用：" + tone.catchphrases.joinToString("、"))
+        }
+        // 节奏说明：写这个人实际上怎么发消息（常发几个字、连不连发、带不带语气词）。
+        // 放在说话要求里（system 稳定段），不随对话变，前缀缓存不受影响。
+        if (rhythm.note.isNotBlank()) {
+            appendLine()
+            appendLine("# 你打字的节奏")
+            appendLine(rhythm.note.trim())
+            appendLine()
         }
         append("- 不确定的事就说不知道，绝不编造")
     }
@@ -388,6 +452,7 @@ data class Persona(
                 strategies = o.optJSONArray("strategies").toStringList(),
                 topicHeat = o.optJSONObject("topic_heat").toTopicHeat(),
                 relationshipStages = o.optJSONObject("relationship_stages").toRelationshipStages(),
+                rhythm = o.optJSONObject("rhythm").toRhythm(),
             )
         } catch (e: Exception) {
             null
@@ -477,6 +542,19 @@ data class Persona(
                 newbie = optString("newbie", "").trim(),
                 familiar = optString("familiar", "").trim(),
                 close = optString("close", "").trim(),
+            )
+        }
+
+        /**
+         * 读 `rhythm` 段。字段缺省时的默认值就是"不设"（max_chars=0、burst_pct=-1、note=""）——
+         * `_note` 是给人看的注释，不读。
+         */
+        private fun org.json.JSONObject?.toRhythm(): ReplyRhythm {
+            this ?: return ReplyRhythm()
+            return ReplyRhythm(
+                maxChars = optInt("max_chars", 0).coerceIn(0, 300),
+                burstPct = optInt("burst_pct", -1).coerceIn(-1, 100),
+                note = optString("note", "").trim(),
             )
         }
 

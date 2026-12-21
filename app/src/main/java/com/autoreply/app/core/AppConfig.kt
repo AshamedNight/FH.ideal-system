@@ -449,12 +449,14 @@ class AppConfig(context: Context) {
      *
      * 真人聊天不是每句一回合 —— 想到一句发一句、补一句解释都很常见。
      * 但"每次都连发"立刻像脚本，所以这里是个概率而不是开关：
-     * 默认 30，配合 [burstMax] 限制最多几条。设 0 = 关闭。
+     * 默认 55（2026-12-21：原来 30 偏低，93 题首轮草稿均 1.39 条/轮、真实 1.56，小陈真实 1.89；
+     * 人设自带 `rhythm.burst_pct` 时再取两者较小的，见 [com.autoreply.app.core.persona.Persona.effectiveBurstChance]），
+     * 配合 [burstMax] 限制最多几条。设 0 = 关闭。
      *
      * 分条仍然一条一条填：第一条进输入框，发出去才填下一条（见 DraftQueue）。
      */
     var burstChance: Int
-        get() = sp.getInt(KEY_BURST_CHANCE, 30).coerceIn(0, 100)
+        get() = sp.getInt(KEY_BURST_CHANCE, 55).coerceIn(0, 100)
         set(value) = sp.edit().putInt(KEY_BURST_CHANCE, value.coerceIn(0, 100)).apply()
 
     /** 分条时最多几条（2~3）。再多就不像聊天，像刷屏。 */
@@ -493,9 +495,15 @@ class AppConfig(context: Context) {
         get() = sp.getBoolean(KEY_ASK, true)
         set(value) = sp.edit().putBoolean(KEY_ASK, value).apply()
 
-    /** 这次生成有多大概率在结尾带一个问题（0~100）。0 = 从不问。 */
+    /**
+     * 这次生成有多大概率在结尾带一个问题（0~100）。0 = 从不问。
+     *
+     * 默认 25（2026-12-21 从 45 降下来）：93 题首轮草稿问句 38%、真实 27%
+     * （小陈 25.5%、小张 21.9%）—— 45 偏高，回两句就追一句像查户口。
+     * 100 仍然是"每次都问"的明确选择，不受 [askGapMinutes] 拦。
+     */
     var askChance: Int
-        get() = sp.getInt(KEY_ASK_CHANCE, 45).coerceIn(0, 100)
+        get() = sp.getInt(KEY_ASK_CHANCE, 25).coerceIn(0, 100)
         set(value) = sp.edit().putInt(KEY_ASK_CHANCE, value.coerceIn(0, 100)).apply()
 
     /**

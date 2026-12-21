@@ -154,17 +154,18 @@ def ooc_of(text: str, last_other: str, burst: bool = False, emoji: int = 0, reen
 
 
 def adaptive_max_chars(turns: list[tuple[str, bool]], base: int) -> int:
+    """与 ReplyEngine.adaptiveMaxChars 同义：只收紧、绝不越过 base（人设 rhythm 接上后 base 可小到 11）。"""
     others = [text for text, from_other in turns if from_other]
     if not others:
         return base
-    length = len(others[-1])
-    if length >= 40:
-        return max(40, min(90, base * 2))
-    if length >= 15:
+    last = others[-1]
+    q = ("?" in last or "？" in last or last.endswith(("吗", "么"))
+         or (last.endswith("呢") and len(last) <= 14)
+         or any(w in last for w in ("怎么样", "咋样", "什么", "多少", "几点", "哪里", "哪儿", "哪的",
+                                    "要不要", "是不是", "有没有", "能不能", "会不会")))
+    if len(last) >= 6 or q:
         return base
-    if length >= 5:
-        return max(15, int(base * 0.8))
-    return max(10, int(base * 0.6))
+    return max(min(base, 6), int(base * 0.75))
 
 
 def can_proceed_reengage_gate(turns: list[tuple[str, bool]], reengage: bool) -> bool:
@@ -264,6 +265,10 @@ def main():
     cases.append(("闸门：空对话即使破冰仍拦截", not can_proceed_reengage_gate([], reengage=True), "应拦截"))
     cases.append(("adaptiveMaxChars：全是我方不缩成0字档", adaptive_max_chars(all_self_turns, 35) == 35,
                   f"实际 {adaptive_max_chars(all_self_turns, 35)}"))
+    cases.append(("adaptiveMaxChars：小 base=11 时短陈述收成 8、长文保持 11（不翻倍）",
+                  adaptive_max_chars([("在看剧", True)], 11) == 8
+                  and adaptive_max_chars([("刚" * 50, True)], 11) == 11,
+                  f"实际 {adaptive_max_chars([('在看剧', True)], 11)} / {adaptive_max_chars([('刚' * 50, True)], 11)}"))
 
     long_icebreaker = "这两天降温挺明显的，我刚出门差点被风吹回来，你那边这几天是不是也挺冷的，周末打算窝家里还是出去逛逛"
     got_empty_other = ooc_of(long_icebreaker, "", reengage=True)

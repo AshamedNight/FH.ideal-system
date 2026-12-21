@@ -413,7 +413,7 @@ class HelpActivity : Activity() {
 
         appendLine("## 当前这套配置")
         appendLine("- 风险档位：${config.level}（0 只填不发 / 1 通知驱动 / 2 列表轮询）")
-        appendLine("- 回复最长：${config.maxReplyChars} 字；分条概率 ${config.burstChance}%，最多 ${config.burstMax} 条，间隔 ${config.burstGapSeconds} 秒")
+        appendLine("- 回复最长：${config.maxReplyChars} 字（人设自带节奏时每条按更短的那个算）；分条概率 ${config.burstChance}%，最多 ${config.burstMax} 条，间隔 ${config.burstGapSeconds} 秒")
         appendLine("- 追问概率：${config.askChance}%，最短间隔 ${config.askGapMinutes} 分钟")
         appendLine("- 节奏：每条间隔 ${config.minGapSeconds} 秒，每小时上限 ${config.hourlyCap} 条，连发 ${config.burstLimit} 条后冷却 ${config.cooldownMinutes} 分钟")
         appendLine("- 开场白：${if (config.greetingEnabled) "开" else "关"}，库里 ${config.greetingLines.size} 条，多发 ${if (config.greetingMulti) "开" else "关"}")

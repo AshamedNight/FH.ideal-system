@@ -528,7 +528,8 @@ def tone_rules(tone, max_chars):
     exc = "不用感叹号" if emotion <= 35 else "感叹号一条最多一个，不许连串"
     out.append(f"- {exc}，不用波浪号，{emo}，不分点罗列，不复述对方刚说过的话")
     if tone.get("catchphrases"):
-        out.append("- 偶尔可以用这些口头禅：" + "、".join(tone["catchphrases"]))
+        # 与 App 的 Persona.styleRules 同义：口头禅是"极少用"，不是"每条挑一个"
+        out.append("- 口头禅极少用：下面这些词十条里顶多露一两次，别当句首口头禅、别连着用：" + "、".join(tone["catchphrases"]))
     out.append("- 不确定的事就说不知道，绝不编造")
     return "\n".join(out)
 
