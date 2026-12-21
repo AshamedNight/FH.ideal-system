@@ -1,0 +1,4 @@
+{
+  "enabled": false,
+  "_note": "只覆盖 debug 构建的 assets：本地联调/离线评测要能自己填接口地址和 Key。release 用 main 里的 distribution.json。"
+}

@@ -1139,6 +1139,16 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 100. 模拟器离线评测夹具（debug 专用入口 + 驱动脚本，不碰 release）=="
+# 2026-12-21：93 题要在模拟器上用 App 真 ReplyEngine 跑草稿（不是 Python 复刻提示词）。
+# EvalActivity 只在 app/src/debug（release 不编、清单不注册）；debug 的 distribution.json
+# 关掉分发锁定，main 的保持 enabled=true；驱动脚本不打印/不落盘 Key，产物落 corpus/eval/runs/。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_style_eval_emu.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。

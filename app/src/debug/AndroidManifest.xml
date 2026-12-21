@@ -18,4 +18,12 @@
         <package android:name="com.mock.chat.b" />
     </queries>
 
+    <!-- 离线评测入口：只在 debug 包里；release 清单不含它。 -->
+    <application>
+        <activity
+            android:name="com.autoreply.app.eval.EvalActivity"
+            android:exported="true"
+            android:label="评测（仅 debug）" />
+    </application>
+
 </manifest>

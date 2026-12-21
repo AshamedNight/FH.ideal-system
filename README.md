@@ -297,6 +297,45 @@ python tools/style_eval.py template --out corpus/eval/drafts.jsonl   # 导出待
 python tools/style_eval.py score --drafts corpus/eval/drafts.jsonl --json corpus/eval/report.json
 ```
 
+#### 在模拟器上跑 93 题（首轮基线，2026-12-21）
+
+真机目前多停在「打招呼」，题面覆盖太窄；固定 93 题又在电脑上，所以走**模拟器 + debug 专用入口**：
+`app/src/debug/.../eval/EvalActivity.kt` 读私有目录里的题，逐题用 App 真 `ReplyEngine.generate`
+（真 `buildSystem` / 清洗 / 禁忌词重写 / 分条，不是 Python 复刻提示词）生成草稿写到 `eval_out.jsonl`；
+`tools/run_style_eval_emu.py` 通过 `run-as` 推题、等跑完拉回 `corpus/eval/runs/<时间>/` 再调 `style_eval score`。
+入口只在 debug 包（release 不编、main 清单不注册），debug 的 `assets/distribution.json` 关掉分发锁定，
+main 的保持不动；`verify_style_eval_emu.py` 钉死这些边界（precheck 第 100 步）。
+
+- **模型**：分发包默认 `cn:deepseek-v4-flash` 当天上游限流严重（`14003 soft_rate`、每 2 次成功就 429 等 30s），
+  完整 93 题改用同系列 `cn:deepseek-v4.1-flash` 跑完（93/93 成功、0 失败）；此前用 v4-flash 试跑 32 题趋势一致
+  （草稿均长 21.2 vs 真 7.8、风格分 59.3 vs 76.7）。算「改前基线」时注意模型名不同。
+- **首轮结果**（风格分 草稿/真，句长，带语气词，问句，条数）：
+
+| 分组 | 题 | 风格分（草稿/真） | 句长（草稿/真） | 语气词 | 问句 | 条数 | 达标 |
+|---|---|---|---|---|---|---|---|
+| 全部 | 93 | 62.1 / 77.8（80%） | 18.6 / 7.5（248%） | 50% / 25% | 38% / 27% | 1.39 / 1.56 | 20% |
+| 小陈同学 | 49 | 60.9 / 78.1（78%） | 17.5 / 5.8（301%） | 62% / 26% | 40% / 29% | 1.47 / 1.76 | 18% |
+| 小张-淄博 | 44 | 63.4 / 77.5（82%） | 19.8 / 9.4（212%） | 36% / 24% | 36% / 25% | 1.30 / 1.34 | 23% |
+
+AI 腔 0 条；93 题只有 2 行原样照抄样板；见过题（63.9）并不比没见过（61.7）更像 —— 不是「没见过的题」的问题。
+
+- **问题集中在四处**：
+  1. **太长**（达标只有 20% 的主因，73/93 题长度不合）：草稿单条均 16.1 字、中位 13；超真实 p90 的题小陈 59%、小张 52%。
+     默认 `maxReplyChars=35` 对这两份人设太宽，提示词里缺「每条 3~10 字」的硬约束。
+  2. **口癖被样板带过头**：小陈草稿「唉」20%（真实 4%）、「好家伙」14%（真实 2%）、「呀」57%（真实 15%）——
+     #231 校准样板时为了凑六维塞进去的口癖，模型原样放大；小张较轻（呀 27% vs 20%、我靠 7% vs 5%）。
+  3. **句号**：真实两份语料 0 句号，草稿 16% / 11% 题出现句中句号；`stripTrailingPeriod` 只去末尾，中间管不到。
+  4. **节奏**：草稿偏单条（1.39 vs 1.56，小陈真实 57% 连发 2 条以上），`burstChance=30` 偏低；
+     问句偏多（38% vs 27%，小张真实仅 5% 带问号），`askChance=45` 偏高。
+- **下一步**：按上表先改样板口癖密度、长度约束、`burstChance`/`askChance`（或按人设配置），再用同一批 93 题重跑对比；
+  产物在 `corpus/eval/runs/20261221-155218/`（`raw.jsonl` / `drafts.jsonl` / `report.json`，已 gitignore）。
+
+```
+bash tools/local-dev.sh build && HEADLESS=1 bash tools/local-dev.sh emu
+adb install -r -t app/build/outputs/apk/debug/app-debug.apk
+python tools/run_style_eval_emu.py --model cn:deepseek-v4.1-flash   # 先起 D:/wb2api 网关(7863)
+```
+
 ### 开场白钩子库
 
 对方先发招呼时用它开口，不调模型、不花 token。一行一条，**一条就是一条要发出去的消息**。
