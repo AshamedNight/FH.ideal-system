@@ -92,7 +92,7 @@ CASES = [
     # ── 去掉「装已下好的包」入口：装失败一次就只剩重走检查（而那时会被告知已是最新） ──
     ("U10 没有装已下好的包入口",
      SET,
-     "        UpdateChecker.pendingApk(this)?.let { apk ->\n",
+     "        UpdateChecker.pendingApk(this@SettingsActivity)?.let { apk ->\n",
      "        (null as java.io.File?)?.let { apk ->\n"),
 
     # ── 自动检查没接线：服务起来了也不会查，等于还是要人点 ──
@@ -107,6 +107,30 @@ CASES = [
      '            got.onFailure { e ->\n'
      '                step("下载失败：${e.message.orEmpty().ifBlank { e.javaClass.simpleName }}")\n'
      "            }\n",
+     ""),
+
+    # ── APK 响应不再按附件下发：下载页点按钮变成「打开」已装旧版 ──
+    ("U13 APK 响应去掉 Content-Disposition",
+     RELAY,
+     "    'Content-Disposition': `attachment; filename=\"${dlName}\"`,\n",
+     ""),
+
+    # ── 用 inline：浏览器直接在页面里处理 APK ──
+    ("U14 Content-Disposition 改 inline",
+     RELAY,
+     "'Content-Disposition': `attachment; filename=\"${dlName}\"`",
+     "'Content-Disposition': `inline; filename=\"${dlName}\"`"),
+
+    # ── 文件名不带 .apk（浏览器沿用旧文件名/无法识别安装包） ──
+    ("U15 Content-Disposition 文件名写死成不带后缀的 update",
+     RELAY,
+     "    'Content-Disposition': `attachment; filename=\"${dlName}\"`,\n",
+     "    'Content-Disposition': 'attachment; filename=\"update\"',\n"),
+
+    # ── 去掉 no-store：换包后还读缓存里的旧 APK（装上旧版→显示打开） ──
+    ("U16 APK 响应去掉 Cache-Control: no-store",
+     RELAY,
+     "    'Cache-Control': 'no-store',\n",
      ""),
 ]
 

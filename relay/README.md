@@ -158,7 +158,8 @@ deepseek-chat 一条回复约 1000 token ≈ ¥0.002。30 条/天/设备 ≈ 每
 ```
 GET /v1/update         → {"code":42,"name":"0.1.0-dev.42","size":1745959,
                           "sha256":"...","url":"/v1/update/apk","notes":"构建 #42"}
-GET /v1/update/apk     → 直接下发那个 APK（Content-Length 给足，设备端照着核）
+GET /v1/update/apk     → 以附件下发那个 APK（Content-Type: application/vnd.android.package-archive、
+                          Content-Disposition: attachment; filename="app-<code>.apk"、Cache-Control: no-store；Content-Length 给足）
 ```
 
 包从哪来，两条路，任选：
@@ -197,7 +198,7 @@ GET /v1/update/apk     → 直接下发那个 APK（Content-Length 给足，设�
 ```bash
 APK_DIR=./apk node relay.js &
 curl -s localhost:8021/v1/update                  # 看有没有读到包、code 对不对
-curl -sO localhost:8021/v1/update/apk             # 下下来
+curl -sO localhost:8021/v1/update/apk             # 下下来（响应头带 attachment/app-<code>.apk 与 no-store）
 sha256sum app-42.apk                              # 和 /v1/update 给的 sha256 对一下
 ```
 

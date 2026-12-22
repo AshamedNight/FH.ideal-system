@@ -854,9 +854,15 @@ function serveApk(req, res) {
   } catch (e) {
     return json(res, 404, { error: { message: 'APK 读不到：' + e.message } });
   }
+  // 2026-12-22：下载页点「下载最新版」弹出的是「打开」已装旧版，不是下载新包。
+  // 浏览器直接打开 /v1/update/apk 时没有 Content-Disposition 会被当成可展示内容；
+  // 文件名也没有 .apk 后缀。显式按附件下发，名字用当前包名（app-<code>.apk）。
+  const dlName = String(local.name || ('app-' + (local.code || 'latest') + '.apk'))
+    .replace(/[^A-Za-z0-9._-]/g, '_');
   res.writeHead(200, {
     'Content-Type': 'application/vnd.android.package-archive',
     'Content-Length': st.size,
+    'Content-Disposition': `attachment; filename="${dlName}"`,
     // 不缓存：同一个 versionCode 可能被重出包覆盖（改完 assets 再打一次）
     'Cache-Control': 'no-store',
     'X-Apk-Code': String(local.code || 0),

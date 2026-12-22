@@ -333,6 +333,22 @@ if "sha256File(" not in relay:
 else:
     ok("relay 算 sha256")
 
+# 浏览器直开 /v1/update/apk（下载页按钮）：必须按附件 + 当前包文件名下发。
+# 缺 Content-Disposition 时手机浏览器会把它当可打开内容（2026-12-22 实报：
+# 点「下载最新版」弹出「打开」，点了打开已装的旧版）。
+serve = block_after(relay, "function serveApk(")
+serve_lines = serve.splitlines()
+disp_line = next((l for l in serve_lines if "Content-Disposition" in l), "")
+name_line = next((l for l in serve_lines if "const dlName" in l), "")
+if not disp_line or "attachment;" not in disp_line or 'filename="${dlName}"' not in disp_line:
+    bad("APK 响应没有 Content-Disposition: attachment; filename=…（手机浏览器会把下载变成打开旧版）")
+elif "local.name" not in name_line or ".apk" not in name_line:
+    bad("Content-Disposition 的文件名没有取当前 APK（应带 app-<code>.apk 后缀）")
+elif "no-store" not in serve:
+    bad("APK 响应丢了 Cache-Control: no-store（同版本重出包/换包时会读到旧缓存）")
+else:
+    ok("APK 按附件下发：Content-Disposition: attachment; filename=当前 app-<code>.apk + no-store")
+
 # 查的是「**缓存键里**有没有那个戳」，不是"文件里有没有这个函数名"：
 # 定义了却没用上的写法里，函数名照样在（U8 抓到过）。
 if not re.search(r"const key = [^\n]*apkJsonStamp\(\)", relay):
