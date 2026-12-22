@@ -24,6 +24,7 @@ import json
 import shutil
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,6 +96,32 @@ def bump() -> dict:
     return d
 
 
+def verify_apk_distribution(apk: Path) -> None:
+    """发布前验包内 assets/distribution.json：必须是 enabled=true 且带 blob。
+
+    2026-12-22 回归：#232/#233 用默认 build 出的 debug 包直接 publish，但当时
+    debug 源集里有一份 enabled=false 的 distribution.json（给离线评测用），
+    结果装到手机后「模型接口地址 / 上报地址」全空，要手填。
+    这里失败关闭：没有内置分发配置的包绝不能进 relay/apk。
+    """
+    try:
+        with zipfile.ZipFile(apk) as z:
+            raw = z.read("assets/distribution.json")
+    except KeyError:
+        raise RuntimeError("APK 里没有 assets/distribution.json（内置地址丢了）")
+    except zipfile.BadZipFile as e:
+        raise RuntimeError(f"APK 读不开: {e}")
+    try:
+        dist = json.loads(raw.decode("utf-8"))
+    except Exception as e:
+        raise RuntimeError(f"APK 内 distribution.json 解析失败: {e}")
+    if dist.get("enabled") is not True or not str(dist.get("blob", "")).strip():
+        raise RuntimeError(
+            "APK 的 distribution.json 没开分发或没有 blob（像是 EVAL_BUILD=1 的评测包）；"
+            "请用默认 build 重新出包再 publish"
+        )
+
+
 def publish(notes: str | None = None) -> dict:
     d = read()
     code, name = d["code"], d["name"]
@@ -103,6 +130,8 @@ def publish(notes: str | None = None) -> dict:
     # 2026-12-17：发布前先验签名指纹（signing.json 唯一真相）。
     # 混用两把密钥时手机只会报「签名不一致/应用未安装」；绝不能把错签的包发进 relay。
     verify_apk_signature(APK_SRC)
+    # 2026-12-22：再验包里的分发配置，别把评测包（地址留空）发出去。
+    verify_apk_distribution(APK_SRC)
     APK_DIR.mkdir(parents=True, exist_ok=True)
     apk_name = f"app-{code}.apk"
     dst = APK_DIR / apk_name
@@ -155,6 +184,9 @@ def main() -> int:
         except SignatureError as e:
             print("publish 拒绝（签名不一致）：" + str(e), file=sys.stderr)
             return 2
+        except RuntimeError as e:
+            print("publish 拒绝（内置地址校验没过）：" + str(e), file=sys.stderr)
+            return 3
     else:
         d = read()
     print(json.dumps(d, ensure_ascii=False))

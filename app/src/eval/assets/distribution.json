@@ -1,0 +1,4 @@
+{
+  "enabled": false,
+  "_note": "只给离线评测包用（EVAL_BUILD=1 时才并入 debug assets）：本地评测要能自己填接口地址和 Key。默认 build / 发布包不能带它，否则设置页会退回手填地址。"
+}

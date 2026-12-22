@@ -118,6 +118,9 @@ cmd_build() {
   # CI 那套（APP_VERSION/APP_VERSION_CODE）本来就是这么注入的，本地必须对齐。
   eval "$(python tools/app_version.py --env)"
   say "  versionCode=$APP_VERSION_CODE versionName=$APP_VERSION"
+  if [ "${EVAL_BUILD:-0}" = "1" ]; then
+    say "  ⚠ EVAL_BUILD=1：打进评测用 distribution.json（enabled=false，地址可手填）；这个包不能 publish"
+  fi
   # 不用 daemon：7.8G 内存的机器上，daemon 留着会和模拟器抢内存。
   # 依赖要联网拉（首次约 300M），走 PROXY；直连可 PROXY= 清空。
   local p="${PROXY-http://127.0.0.1:7890}" pargs=()

@@ -23,6 +23,9 @@ FILES = [
     "app/src/main/java/com/autoreply/app/core/AppConfig.kt",
     "app/src/main/java/com/autoreply/app/core/update/UpdateChecker.kt",
     "app/src/main/assets/distribution.json",
+    "app/src/eval/assets/distribution.json",
+    "app/build.gradle.kts",
+    "tools/app_version.py",
     "tools/encode_dist.py",
     ".github/workflows/build.yml",
     ".vscode/tasks.json",
@@ -129,6 +132,49 @@ def r8(tmp):
     sub(os.path.join(tmp, "tools/encode_dist.py"),
         b'    assert json.loads(decode(blob, mask)) == payload, "\xe7\xbc\x96\xe8\xa7\xa3\xe7\xa0\x81\xe4\xb8\x8d\xe4\xb8\x80\xe8\x87\xb4"',
         b"    pass")
+
+
+@case("R9 debug 源集又塞回 enabled=false 的 distribution.json（#232/#233 回归）")
+def r9(tmp):
+    p = os.path.join(tmp, "app/src/debug/assets/distribution.json")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    wr(p, b'{"enabled": false}\n')
+
+
+@case("R10 评测覆盖不再受 EVAL_BUILD 控制（默认 debug 也带上）")
+def r10(tmp):
+    sub(os.path.join(tmp, "app/build.gradle.kts"),
+        b"    if (evalBuild) {", b"    if (true) {")
+
+
+@case("R11 评测专用 distribution.json 被打开分发")
+def r11(tmp):
+    sub(os.path.join(tmp, "app/src/eval/assets/distribution.json"),
+        b'"enabled": false', b'"enabled": true')
+
+
+@case("R12 publish 不验 APK 内分发配置（评测包能直接发出去）")
+def r12(tmp):
+    sub(os.path.join(tmp, "tools/app_version.py"),
+        b"    verify_apk_distribution(APK_SRC)\n", b"")
+
+
+@case("R13 publish 校验恒通过（enabled=false 也放行）")
+def r13(tmp):
+    sub(os.path.join(tmp, "tools/app_version.py"),
+        b'    if dist.get("enabled") is not True or not str(dist.get("blob", "")).strip():',
+        b"    if False:")
+
+
+@case("R14 校验放在复制之后（坏包已经进 relay/apk）")
+def r14(tmp):
+    p = os.path.join(tmp, "tools/app_version.py")
+    s = rd(p)
+    # 删掉 publish 里先验那一行，改到 copy 之后才调用
+    s = s.replace(b"    verify_apk_distribution(APK_SRC)\n", b"", 1)
+    s = s.replace(b"    raw = dst.read_bytes()\n",
+                  b"    verify_apk_distribution(APK_SRC)\n    raw = dst.read_bytes()\n", 1)
+    wr(p, s)
 
 
 def main():

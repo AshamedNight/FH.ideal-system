@@ -1141,8 +1141,8 @@ fi
 
 say "== 100. 模拟器离线评测夹具（debug 专用入口 + 驱动脚本，不碰 release）=="
 # 2026-12-21：93 题要在模拟器上用 App 真 ReplyEngine 跑草稿（不是 Python 复刻提示词）。
-# EvalActivity 只在 app/src/debug（release 不编、清单不注册）；debug 的 distribution.json
-# 关掉分发锁定，main 的保持 enabled=true；驱动脚本不打印/不落盘 Key，产物落 corpus/eval/runs/。
+# EvalActivity 只在 app/src/debug（release 不编、清单不注册）；评测覆盖放 src/eval/assets，
+# 只在 EVAL_BUILD=1 时并入 debug（默认 debug/发布包必须用 main 的内置地址）；驱动脚本不打印/不落盘 Key。
 if command -v python >/dev/null 2>&1; then
     python tools/verify_style_eval_emu.py || fail=1
 else

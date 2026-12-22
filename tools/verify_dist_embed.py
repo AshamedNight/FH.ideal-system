@@ -25,6 +25,10 @@ ROOT = os.environ.get("AR_ROOT") or os.path.dirname(os.path.dirname(os.path.absp
 BLOB_KT = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/core/DistBlob.kt")
 APP_CONFIG = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/core/AppConfig.kt")
 DIST_JSON = os.path.join(ROOT, "app/src/main/assets/distribution.json")
+DEBUG_DIST = os.path.join(ROOT, "app/src/debug/assets/distribution.json")
+EVAL_DIST = os.path.join(ROOT, "app/src/eval/assets/distribution.json")
+GRADLE = os.path.join(ROOT, "app/build.gradle.kts")
+APP_VERSION = os.path.join(ROOT, "tools/app_version.py")
 ENCODER = os.path.join(ROOT, "tools/encode_dist.py")
 UPDATER = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/core/update/UpdateChecker.kt")
 WORKFLOW = os.path.join(ROOT, ".github/workflows/build.yml")
@@ -198,6 +202,49 @@ def main():
     need("拉最新包" in labels, "有「拉最新包到 relay/apk」任务")
     fetch = any("fetch-apk.js" in json.dumps(t, ensure_ascii=False) for t in tasks.get("tasks", []))
     need(fetch, "那个任务确实调 fetch-apk.js")
+
+    # ---- ⑩ 本地 build/publish 不能把内置地址弄丢
+    # 2026-12-22 线上回归：#232/#233 默认 build 出的 debug 包带上了评测用的
+    # enabled=false distribution.json，装到手机后设置页「模型接口地址 / 上报地址」留空，
+    # 要用户手填。评测覆盖必须只在显式 EVAL_BUILD=1 时并入，发布前还要验 APK 自身。
+    need(not os.path.exists(DEBUG_DIST),
+         "app/src/debug/assets/distribution.json 不存在（默认 debug 包必须沿用 main 内置地址）")
+    if os.path.exists(EVAL_DIST):
+        ev = json.loads(read(EVAL_DIST))
+        need(ev.get("enabled") is False,
+             "评测专用 src/eval/assets/distribution.json enabled=false")
+    else:
+        need(False, "评测覆盖文件存在（src/eval/assets/distribution.json）")
+    if os.path.exists(GRADLE):
+        gradle = read(GRADLE)
+        need('System.getenv("EVAL_BUILD")' in gradle and '.trim() == "1"' in gradle,
+             "build.gradle.kts 只在 EVAL_BUILD=1 时才认评测构建")
+        p_if = gradle.find("if (evalBuild) {")
+        p_src = gradle.find('sourceSets.getByName("debug").assets.srcDir(layout.projectDirectory.dir("src/eval/assets"))')
+        need(0 <= p_if < p_src,
+             "评测 distribution 只在 if (evalBuild) 分支里并入 debug assets")
+        need("src/debug/assets" not in gradle,
+             "构建脚本没有把评测覆盖写回 debug 源集")
+    else:
+        need(False, "app/build.gradle.kts 存在")
+    if os.path.exists(APP_VERSION):
+        apv = read(APP_VERSION)
+        need("def verify_apk_distribution(" in apv and "zipfile.ZipFile" in apv
+             and 'z.read("assets/distribution.json")' in apv,
+             "app_version.py 有发布前校验：读 APK 内的 assets/distribution.json")
+        need('dist.get("enabled") is not True' in apv and '"blob"' in apv,
+             "校验要求 enabled=true 且带 blob（拒收评测包/缺地址包）")
+        p_pub = apv.find("def publish(")
+        p_main = apv.find("\ndef main(")
+        pub = apv[p_pub:p_main] if 0 <= p_pub < p_main else ""
+        p_chk = pub.find("verify_apk_distribution(APK_SRC)")
+        p_cp = pub.find("shutil.copyfile(APK_SRC, dst)")
+        need(0 <= p_chk < p_cp,
+             "publish 在复制 APK 进 relay/apk 之前先验分发配置")
+        need('except RuntimeError as e:' in apv and "内置地址校验没过" in apv,
+             "publish 被拒时明确退出并打印原因")
+    else:
+        need(False, "tools/app_version.py 存在")
 
     print(f"\n  dist/内置：{ok_n} 项通过，{bad_n} 项失败")
     return 1 if bad_n else 0

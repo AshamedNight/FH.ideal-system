@@ -16,8 +16,9 @@ FILES = [
     "app/src/debug/java/com/autoreply/app/eval/EvalActivity.kt",
     "app/src/debug/AndroidManifest.xml",
     "app/src/main/AndroidManifest.xml",
-    "app/src/debug/assets/distribution.json",
+    "app/src/eval/assets/distribution.json",
     "app/src/main/assets/distribution.json",
+    "app/build.gradle.kts",
     "tools/run_style_eval_emu.py",
     "tools/verify_style_eval_emu.py",
 ]
@@ -44,9 +45,11 @@ CASES = [
     ("R2 debug 清单 exported 改 false",
      lambda t: mutate(t, "app/src/debug/AndroidManifest.xml",
                       'android:exported="true"', 'android:exported="false"')),
-    ("R3 debug 分发开关打开",
-     lambda t: mutate(t, "app/src/debug/assets/distribution.json",
+    ("R3 评测分发开关打开",
+     lambda t: mutate(t, "app/src/eval/assets/distribution.json",
                       '"enabled": false', '"enabled": true')),
+    ("R3b 默认 debug 又塞回一份 distribution.json",
+     lambda t: write_extra(t, "app/src/debug/assets/distribution.json", '{"enabled": false}\n')),
     ("R4 main 分发开关被关掉",
      lambda t: mutate(t, "app/src/main/assets/distribution.json",
                       '"enabled": true', '"enabled": false')),
@@ -90,7 +93,18 @@ CASES = [
     ("R16 重试条件去掉 429",
      lambda t: mutate(t, "app/src/debug/java/com/autoreply/app/eval/EvalActivity.kt",
                       'failed.reason.contains("429") ||\n', "")),
+    ("R17 评测覆盖不设 EVAL_BUILD 条件（默认 debug 也关分发）",
+     lambda t: mutate(t, "app/build.gradle.kts",
+                      "    if (evalBuild) {", "    if (true) {")),
 ]
+
+
+def write_extra(tree, rel, text):
+    p = os.path.join(tree, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text)
+    return p
 
 
 def copy_main(tree, dst_rel):
@@ -128,9 +142,10 @@ def main():
                 # 还原：把全部文件从原仓库重新拷一遍
                 for rel in FILES:
                     shutil.copyfile(os.path.join(ROOT, rel), os.path.join(tmp, rel))
-                extra = os.path.join(tmp, "app/src/main/java/com/autoreply/app/eval/EvalActivity.kt")
-                if os.path.exists(extra):
-                    os.remove(extra)
+                for extra in ["app/src/main/java/com/autoreply/app/eval/EvalActivity.kt",
+                              "app/src/debug/assets/distribution.json"]:
+                    if os.path.exists(os.path.join(tmp, extra)):
+                        os.remove(os.path.join(tmp, extra))
         rc, out = run(os.path.join(tmp, "tools", "verify_style_eval_emu.py"))
         print("还原后：" + ("绿（rc=0）" if rc == 0 else "红！\n" + out[-800:]))
         ok = ok and rc == 0

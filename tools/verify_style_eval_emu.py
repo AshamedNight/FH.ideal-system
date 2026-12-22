@@ -32,7 +32,9 @@ KT = "app/src/debug/java/com/autoreply/app/eval/EvalActivity.kt"
 DEBUG_MAN = "app/src/debug/AndroidManifest.xml"
 MAIN_MAN = "app/src/main/AndroidManifest.xml"
 DEB_DIST = "app/src/debug/assets/distribution.json"
+EVAL_DIST = "app/src/eval/assets/distribution.json"
 MAIN_DIST = "app/src/main/assets/distribution.json"
+GRADLE = "app/build.gradle.kts"
 DRV = "tools/run_style_eval_emu.py"
 
 fails = []
@@ -61,12 +63,25 @@ check("EvalActivity" not in mm and ".eval." not in mm,
       "main 清单里没有评测入口（分发包不会多一个导出 Activity）")
 check("<application>" in dm and "evals" not in dm, "debug 清单只加 Activity，不作别的改动")
 
-print("【2】分发开关只在 debug 关")
+print("【2】分发开关只在显式 EVAL_BUILD=1 的评测包关（默认 debug / 发布包必须内置地址）")
 import json
-deb = json.loads(read(os.path.join(ROOT, DEB_DIST)))
 main = json.loads(read(os.path.join(ROOT, MAIN_DIST)))
-check(deb.get("enabled") is False, "debug 的 distribution.json enabled=false（本地可自填接口与 Key）")
+ev = json.loads(read(os.path.join(ROOT, EVAL_DIST)))
+gradle = read(os.path.join(ROOT, GRADLE))
+check(not exists(DEB_DIST),
+      "app/src/debug/assets/distribution.json 不存在（#232/#233 回归：默认 debug 包被关掉分发，设置页地址留空）")
+check(ev.get("enabled") is False,
+      "评测专用 app/src/eval/assets/distribution.json enabled=false（本地可自填接口与 Key）")
 check(main.get("enabled") is True, "main 的 distribution.json 仍是 enabled=true（不动分发包）")
+check('val evalBuild = (System.getenv("EVAL_BUILD") ?: "").trim() == "1" || project.hasProperty("evalBuild")' in gradle,
+      "只有 EVAL_BUILD=1 或 -PevalBuild 才算评测构建")
+line = 'sourceSets.getByName("debug").assets.srcDir(layout.projectDirectory.dir("src/eval/assets"))'
+p_if = gradle.find("if (evalBuild) {")
+p_src = gradle.find(line)
+check(0 <= p_if < p_src and line in gradle,
+      "评测 distribution 只在 if (evalBuild) 分支里并入 debug assets")
+check("src/debug/assets" not in gradle and "assets/distribution.json" not in gradle,
+      "构建脚本没有把评测覆盖写回默认 debug 源集")
 check("if (cfg.distributionEnabled)" in kt and "FAILED" in kt,
       "评测入口发现分发模式开着会直接报错（不静默走包内中转）")
 p_guard = kt.find("if (cfg.distributionEnabled)")

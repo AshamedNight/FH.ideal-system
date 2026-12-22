@@ -303,8 +303,11 @@ python tools/style_eval.py score --drafts corpus/eval/drafts.jsonl --json corpus
 `app/src/debug/.../eval/EvalActivity.kt` 读私有目录里的题，逐题用 App 真 `ReplyEngine.generate`
 （真 `buildSystem` / 清洗 / 禁忌词重写 / 分条，不是 Python 复刻提示词）生成草稿写到 `eval_out.jsonl`；
 `tools/run_style_eval_emu.py` 通过 `run-as` 推题、等跑完拉回 `corpus/eval/runs/<时间>/` 再调 `style_eval score`。
-入口只在 debug 包（release 不编、main 清单不注册），debug 的 `assets/distribution.json` 关掉分发锁定，
-main 的保持不动；`verify_style_eval_emu.py` 钉死这些边界（precheck 第 100 步）。
+入口只在 debug 包（release 不编、main 清单不注册）。分发包必须带 main 里 `assets/distribution.json` 的内置地址/上报；
+评测要能自填本地网关，所以评测覆盖单独放 `app/src/eval/assets/distribution.json`（enabled=false），
+**只在 `EVAL_BUILD=1` 构建时**才并入 debug assets —— 默认 build 出的包仍是内置地址，可直接发布/日常装；
+`publish` 也会验 APK 内的分发配置，评测包/缺地址包会被拒收。`verify_style_eval_emu.py` / `verify_dist_embed.py`
+钉死这些边界（precheck 第 100 步 / 第 76 步）。
 
 - **模型**：分发包默认 `cn:deepseek-v4-flash` 当天上游限流严重（`14003 soft_rate`、每 2 次成功就 429 等 30s），
   完整 93 题改用同系列 `cn:deepseek-v4.1-flash` 跑完（93/93 成功、0 失败）；此前用 v4-flash 试跑 32 题趋势一致
@@ -361,9 +364,10 @@ AI 腔 0 条；93 题只有 2 行原样照抄样板；见过题（63.9）并不�
 - 产物在 `corpus/eval/runs/20261221-211152/`（已 gitignore）。
 
 ```
-bash tools/local-dev.sh build && HEADLESS=1 bash tools/local-dev.sh emu
+EVAL_BUILD=1 bash tools/local-dev.sh build && HEADLESS=1 bash tools/local-dev.sh emu   # 评测包（关分发锁定，不能 publish）
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 python tools/run_style_eval_emu.py --model cn:deepseek-v4.1-flash   # 先起 D:/wb2api 网关(7863)
+# 跑完评测要出分发包：不带 EVAL_BUILD 重新 build，再 python tools/app_version.py publish
 ```
 
 ### 开场白钩子库

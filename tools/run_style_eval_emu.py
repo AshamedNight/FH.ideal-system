@@ -7,7 +7,9 @@
     的上下文喂给 App 的真引擎（buildSystem / 清洗 / 禁忌重写 / 分条全都走真的）。
   - 电脑上用 Python 复刻提示词迟早和 App 分叉，测的就不是 App 了。
 
-依赖：模拟器已启动（bash tools/local-dev.sh emu）、debug 包已装好（含 EvalActivity）；
+依赖：模拟器已启动（bash tools/local-dev.sh emu）、**评测专用** debug 包已装好
+（`EVAL_BUILD=1 bash tools/local-dev.sh build`：只有它会并入 eval 的 distribution.json，
+关掉分发锁定好填本地网关；默认 build 保留内置地址，能直接发布/日常装）；
 模型接口与 Key 从 relay/relay.env 的 UPSTREAM_KEY 读（不落盘、不打印）。
 
 用法：
