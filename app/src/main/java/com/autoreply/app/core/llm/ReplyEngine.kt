@@ -1876,6 +1876,16 @@ class ReplyEngine(
             appendLine()
         }
 
+        // 场景模式（SceneMode）：和说话风格同一个尾巴、同一条理由 ——
+        // 调的是「这一轮要推到哪儿」，不是语气。同样只加一段目标与收尾，
+        // 不碰字数、不改人设事实；底线与禁语仍归 system 里的 never_say/boundaries 管。
+        val sceneHint = SceneMode.hintOf(config.sceneMode)
+        if (sceneHint.isNotEmpty()) {
+            appendLine("# 这一轮的场景（只定这一轮的目标与收尾，不改人设事实、字数上限和底线）")
+            appendLine(sceneHint)
+            appendLine()
+        }
+
         // 软钩子（非问号递球）：放 user 末尾紧贴最终指令之前，只在不提问且对方积极互动时启用，
         // 既不破坏 system 前缀缓存，也不变成每条追问的查户口。
         if (softHookMode in SOFT_HOOK_HINTS.indices) {

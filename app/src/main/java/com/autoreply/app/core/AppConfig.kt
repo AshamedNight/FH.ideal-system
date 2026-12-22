@@ -250,6 +250,16 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putString(KEY_TALK_STYLE, value).apply()
 
     /**
+     * 场景模式（「这一轮想干嘛」），取值见 [com.autoreply.app.core.llm.SceneMode.ALL]。
+     *
+     * 和 [talkStyle] 并列但分两轴：说话风格调**语气**，场景模式调**这一轮的目标与收尾**。
+     * 同样放 user 末尾、只对真模型生效；默认 "normal" = 不加任何指令，老行为不变。
+     */
+    var sceneMode: String
+        get() = sp.getString(KEY_SCENE_MODE, "normal") ?: "normal"
+        set(value) = sp.edit().putString(KEY_SCENE_MODE, value).apply()
+
+    /**
      * 精力锁：锁定后不再消耗、也不随时间恢复，永远等于 [energyLockedValue]。
      *
      * 用途很实际：连着测十几条时，程序自己的疲劳曲线会把后面全压住，
@@ -1047,6 +1057,7 @@ class AppConfig(context: Context) {
         private const val KEY_IME_EXPANDED = "ime_expanded"
         private const val KEY_IME_PAGE = "ime_page"
         private const val KEY_TALK_STYLE = "talk_style"
+        private const val KEY_SCENE_MODE = "scene_mode"
         private const val KEY_GREETINGS = "greeting_lines"
 
         /** 常用短语（输入法面板一键插入）。 */

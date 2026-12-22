@@ -17,6 +17,7 @@ import com.autoreply.app.core.diag.Diag
 import com.autoreply.app.core.diag.RunLog
 import org.json.JSONArray
 import org.json.JSONObject
+import com.autoreply.app.core.guard.BossDemoStore
 import com.autoreply.app.core.guard.BossSearchStore
 import com.autoreply.app.core.guard.ChatRiskGuard
 import com.autoreply.app.core.guard.GreetQuota
@@ -87,6 +88,15 @@ class CaptureService : AccessibilityService() {
          * 30 条 × 每条约 40 字 ≈ 1.2 KB，对 prompt 来说可以忽略。
          */
         private const val LOG_RING = 30
+
+        /** 顶栏「运行问题」多久算过期（毫秒）：过了就不挂在顶栏上，免得把旧问题当现在的。 */
+        private const val RUN_PROBLEM_FRESH_MS = 10 * 60_000L
+
+        /** 运行日志里算「问题」的开头（停下原因 / 被环境打断）：见 [runProblemNote]。 */
+        private val PROBLEM_PREFIXES = listOf(
+            "演示停下", "演示结束", "演示没有开始", "连点停止", "连点结束",
+            "这个平台读不到会话列表", "切到目标应用失败", "看不到目标界面", "请手动切到目标应用",
+        )
 
         /**
          * 窗口轨迹留几条。
@@ -332,6 +342,15 @@ class CaptureService : AccessibilityService() {
 
         /** 每打满 30 个招呼就退出搜索页，到消息页查 BOSS 回复、发固定一句、点换微信。 */
         private const val BOSS_SEARCH_REPLY_EVERY = 30
+
+        /**
+         * 重开演示接续上一场时，第一条招呼前额外等这么久（已经在打过的招呼里回查了若干秒，
+         * 再接着打也要给平台留出间隔）。
+         */
+        private const val BOSS_RESUME_NEXT_GREET_MS = 30_000L
+
+        /** 续跑接续时等用户切到 BOSS「消息」页的窗口（到点还不在就想别的办法，别死等）。 */
+        private const val BOSS_RESUME_WAIT_MS = 20_000L
 
         /** 退出搜索页 / 消息列表 ↔ 会话来回的连续步数上限（认不出页面时别原地空转）。 */
         private const val BOSS_SEARCH_REPLY_NAV_MAX = 10
@@ -685,6 +704,51 @@ class CaptureService : AccessibilityService() {
      */
     fun noteHistory(limit: Int = LOG_RING): List<String> =
         synchronized(this) { autoLog.take(limit) }
+
+    /**
+     * 给输入法顶栏的「运行问题」一行（2026-12-22 用户需求：卡住后不用回 App 看日志）。
+     *
+     * 判据是**这一场最近的一条问题**，从新往旧找：
+     *  - 停下原因：以「演示停下」「演示结束」「演示没有开始」「连点停止」「连点结束」
+     *    「这个平台读不到会话列表」开头（实际行是 `[HH:mm:ss] xxx`，去掉时间戳后比）；
+     *  - 卡住告警 / 兜底：「已经 N 秒没有任何动作」「上一步超时」「看不到目标界面」「请手动切到目标应用」；
+     *  - 被环境打断的提示：「切到目标应用失败」「系统把目标 App 顶下去了」。
+     * 只在**这一场还在跑或刚停**时才返回（[autoLog] 时间戳不超过 [RUN_PROBLEM_FRESH_MS]），
+     * 否则会把昨天的旧问题一直挂在顶栏上。
+     *
+     * 返回的是一行短文案（前缀「⚠ 」），说不下就截断；没有 = 空串。
+     * **不读盘**（只用内存环），不会被 IO 卡住；输入法每 1.5 秒调一次，成本可忽略。
+     */
+    fun runProblemNote(nowMs: Long = System.currentTimeMillis()): String {
+        val ring = synchronized(this) { autoLog.toList() }
+        for (line in ring) {
+            if (!isProblemLine(line)) continue
+            val ts = lineStampMs(line) ?: continue
+            if (nowMs - ts > RUN_PROBLEM_FRESH_MS) return ""
+            val body = line.substringAfter("] ", line).replace("\n", " ").trim()
+            return "⚠ " + body.take(60)
+        }
+        return ""
+    }
+
+    /** 这一行是不是「运行问题」（停下原因 / 卡住告警 / 被环境打断）。 */
+    private fun isProblemLine(line: String): Boolean {
+        val body = line.substringAfter("] ", line)
+        if (PROBLEM_PREFIXES.any { body.startsWith(it) }) return true
+        if (body.startsWith("已经 ") && body.contains("没有任何动作")) return true
+        return body.contains("上一步超时")
+    }
+
+    /** 日志行开头的 `[HH:mm:ss]` → 今天的毫秒时刻；没有/解析不了 → null。 */
+    private fun lineStampMs(line: String): Long? {
+        val m = Regex("^\\[(\\d{2}):(\\d{2}):(\\d{2})]").find(line) ?: return null
+        val c = java.util.Calendar.getInstance()
+        c.set(java.util.Calendar.HOUR_OF_DAY, m.groupValues[1].toInt())
+        c.set(java.util.Calendar.MINUTE, m.groupValues[2].toInt())
+        c.set(java.util.Calendar.SECOND, m.groupValues[3].toInt())
+        c.set(java.util.Calendar.MILLISECOND, 0)
+        return c.timeInMillis
+    }
 
     /**
      * 记一次窗口切换（**不论是不是目标平台**）。
@@ -1760,6 +1824,24 @@ class CaptureService : AccessibilityService() {
     /** 本场按钮文案不认识/详情页没按钮的岗位：只在本次演示跳过，不写进永久去重账本。 */
     private val bossSearchSkipKeys = HashSet<String>()
     private var bossSearchStoreRef: BossSearchStore? = null
+    /** 场次续跑账本（[BossDemoStore]）：上次打到哪、哪些招呼没回查，重开演示接着跑。 */
+    private var bossDemoStoreRef: BossDemoStore? = null
+    /** 本场演示标识（落盘账本用；每次 startDemo 换一个）。 */
+    private var demoSessionId = ""
+    private var demoSessionSeq = 0
+    /** 续跑接续时：是不是在等用户手动切到 BOSS「消息」页（窗口到点前不硬点）。 */
+    private var bossResumePending = false
+    private var bossResumeWindowUntil = 0L
+    /** 这次接续已经喊过几遍「请切到消息页」（只喊一次，别刷屏）。 */
+    private var bossResumeToldCount = 0
+    /**
+     * 本场已经回查过几次「打过招呼的消息」（含**中途卡住后重开**的接续）。
+     *
+     * 和 [bossSearchGreeted] 一起做收工判断：中途卡住时已打 17 个、一个都没查过，
+     * 重开演示会先把这 17 个的回复回查一遍再收工，不会被「已打 17 个」卡在
+     * 「已到本场上限」那条路上 —— 那条路只在真的打到上限、且都查过回复时才停。
+     */
+    private var bossResumeChecked = 0
 
     // ---- 58 同城「搜索并投递」状态（只在演示里跑；每个 tick 重新看屏幕是什么） ----
     //
@@ -2292,7 +2374,9 @@ class CaptureService : AccessibilityService() {
                 wubaSearchPlannedFor(cfg, it.pkg)) &&
                 !it.clipboardPreferred && !it.readFallback &&
                 // 每日 50 硬上限：今天已打满的 BOSS / 58 不再算可用平台（另一个没满仍可跑）。
-                !GreetQuota.exhausted(this, it.pkg) &&
+                // 例外：BOSS 今天打满但还有招呼没回查 → 重开演示只回消息页看回复，放它进来。
+                (!GreetQuota.exhausted(this, it.pkg) ||
+                    (it.pkg == GreetQuota.BOSS_PKG && bossPendingResume(cfg))) &&
                 // 交友/聊赚平台单日硬上限（欢友/同城 40，其余交友 60；演练豁免）。
                 (cfg.drillMode || !ChatRiskGuard.exhausted(this, it.pkg))
         }
@@ -2350,7 +2434,10 @@ class CaptureService : AccessibilityService() {
         val pkg = profile.pkg
         val name = profile.label.ifEmpty { pkg }
         // 每日 50 硬上限：BOSS / 58 今天已打满 → 直接说清什么时候刷新、今天不能再跑什么。
-        if (GreetQuota.isQuotaPkg(pkg) && GreetQuota.exhausted(this, pkg)) {
+        // 例外：BOSS 今天打满 50 个但还有招呼没回查（上次卡住/手动停的）—— 重开演示
+        // 只是回消息页看回复，不再点「立即沟通」，不耗额度也确实有用，放它进来。
+        val bossPendingReplies = pkg == GreetQuota.BOSS_PKG && bossPendingResume(cfg)
+        if (GreetQuota.isQuotaPkg(pkg) && GreetQuota.exhausted(this, pkg) && !bossPendingReplies) {
             return "$name：今天已打招呼 ${GreetQuota.used(this, pkg)}/${GreetQuota.DAILY_LIMIT} 个" +
                 "（${GreetQuota.resetHint()}刷新）—— 今天禁止再运行全自动/半自动"
         }
@@ -2416,6 +2503,8 @@ class CaptureService : AccessibilityService() {
         if (batchActive) stopBatch("切到演示模式，先停掉连点")
 
         demoActive = true
+        // 本场标识：落盘账本用它区分「上一场的进度」和「这一场新打的」
+        demoSessionId = System.currentTimeMillis().toString(36) + "-" + (++demoSessionSeq)
         demoSent = 0
         demoLimit = limit.coerceIn(1, 200)
         demoDeadline = SystemClock.elapsedRealtime() + cfg.demoMaxMinutes * 60_000L
@@ -2443,6 +2532,11 @@ class CaptureService : AccessibilityService() {
         demoCoolPollMs = DEMO_COOL_FIRST_MS
         bossSearchReset()
         wubaSearchReset()
+        // 上一场打到一半卡住/停下：重开演示**先把没回查的招呼查完**
+        // （用户 2026-12-22：不能重新来一轮 30 个招呼）。恢复点在 bossSearchGreeted
+        // 和 bossReplyPhase 上，bossSearchStep 第一拍就会走查回复。
+        val resumeNote = bossResumeFromStore(cfg)
+        if (resumeNote.isNotEmpty()) logAuto(resumeNote)
 
         // 复用连点的心跳：batchActive 一开，batchStep 就是唯一的主循环。
         batchActive = true
@@ -3725,10 +3819,100 @@ class CaptureService : AccessibilityService() {
         bossSearchBusyUntil = 0L
         bossSearchDetailTries = 0
         bossSearchSkipKeys.clear()
+        bossResumeChecked = 0
+        bossResumePending = false
+        bossResumeWindowUntil = 0L
+        bossResumeToldCount = 0
     }
 
     private fun bossSearchStore(): BossSearchStore =
         bossSearchStoreRef ?: BossSearchStore(this).also { bossSearchStoreRef = it }
+
+    private fun bossDemoStore(): BossDemoStore =
+        bossDemoStoreRef ?: BossDemoStore(this).also { bossDemoStoreRef = it }
+
+    /**
+     * 把本场 BOSS 进度落盘（只在已经打过招呼之后写）。
+     *
+     * 写的是「这一场打到哪」：`bossSearchGreeted` / `bossReplyCheckedGreeted` /
+     * `bossReplyGreetedTitles` / `bossReplyDoneKeys` / 当前查回复阶段。停在哪都存，
+     * 用户重开演示时 [bossResumeFromStore] 才能接着跑，而不是从第 1 个岗位重来。
+     */
+    private fun bossPersistProgress() {
+        if (bossSearchGreeted <= 0) return
+        runCatching {
+            bossDemoStore().save(
+                greeted = bossSearchGreeted,
+                checked = bossReplyCheckedGreeted + bossResumeChecked,
+                phase = bossReplyPhase,
+                titles = bossReplyGreetedTitles.toList(),
+                doneKeys = bossReplyDoneKeys.toList(),
+                session = demoSessionId,
+            )
+        }
+    }
+
+    /**
+     * 重开演示时把上一场的进度接回来；返回一行给日志的说明（没接上 = 空串）。
+     *
+     * 两种情形：
+     *  1. 上一场是**打到一半卡住/手动停的** → 优先回消息页，把打过招呼、还没
+     *     查过回复的会话查一遍（用户 2026-12-22 的原话：「不能继续回复已经打过
+     *     招呼的消息」）；查完如果没到本场上限，再接着往下打，已打数不清零。
+     *  2. 上一场**已经收工**（打满上限且查过回复）→ 不再去消息页转一圈，直接重新
+     *     从搜索结果页开始（这是上一场真打完的，不算「卡住」）。
+     *
+     * 不恢复关键词下标/卡片位置 —— 那些依赖屏幕当前停在哪，重开时页面可能早变了。
+     */
+    private fun bossResumeFromStore(cfg: AppConfig): String {
+        if (!bossSearchPlanned(cfg)) return ""
+        val p = bossDemoStore().load() ?: return ""
+        if (p.greeted <= 0) return ""
+        bossSearchGreeted = p.greeted
+        bossReplyGreetedTitles.addAll(p.titles.take(BossDemoStore.MAX_TITLES))
+        val left = (p.greeted - p.checked).coerceAtLeast(0)
+        bossReplyCheckedGreeted = p.checked
+        bossResumeChecked = 0
+        // 查回复的跑法一律从干净状态开始（doneKeys 也清 —— 账本里留下的该是
+        // 「打完招呼、还没回查」这一批，上次查回复查完才落盘的 doneKeys 不该阻止这次再查）
+        bossReplyDoneKeys.clear()
+        bossReplyTries = 0
+        bossReplyWaitStep = 0
+        bossReplyPeer = ""
+        bossReplyLine = ""
+        bossReplyAllTabTapped = false
+        bossReplyScrolls = 0
+        bossReplyLastScrollSig = ""
+        bossReplyAtBottom = false
+        bossReplyReclicked = false
+        // 已经打过招呼的间隔：重开演示不用等 60~150 秒的第一拍
+        bossSearchNextGreetAt = 0L
+        bossSearchBusyUntil = 0L
+        val fullAndChecked = p.greeted >= demoLimit && p.checked >= p.greeted
+        if (fullAndChecked) {
+            // 上一场已经打满并查完：不让收工判断再进消息页，直接重新从搜索结果页开始
+            bossReplyPhase = BOSS_REPLY_PHASE_OFF
+            bossResumePending = false
+            bossPersistProgress()
+            return "演示：BOSS 接续上一场 —— 上一场已打满 $bossSearchGreeted 个且查过回复，这次重新从搜索结果页开始"
+        }
+        bossReplyPhase = if (left > 0) BOSS_REPLY_PHASE_LEAVE_SEARCH else BOSS_REPLY_PHASE_OFF
+        bossResumePending = left > 0
+        bossResumeWindowUntil = SystemClock.elapsedRealtime() + BOSS_RESUME_WAIT_MS
+        bossPersistProgress()
+        return "演示：BOSS 接续上一场 —— 已打过招呼 $bossSearchGreeted 个，" +
+            "还有 $left 个没回查回复；先回消息页把已经打过招呼的消息看一遍" +
+            "（再接着打，到本场上限 $demoLimit 个为止，不会从头重来）"
+    }
+
+    /**
+     * 今天 BOSS 还有「打过招呼但没回查过回复」的账（[BossDemoStore] 里 greeted > checked）。
+     * 用于放行「今天已打满 50 个但还没回查」时重开演示（只回查、不再点招呼）。
+     */
+    private fun bossPendingResume(cfg: AppConfig): Boolean {
+        if (!bossSearchPlanned(cfg)) return false
+        return bossDemoStore().leftToday() > 0
+    }
 
     /** 排下一拍：登记到 demoRestTask（「停止」撤得掉，心跳知道这是计划内的等待）。 */
     private fun scheduleBossSearch(delayMs: Long) {
@@ -3768,6 +3952,35 @@ class CaptureService : AccessibilityService() {
         val every = BOSS_SEARCH_REPLY_EVERY
         val next = minOf((greeted / every + 1) * every, limit)
         return (next - greeted).coerceAtLeast(0)
+    }
+
+    /** 本场已确认回查过的招呼数（收工前判断「还有没有没查过的新招呼」用，和 `bossReplyCheckedGreeted` 同单位）。 */
+    private fun bossReplyCheckedCount(): Int = maxOf(bossReplyCheckedGreeted, bossResumeChecked)
+
+    /**
+     * 当前是不是在等**用户手动**把 BOSS 切到「消息」页（续跑接续时用）。
+     *
+     * 场景：上次演示在搜索页卡住/被手动停掉，用户把 App 留在了搜索页或别的页面。
+     * 重开演示时我们不清 BOSS 已打数，直接进查回复阶段；但如果用户此刻不在消息页
+     * 附近（比如停在别的 App），`bossSearchReplyNavStep` 找消息 tab / 返回键可能点不动。
+     * 这里给一个短窗口：窗口内等用户自己切到消息页，切到了就照常查；
+     * 窗口过了还不在 → 停掉并说清楚（不硬点、不假装查完了）。
+     */
+    private fun bossResumeWaitForMessages(profile: PlatformProfile): Boolean {
+        if (bossReplyPhase != BOSS_REPLY_PHASE_LEAVE_SEARCH) return false
+        if (!bossResumePending) return false
+        val root = targetRoot() ?: return false
+        if (NodeQuery.messageListPage(root, profile)) {
+            bossResumePending = false
+            return false
+        }
+        // 还在窗口内：排一拍再看（等一下用户手动切页）
+        if (SystemClock.elapsedRealtime() < bossResumeWindowUntil) {
+            scheduleBossSearch(1_500L)
+            return true
+        }
+        bossResumePending = false
+        return false
     }
 
     /**
@@ -3842,7 +4055,12 @@ class CaptureService : AccessibilityService() {
      * 返回 true = 已排进查回复（这一拍不要 stopDemo）。
      */
     private fun bossSearchCheckBeforeStop(why: String): Boolean {
-        if (bossSearchGreeted <= 0 || bossSearchGreeted <= bossReplyCheckedGreeted) return false
+        // 本场已确认回查过的招呼 = 本轮查回复结束时记下的 + 中途卡住重开时接续查过的。
+        // 用 max 而不是相加：重开时 bossReplyCheckedGreeted 已从账本恢复成 p.checked，
+        // 两边是同一份账，相加会翻倍、把「还没查」误判成「查过了」。
+        if (bossSearchGreeted <= 0 || bossSearchGreeted <= maxOf(bossReplyCheckedGreeted, bossResumeChecked)) {
+            return false
+        }
         bossReplyPhase = BOSS_REPLY_PHASE_LEAVE_SEARCH
         bossReplyTries = 0
         bossReplyDoneKeys.clear()
@@ -3851,6 +4069,7 @@ class CaptureService : AccessibilityService() {
         bossReplyLastScrollSig = ""
         bossReplyAtBottom = false
         bossReplyReclicked = false
+        bossPersistProgress()
         logAuto(
             "演示：BOSS 搜索 —— $why，收工前先回消息页查一遍已打过招呼的消息" +
                 "（共 $bossSearchGreeted 个）"
@@ -3870,6 +4089,8 @@ class CaptureService : AccessibilityService() {
         // 0) 查回复流程（每 30 个招呼触发一次）：排在 demoLimit 停止之前 ——
         //    第 30 个刚好是上限时，也要先把消息页的回复查完再收工。
         if (bossReplyPhase != BOSS_REPLY_PHASE_OFF) {
+            // 接续重开时可能在别的页面：先等用户切到「消息」页（窗口内不硬点返回键）
+            if (bossResumeWaitForMessages(profile)) return
             bossSearchReplyStep(root, profile, cfg)
             return
         }
@@ -3886,6 +4107,9 @@ class CaptureService : AccessibilityService() {
             // 收工前把还没查过回复的招呼先查一遍（正常在点最后一个时已进查回复阶段，
             // 这里兜住计数被别的路径改动/上一轮查完又打过招呼的情况）。
             if (bossSearchCheckBeforeStop(why)) return
+            // 打到上限 + 都查过了，才是「本场收工」：清掉续跑账本，下一场重新计。
+            // 走到这里说明确实没活可干了，不清的话下次重开演示会以为还有招呼要回查。
+            bossDemoStore().clear()
             if (switchToQuotaPeer(profile.pkg, why)) return
             stopDemo("演示结束：BOSS 搜索$why（本场已打招呼 $bossSearchGreeted 个）")
             return
@@ -3896,6 +4120,7 @@ class CaptureService : AccessibilityService() {
             // 否则上限 > 招呼数时永远不回消息页。
             val why = "${keywords.size} 个关键词都处理完了（本场已打招呼 $bossSearchGreeted 个）"
             if (bossSearchCheckBeforeStop(why)) return
+            bossDemoStore().clear()
             if (switchToQuotaPeer(profile.pkg, why)) return
             stopDemo("演示结束：BOSS 搜索的 $why，上限 $demoLimit")
             return
@@ -4257,6 +4482,8 @@ class CaptureService : AccessibilityService() {
                 bossSearchMarkDone()
                 // 每日 50 硬上限账本：点出去成功才记（跳过/按钮认不出不记），跨重启/跨场次累计。
                 GreetQuota.record(this, profile.pkg)
+                // 场次进度落盘：卡住后重开演示，要接着回查这些已经打过招呼的消息。
+                bossPersistProgress()
                 // 打过招呼 = 确实发出了一条：让心跳的 sent / idleSec 跟着动。
                 // 不记的话后台检测页会把正在跑 BOSS 搜索演示的设备标成「卡住 · 本次已发 0」
                 // （2026-12-16 实测 #03 OPPO：demo=true、idleSec 一路涨到 14 小时）。
@@ -4290,6 +4517,8 @@ class CaptureService : AccessibilityService() {
                     bossReplyLastScrollSig = ""
                     bossReplyAtBottom = false
                     bossReplyReclicked = false
+                    // 进查回复的这一刻把阶段也落盘：卡在查回复中间时，重开能接着查
+                    bossPersistProgress()
                     logAuto(
                         "演示：BOSS 搜索 —— 已打满 $bossSearchGreeted 个招呼，" +
                             "按节奏退出搜索页去消息页看有没有 BOSS 回复"
@@ -4346,9 +4575,26 @@ class CaptureService : AccessibilityService() {
         if (NodeQuery.messageListPage(root, profile)) {
             bossReplyPhase = BOSS_REPLY_PHASE_LIST
             bossReplyTries = 0
+            bossResumePending = false
+            bossPersistProgress()
             logAuto("演示：BOSS 回复检查 —— 已到消息页，看看有没有 BOSS 回复")
             scheduleBossSearch(1_200L)
             return
+        }
+        // 接续重开且用户此刻不在消息页：先喊一声，把窗口留给用户手动切过去。
+        // 窗口内不硬点「消息」tab / 返回键（用户可能停在别的 App，或停在结果页被
+        // 返回键弹进奇奇怪怪的页）；窗口一过才走下面的常规导航。
+        if (bossResumePending) {
+            if (bossResumeWaitForMessages(profile)) {
+                if (bossResumeToldCount == 0) {
+                    bossResumeToldCount++
+                    logAuto(
+                        "演示：BOSS 接续 —— 请先切到 BOSS 的「消息」页：" +
+                            "$BOSS_RESUME_WAIT_MS/1000 秒内会自动接着查已经打过招呼的回复"
+                    )
+                }
+                return
+            }
         }
         val tab = NodeQuery.messageTabNode(root, profile)
         if (tab != null) {
@@ -4453,15 +4699,18 @@ class CaptureService : AccessibilityService() {
             // 「点开后没进到聊天页」（2026-12-22 用户真机截图）。
             if (!clickListRow(row.node)) {
                 bossReplyDoneKeys.add(row.key)
+                bossPersistProgress()
                 logAuto("演示：BOSS 回复检查 —— 会话「${row.name}」点不开，跳过")
                 continue
             }
             bossReplyDoneKeys.add(row.key)
+            bossPersistProgress()
             logAuto(
                 "演示：BOSS 回复检查 —— 点开带红点的「${row.name}」" +
                     "（${row.position}）看有没有回复"
             )
             bossReplyPhase = BOSS_REPLY_PHASE_CHAT
+            bossPersistProgress()
             scheduleBossSearch(1_800L)
             return
         }
@@ -4506,7 +4755,11 @@ class CaptureService : AccessibilityService() {
         // 截断符不能当字面去比，否则这一行永远对不上本场招呼过的岗位。
         val titlePart = position.substringAfter('|').trim()
             .replace("...", "").replace("…", "").trim()
-        return bossReplyGreetedTitles.any { t ->
+        // 除了内存里这一场的标题，还要认**上次落到账本里的**：
+        // 卡住后重开演示接续时，`bossReplyGreetedTitles` 从 [BossDemoStore] 恢复，
+        // 不认账本的话「接着回复已经打过招呼的消息」在第一行就匹配不上。
+        val titles = bossReplyGreetedTitles + bossDemoStore().load()?.titles.orEmpty()
+        return titles.any { t ->
             val raw = t.trim()
             if (raw.length < 2) return@any false
             val title = raw.replace("...", "").replace("…", "").trim()
@@ -4783,6 +5036,7 @@ class CaptureService : AccessibilityService() {
     private fun bossSearchReplyLeaveChat() {
         bossReplyPhase = BOSS_REPLY_PHASE_BACK
         bossReplyTries = 0
+        bossPersistProgress()
         scheduleBossSearch(1_000L)
     }
 
@@ -4826,6 +5080,7 @@ class CaptureService : AccessibilityService() {
     /** 这一轮回复查完了：切回「职位」页，继续原来的搜索/打招呼流程。 */
     private fun bossSearchReplyFinish(root: AccessibilityNodeInfo, profile: PlatformProfile) {
         bossReplyPhase = BOSS_REPLY_PHASE_OFF
+        bossResumePending = false
         bossReplyWaitStep = 0
         bossReplyPeer = ""
         bossReplyLine = ""
@@ -4833,6 +5088,9 @@ class CaptureService : AccessibilityService() {
         bossReplyDoneKeys.clear()
         // 这一轮已经查到的招呼数：收工前判断「还有没有没查过的新招呼」就靠它
         bossReplyCheckedGreeted = bossSearchGreeted
+        bossResumeChecked = 0
+        // 这一轮查完的进度落盘：重开演示时不会把「已经查过的招呼」再查一遍
+        bossPersistProgress()
         bossReplyAllTabTapped = false
         bossReplyScrolls = 0
         bossReplyLastScrollSig = ""

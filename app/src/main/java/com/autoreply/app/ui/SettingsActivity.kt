@@ -22,6 +22,7 @@ import com.autoreply.app.core.Feature
 import com.autoreply.app.core.diag.Diag
 import com.autoreply.app.core.diag.RunLog
 import com.autoreply.app.core.llm.GreetingHooks
+import com.autoreply.app.core.llm.SceneMode
 import com.autoreply.app.core.llm.TalkStyle
 import com.autoreply.app.core.log.ChatLogStore
 import com.autoreply.app.core.persona.PersonaLoader
@@ -705,6 +706,37 @@ class SettingsActivity : Activity() {
             (styleGroup.getChildAt(0) as? RadioButton)?.isChecked = true
         }
         adv.addView(styleGroup)
+
+        adv.addView(section("场景模式"))
+        adv.addView(
+            note(
+                "管「这一轮想让对话走到哪」，和说话风格（管语气）是两件事，可以叠着用。\n" +
+                    "选项来自一张表（SceneMode），加场景不用改这里；「日常」等于不加任何指令。\n" +
+                    "只改这一轮的收尾方式，不改人设事实、长度和底线；演练模式下不生效。"
+            )
+        )
+        val sceneGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        SceneMode.ALL.forEach { item ->
+            val rb = RadioButton(this).apply {
+                text = item.label
+                textSize = 11f
+                setTextColor(getColor(R.color.ink))
+                setPadding(0, dp(6), dp(6), dp(6))
+                id = View.generateViewId()
+                tag = item.id
+                isChecked = config.sceneMode == item.id
+            }
+            sceneGroup.addView(rb)
+        }
+        sceneGroup.setOnCheckedChangeListener { group, checkedId ->
+            val rb = group.findViewById<RadioButton>(checkedId)
+            (rb?.tag as? String)?.let { config.sceneMode = it }
+        }
+        // 值认不出来（手改过配置）时，把默认场景选上，让界面和实际生效的一致
+        if (sceneGroup.checkedRadioButtonId == -1 && sceneGroup.childCount > 0) {
+            (sceneGroup.getChildAt(0) as? RadioButton)?.isChecked = true
+        }
+        adv.addView(sceneGroup)
 
         adv.addView(section("精力"))
         adv.addView(

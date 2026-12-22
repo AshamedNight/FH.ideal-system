@@ -113,3 +113,66 @@ if fails:
         print("  -", f)
     sys.exit(1)
 print("全部通过。")
+
+# ── 7. 场景模式（SceneMode）─────────────────────────────────────
+# 和 TalkStyle 同一套契约、同一个注入尾巴：改一处没改另一处（表/配置/引擎/面板）
+# 都能在这里抓出来，而不是等 CI 编译或真机体感。
+SCENE_KT = ROOT / "app/src/main/java/com/autoreply/app/core/llm/SceneMode.kt"
+SETTINGS_KT = ROOT / "app/src/main/java/com/autoreply/app/ui/SettingsActivity.kt"
+
+print("\n【7】场景模式（SceneMode）")
+scene_src = read(SCENE_KT)
+scene_items = re.findall(
+    r'Item\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*(?:""|"((?:[^"\\]|\\.)*)")\s*,?\s*\)',
+    scene_src,
+)
+print(f"  从 SceneMode.kt 读出 {len(scene_items)} 个场景")
+check("至少 3 个场景（加场景不用改代码）", len(scene_items) >= 3, f"实际 {len(scene_items)}")
+check("id 不重复", len({i[0] for i in scene_items}) == len(scene_items))
+check("label 不重复", len({i[1] for i in scene_items}) == len(scene_items))
+check("label 不超过 3 字（面板一行 6 格，长了会挤）", all(len(l) <= 3 for _, l, _ in scene_items))
+
+s_default = re.search(r'const val DEFAULT_ID = "([^"]+)"', scene_src)
+expect("SceneMode 有 DEFAULT_ID", s_default is not None, True)
+if s_default:
+    expect("DEFAULT_ID 在表里", any(i[0] == s_default.group(1) for i in scene_items), True)
+    expect("DEFAULT_ID 是表里第一个（byId 的回落就是取 [0]）", scene_items[0][0], s_default.group(1))
+    s_cfg = re.search(r'getString\(KEY_SCENE_MODE, "([^"]*)"\)', read(CONFIG_KT))
+    expect("AppConfig 读到了 sceneMode 默认值", s_cfg is not None, True)
+    if s_cfg:
+        expect("AppConfig.sceneMode 默认值与 SceneMode.DEFAULT_ID 一致", s_cfg.group(1), s_default.group(1))
+
+if scene_items:
+    s_natural = [i for i in scene_items if i[0] == (s_default.group(1) if s_default else "")][0]
+    expect("默认场景的 hint 为空（不加指令＝保持原样）", s_natural[2], "")
+    for sid, label, hint in scene_items:
+        if sid == s_natural[0]:
+            continue
+        check(f"  {label} 的 hint 非空", hint.strip() != "")
+        check(f"  {label} 的 hint 不超过 80 字（每轮随 user 发一次）", len(hint) <= 80, f"实际 {len(hint)}")
+        bad = [w for w in ("不超过", "字以内", "最多", "字数") if w in hint]
+        check(f"  {label} 不插手长度约束", not bad, f"含 {bad}" if bad else "")
+
+# 注入点：SceneMode 必须和 TalkStyle 在同一个 user 尾巴里，且在它之后（顺序稳定）。
+i_scene = eng.find("SceneMode.hintOf(")
+check("ReplyEngine 引用了 SceneMode.hintOf", i_scene > 0)
+check("有「sceneHint 为空就不加」的判断", "if (sceneHint.isNotEmpty())" in eng)
+if i_scene > 0 and i_style > 0 and i_usr > 0:
+    check("也在 buildUser 里（不污染 system 前缀缓存）", i_scene > i_usr)
+    check("排在 TalkStyle 之后（两个尾巴顺序固定，不互相盖）", i_scene > i_style)
+
+# 面板 / 设置页都按 SceneMode.ALL 生成，不写死场景名。
+# 注意「自动时段」这类显式写死的非场景 chip 不在表里，不会被误判 ——
+# 只把**表里每个场景的 label** 当作"不该在 chip() 里写死"的检查对象。
+check("面板按 SceneMode.ALL 生成（加场景不用改面板）", "SceneMode.ALL.map" in ime)
+check("设置页按 SceneMode.ALL 生成", "SceneMode.ALL.forEach" in read(SETTINGS_KT))
+check("没有写死场景名（写死就会和表脱节）",
+      not any(f'chip("{l}"' in ime for _, l, _ in scene_items))
+
+print()
+if fails:
+    print(f"✗ 场景模式 {len(fails)} 项不通过：")
+    for f in fails:
+        print("  -", f)
+    sys.exit(1)
+print("场景模式判据全部通过。")

@@ -475,9 +475,10 @@ check("rows.isEmpty()" in lst and "BOSS_SEARCH_REPLY_LIST_WAIT_MAX" in lst
 check("bossReplyWaitStep = 0" in lst and "BOSS_REPLY_PHASE_CHAT" in lst
       and "NodeQuery.messageListPage" in lst,
       "点开会话进会话阶段；不在消息页时回导航")
-cmg = fn_body(cap, "convMatchesGreeted", 700)
-check("bossReplyGreetedTitles.any" in cmg and "substringAfter('|')" in cmg,
-      "会话行按职位名匹配打过招呼的岗位（不碰历史无关会话）")
+cmg = fn_body(cap, "convMatchesGreeted", 900)
+check("bossReplyGreetedTitles" in cmg and "bossDemoStore().load()" in cmg
+      and "substringAfter('|')" in cmg,
+      "会话行按职位名匹配打过招呼的岗位（不碰历史无关会话；接续时也认账本里的岗位名）")
 chat = fn_body(cap, "bossSearchReplyChatStep", 1800)
 check("NodeQuery.hasComposer(root, profile)" in chat,
       "会话阶段先确认真的在聊天页")
@@ -559,12 +560,12 @@ check('bossSearchCheckBeforeStop(why)' in step
       and "${keywords.size} 个关键词都处理完了" in step,
       "打满上限 / 关键词全搜完两条收工路径都先走 bossSearchCheckBeforeStop")
 cbs = fn_body(cap, "bossSearchCheckBeforeStop", 1600)
-check("bossSearchGreeted <= bossReplyCheckedGreeted" in cbs
+check("bossSearchGreeted <= maxOf(bossReplyCheckedGreeted, bossResumeChecked)" in cbs
       and "BOSS_REPLY_PHASE_LEAVE_SEARCH" in cbs
       and "bossReplyDoneKeys.clear()" in cbs
       and "bossReplyAllTabTapped = false" in cbs
       and "scheduleBossSearch(1_200L)" in cbs and "return true" in cbs,
-      "收工前还有没查过回复的招呼就进查回复阶段（不是直接 stopDemo）")
+      "收工前还有没查过回复的招呼就进查回复阶段（不是直接 stopDemo；接续重开时也算回查过）")
 check("bossReplyCheckedGreeted = bossSearchGreeted" in fin,
       "查回复结束记下已查过的招呼数（否则收工时反复进查回复或永远不进）")
 lst2 = fn_body(cap, "bossSearchReplyListStep", 4500)

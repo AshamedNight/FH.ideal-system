@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.widget.LinearLayout
 import com.autoreply.app.R
 import com.autoreply.app.core.AppConfig
+import com.autoreply.app.core.llm.SceneMode
 import com.autoreply.app.core.llm.TalkStyle
 import com.autoreply.app.core.llm.TopicBank
 import com.autoreply.app.core.persona.PersonaPresets
@@ -40,6 +41,28 @@ import com.autoreply.app.core.persona.PersonaPresets
 class AutoReplyImeService : InputMethodService() {
 
     private var statusView: TextView? = null
+
+    /** 最近一次 [setStatus] 的文案（= 面板把手行的瞬时状态）。 */
+    private var lastStatus = ""
+    /** 上次刷到把手行上的运行问题（避免每 1.5 秒都 setText 一遍）。 */
+    private var lastRunProblem = ""
+    /** 面板是否处于展开态（收起时把手行只显示「AutoReply 输入」）。 */
+    private var panelExpanded = false
+
+    /**
+     * 顶栏轮询：每 1.5 秒读一次读屏服务那边的运行告警 [CaptureService.runProblemNote]。
+     *
+     * 用户 2026-12-22：卡住之后要切回 App 看日志才知道为什么停 ——
+     * 把「最近一条运行问题（停下的原因 / 卡在哪一步）」挪到输入法展开面板的左边，
+     * 停在聊天/招聘 App 里就能看到。只在有内容时**顶到**把手行上；清了就还原成
+     * 最后一次 setStatus 的文案（没有就回到默认标题）。
+     */
+    private val runProblemTick = object : Runnable {
+        override fun run() {
+            refreshRunProblem()
+            mainHandler.postDelayed(this, RUN_PROBLEM_POLL_MS)
+        }
+    }
 
     /**
      * 上一次**我们自己**写进输入框的那段话。
@@ -128,6 +151,10 @@ class AutoReplyImeService : InputMethodService() {
                 imeClipListenerOn = true
             }
         }
+        // 顶栏运行问题轮询：输入法进程活着期间一直跑（没绑定输入框也要能显示，
+        // 因为用户是停在聊天/招聘 App 里等结果，不会切回 App 看日志）
+        mainHandler.removeCallbacks(runProblemTick)
+        mainHandler.postDelayed(runProblemTick, RUN_PROBLEM_POLL_MS)
     }
 
     override fun onDestroy() {
@@ -138,6 +165,7 @@ class AutoReplyImeService : InputMethodService() {
             runCatching { cm?.removePrimaryClipChangedListener(imeClipListener) }
             imeClipListenerOn = false
         }
+        mainHandler.removeCallbacks(runProblemTick)
         runCatching { recognizer?.destroy() }
         recognizer = null
         instance = null
@@ -209,6 +237,9 @@ class AutoReplyImeService : InputMethodService() {
         // **临时折叠**（见 [collapseForRead]）：读上下文的时候面板要收起来，
         // 但用户自己选的"展开"没变 —— 读完会立刻恢复，界面上看不出动过。
         val expanded = cfg.imePanelExpanded && !tempCollapsed
+        // 打开/收起面板各记一拍，供 [runProblemTick] 判断把手行的形态
+        panelExpanded = expanded
+        lastRunProblem = ""
         // 每次重建都重新收集第 2 页的可选项，否则会给已经不在界面上的旧 View 着色
         chips.clear()
         chipOn.clear()
@@ -510,6 +541,13 @@ class AutoReplyImeService : InputMethodService() {
                 // 风格是 5 个，数量由 TalkStyle.ALL 决定 —— 不写死，加一种风格不用改这里
                 rowOf(TalkStyle.ALL.map { s ->
                     chip(s.label, { cfg.talkStyle == s.id }) { cfg.talkStyle = s.id }
+                }).apply { setPadding(0, dp(8), 0, 0) }
+            )
+            addView(
+                // 场景是 6 个：管「这一轮想让对话走到哪」，和上一行说话风格（管语气）是两件事。
+                // 同样按 SceneMode.ALL 生成 —— 加场景不用改面板。
+                rowOf(SceneMode.ALL.map { s ->
+                    chip(s.label, { cfg.sceneMode == s.id }) { cfg.sceneMode = s.id }
                 }).apply { setPadding(0, dp(8), 0, 0) }
             )
             addView(
@@ -948,7 +986,36 @@ class AutoReplyImeService : InputMethodService() {
     }
 
     private fun setStatus(s: String) {
-        statusView?.text = s
+        lastStatus = s
+        // 有运行问题时把手行优先让给它（别被「已写入…」这类瞬时提示盖掉）；
+        // 问题清了就还原成最后一条状态。
+        statusView?.text = if (lastRunProblem.isNotEmpty()) lastRunProblem else s
+    }
+
+    /**
+     * 把手行刷新成「最新一条运行问题」。
+     *
+     * 内容来自 [CaptureService.runProblemNote]：停下原因 / 最近的卡住告警 / 红色行；
+     * 读屏服务没开时不显示（那不是「运行问题」，是服务没起）。
+     * 返回空串时把手行还原：最后一次 setStatus 的文案，都没有就回默认标题。
+     */
+    private fun refreshRunProblem() {
+        val svc = com.autoreply.app.capture.CaptureService.instance ?: return
+        val note = runCatching { svc.runProblemNote() }.getOrDefault("")
+        if (note == lastRunProblem) return
+        lastRunProblem = note
+        val v = statusView ?: return
+        v.text = when {
+            note.isNotEmpty() -> note
+            lastStatus.isNotEmpty() -> lastStatus
+            panelExpanded -> "AutoReply"
+            else -> "AutoReply 输入"
+        }
+        // 运行问题用醒目色；没有问题时恢复把手行的常规颜色。
+        v.setTextColor(
+            if (note.isNotEmpty()) getColor(R.color.danger)
+            else getColor(R.color.ink_soft)
+        )
     }
 
     // ---------------------------------------------------------------- 面板动作
@@ -2354,6 +2421,9 @@ class AutoReplyImeService : InputMethodService() {
     }
 
     companion object {
+        /** 顶栏轮询间隔：1.5 秒 —— 停下原因出现后，最多这么久就能在把手行看到。 */
+        private const val RUN_PROBLEM_POLL_MS = 1_500L
+
         @Volatile
         var instance: AutoReplyImeService? = null
             private set
