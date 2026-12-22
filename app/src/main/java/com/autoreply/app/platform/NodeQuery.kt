@@ -2639,14 +2639,42 @@ object NodeQuery {
 
     private fun rowHasUnreadMark(row: AccessibilityNodeInfo, profile: PlatformProfile): Boolean {
         if (profile.listUnread.isNotEmpty()) {
-            if (profile.listUnread.any { it.matches(row) }) return true
-            return collect(row, maxDepth = 6) { n -> profile.listUnread.any { it.matches(n) } }
-                .isNotEmpty()
+            val hits = collect(row, maxDepth = 6) { n -> profile.listUnread.any { it.matches(n) } }
+            if (hits.any { rowUnreadMarkHasContent(it) }) return true
         }
+        // 通用「红点」兜底（BOSS 2026-12-18 dump）：`#badge_view` 每一行**恒在**，已读行是空容器
+        // （或者整行 hidden），未读行里面才挂可见的未读条数（TextView "1"/"2"…）。
+        // 所以不能把 `#badge_view` 直接写进 listUnread（verify_platform_profiles 钉过会整页当未读），
+        // 要再要求「角标里真的有可见的非空文案 / 描述」才算红点。
+        val badges = collect(row, maxDepth = 6) { n ->
+            if (!n.isVisibleToUser) return@collect false
+            val id = n.viewIdResourceName?.substringAfterLast('/').orEmpty().lowercase()
+            if (!id.contains("badge") && !id.contains("unread")) return@collect false
+            rowUnreadMarkHasContent(n)
+        }
+        if (badges.isNotEmpty()) return true
         return collect(row, maxDepth = 6) { n ->
             val cd = n.contentDescription?.toString().orEmpty()
             val t = n.text?.toString().orEmpty()
             cd.contains("未读") || t.contains("未读")
+        }.isNotEmpty()
+    }
+
+    /**
+     * 角标节点里有没有「真的未读」的证据：自身文案/描述非空，或子树里有可见的非空文字。
+     *
+     * BOSS 的 `#badge_view` 已读时是 150×150 的空 FrameLayout（可见但没有文字），
+     * 只看节点在不在、可不可见会把整页都判成未读；红点里的数字/文案才是判据。
+     * 隐藏的旧行即使还留着 "2" 也不算（`isVisibleToUser` 必须成立）。
+     */
+    private fun rowUnreadMarkHasContent(node: AccessibilityNodeInfo): Boolean {
+        if (!node.isVisibleToUser) return false
+        val self = node.text?.toString()?.trim().orEmpty().isNotEmpty() ||
+            node.contentDescription?.toString()?.trim().orEmpty().isNotEmpty()
+        if (self) return true
+        return collect(node, maxDepth = 4) { c ->
+            c.isVisibleToUser && (c.text?.toString()?.trim().orEmpty().isNotEmpty() ||
+                c.contentDescription?.toString()?.trim().orEmpty().isNotEmpty())
         }.isNotEmpty()
     }
 
@@ -3321,6 +3349,8 @@ object NodeQuery {
         val position: String,
         val last: String,
         val status: String,
+        /** 这一行有没有「红点」（对方发了还没读的消息）。查回复只点带红点的会话。 */
+        val unread: Boolean,
         /** 可点的那一行容器。 */
         val node: AccessibilityNodeInfo,
         val key: String,
@@ -3345,14 +3375,38 @@ object NodeQuery {
             val rb = r(row)
             if (!row.isVisibleToUser || rb.width() <= 0 || rb.height() <= 0) continue
             if (screen.height() > 0 && (rb.bottom <= screen.top || rb.top >= screen.bottom)) continue
+            // 横向也要挡：BOSS 消息页是 ViewPager（全部/新招呼/仅沟通…，隔壁页在 ±屏宽）。
+            // 隔壁页的行即使被 a11y 报成可见，点它也不会换页 —— 表现是「点开没反应」。
+            if (screen.width() > 0 && (rb.right <= screen.left || rb.left >= screen.right)) continue
             val position = nodeTextIn(row, profile.convPosition)
             val last = nodeTextIn(row, profile.convLast)
             val status = nodeTextIn(row, profile.convStatus)
             val key = "$name\u241F$position"
             if (!seen.add(key)) continue
-            out.add(ConvRow(name, position, last, status, row, key))
+            out.add(ConvRow(name, position, last, status, rowHasUnreadMark(row, profile), row, key))
         }
         return out.sortedBy { r(it.node).top }
+    }
+
+    /**
+     * 消息列表页里装会话行的 RecyclerView（给「查回复」往下翻屏找带红点的会话）。
+     *
+     * 不用 `profile.messageList`：BOSS 的 `messageList` 是聊天页消息容器 `#mRecycleView`，
+     * 消息页的列表叫 `#recyclerView`（2026-12-18 dump）。从第一行 `#tv_name` 往上
+     * 找最近的 RecyclerView 祖先最稳。
+     */
+    fun convListRecycler(root: AccessibilityNodeInfo, profile: PlatformProfile): AccessibilityNodeInfo? {
+        if (profile.listItem.isEmpty()) return null
+        val hit = collect(root) { n -> n.isVisibleToUser && profile.listItem.any { it.matches(n) } }
+            .firstOrNull() ?: return null
+        var cur: AccessibilityNodeInfo? = hit
+        var depth = 0
+        while (cur != null && depth <= 8) {
+            if (cur.className?.toString().orEmpty().contains("RecyclerView")) return cur
+            cur = cur.parent
+            depth++
+        }
+        return null
     }
 
     private fun nodeTextIn(

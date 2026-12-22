@@ -348,6 +348,14 @@ class CaptureService : AccessibilityService() {
         private const val BOSS_SEARCH_REPLY_LIST_WAIT_MAX = 4
 
         /**
+         * 查回复时消息列表最多往下翻几屏（每屏 1.2 秒）。
+         *
+         * 30 个招呼占满 4 屏左右，只扫当前一屏会漏掉排在下面的回复；
+         * 翻到底（相邻两屏行集合相同）就提前停，不会白翻。
+         */
+        private const val BOSS_SEARCH_REPLY_SCROLL_MAX = 6
+
+        /**
          * 58 同城「搜索并投递」的节奏常量。
          *
          * 两个岗位之间的间隔沿用 BOSS 那套 60~150 秒随机：投简历同样是对外动作
@@ -1727,6 +1735,14 @@ class CaptureService : AccessibilityService() {
      * 不切的话扫的全是别人主动打招呼的会话。点过之后无论成败都置 true，避免每拍都点。
      */
     private var bossReplyAllTabTapped = false
+    /** 本轮查回复往下翻了几屏会话列表。 */
+    private var bossReplyScrolls = 0
+    /** 上滑前那一屏的行集合指纹（下一拍还是同一屏 = 已经到底）。 */
+    private var bossReplyLastScrollSig = ""
+    /** 会话列表已经翻到底 / 翻不动了，别再翻。 */
+    private var bossReplyAtBottom = false
+    /** 刚点开会话没进去时，已经补点过那一次（不无限重点）。 */
+    private var bossReplyReclicked = false
     /** 当前关键词连续翻了几屏都没有新岗位。 */
     private var bossSearchSwipeStreak = 0
     /** 认不出当前页面的连续次数。 */
@@ -3697,6 +3713,10 @@ class CaptureService : AccessibilityService() {
         bossReplyTries = 0
         bossReplyCheckedGreeted = 0
         bossReplyAllTabTapped = false
+        bossReplyScrolls = 0
+        bossReplyLastScrollSig = ""
+        bossReplyAtBottom = false
+        bossReplyReclicked = false
         bossSearchSwipeStreak = 0
         bossSearchUnknownTries = 0
         bossSearchEntryTries = 0
@@ -3827,6 +3847,10 @@ class CaptureService : AccessibilityService() {
         bossReplyTries = 0
         bossReplyDoneKeys.clear()
         bossReplyAllTabTapped = false
+        bossReplyScrolls = 0
+        bossReplyLastScrollSig = ""
+        bossReplyAtBottom = false
+        bossReplyReclicked = false
         logAuto(
             "演示：BOSS 搜索 —— $why，收工前先回消息页查一遍已打过招呼的消息" +
                 "（共 $bossSearchGreeted 个）"
@@ -4262,6 +4286,10 @@ class CaptureService : AccessibilityService() {
                     bossReplyTries = 0
                     bossReplyDoneKeys.clear()
                     bossReplyAllTabTapped = false
+                    bossReplyScrolls = 0
+                    bossReplyLastScrollSig = ""
+                    bossReplyAtBottom = false
+                    bossReplyReclicked = false
                     logAuto(
                         "演示：BOSS 搜索 —— 已打满 $bossSearchGreeted 个招呼，" +
                             "按节奏退出搜索页去消息页看有没有 BOSS 回复"
@@ -4292,6 +4320,9 @@ class CaptureService : AccessibilityService() {
     //   · 详情页点完「立即沟通」就发出平台招呼，**不等对方回复**，直接点返回结果页继续下一个；
     //   · 每打满 30 个招呼，退出搜索页 → 切底部「消息」tab → 看有没有 BOSS 回复；
     //   · 有回复的会话点开，发设置好的那一句话（固定回复库第一句），再点顶部「换微信」。
+    //   · 2026-12-22 收口：只点**带红点**（对方已回复）且岗位对得上的会话，没回复的先搁置；
+    //     点行改用真实手势 clickListRow（ACTION_CLICK 在 BOSS 列表行上不跳页）；消息列表
+    //     一屏没找到就往下翻，翻到底/翻够上限才收工。
     //
     // 这几段挂在 bossSearchStep 最前面，共用 scheduleBossSearch 的冷却与 demoRestTask 登记
     //（「停止」一样撤得掉、心跳照样认得出这是计划内的等待）。
@@ -4406,37 +4437,82 @@ class CaptureService : AccessibilityService() {
             return
         }
         bossReplyTries = 0
+        // 只点「带红点（对方已经回复）」且「公司 | 职位」对得上本场打过招呼岗位的会话；
+        // 只有平台自动招呼、对方还没回的（没有红点）先搁置，不点开也不发固定回复。
         val candidates = rows.filter { row ->
-            row.key !in bossReplyDoneKeys && convMatchesGreeted(row.position)
+            row.key !in bossReplyDoneKeys && row.unread && convMatchesGreeted(row.position)
         }
         for (row in candidates) {
-            bossReplyDoneKeys.add(row.key)
             bossReplyPeer = row.key
             bossReplyWaitStep = 0
             bossReplyTries = 0
             bossReplyLine = ""
-            if (!tapNode(row.node, "会话「${row.name}」")) {
+            bossReplyReclicked = false
+            // 用真实手势点行右侧（和普通列表进会话同一条 clickListRow）：BOSS 的行
+            // RecyclerView 项用 ACTION_CLICK 会返回已派发但页面不跳 —— 表现就是
+            // 「点开后没进到聊天页」（2026-12-22 用户真机截图）。
+            if (!clickListRow(row.node)) {
+                bossReplyDoneKeys.add(row.key)
                 logAuto("演示：BOSS 回复检查 —— 会话「${row.name}」点不开，跳过")
                 continue
             }
+            bossReplyDoneKeys.add(row.key)
             logAuto(
-                "演示：BOSS 回复检查 —— 点开「${row.name}」" +
+                "演示：BOSS 回复检查 —— 点开带红点的「${row.name}」" +
                     "（${row.position}）看有没有回复"
             )
             bossReplyPhase = BOSS_REPLY_PHASE_CHAT
             scheduleBossSearch(1_800L)
             return
         }
+        // 这一屏没有「带红点 + 对得上本场招呼」的会话：往下翻一屏接着找；翻到底 /
+        // 翻不动 / 翻够上限就收工。没有红点的（对方还没回）不点开。
+        if (!bossReplyAtBottom) {
+            val sig = rows.joinToString("\u0002") { it.key }
+            if (sig == bossReplyLastScrollSig) {
+                bossReplyAtBottom = true
+                logAuto("演示：BOSS 回复检查 —— 消息列表翻到底了，下面没有更多带红点的会话")
+            } else if (bossReplyScrolls < BOSS_SEARCH_REPLY_SCROLL_MAX) {
+                val recycler = NodeQuery.convListRecycler(root, profile)
+                val scrolled = recycler != null && (
+                    recycler.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) ||
+                        com.autoreply.app.platform.TextWriter.swipeUpIn(this, recycler)
+                    )
+                bossReplyScrolls++
+                bossReplyLastScrollSig = sig
+                if (!scrolled) {
+                    bossReplyAtBottom = true
+                    logAuto("演示：BOSS 回复检查 —— 消息列表已经翻不动了（到底）")
+                } else {
+                    logAuto(
+                        "演示：BOSS 回复检查 —— 这一屏没有带红点的招呼，往下翻一屏" +
+                            "（第 $bossReplyScrolls/$BOSS_SEARCH_REPLY_SCROLL_MAX 次）"
+                    )
+                    scheduleBossSearch(1_200L)
+                    return
+                }
+            } else {
+                logAuto("演示：BOSS 回复检查 —— 已经往下翻了 $bossReplyScrolls 屏，不再翻了")
+            }
+        }
+        logAuto("演示：BOSS 回复检查 —— 本轮带红点且对得上本场招呼的会话都处理完了（没回复的先搁置）")
         bossSearchReplyFinish(root, profile)
     }
 
     /** 「公司 | 职位」里能不能认出本场打过招呼的岗位名。 */
     private fun convMatchesGreeted(position: String): Boolean {
         if (position.isEmpty()) return false
+        // 「公司 | 职位」：BOSS 会把过长的职位名截断成「...」（例：「诸城市律媛法律咨... | 法律顾问」），
+        // 截断符不能当字面去比，否则这一行永远对不上本场招呼过的岗位。
         val titlePart = position.substringAfter('|').trim()
+            .replace("...", "").replace("…", "").trim()
         return bossReplyGreetedTitles.any { t ->
-            if (t.length < 2) return@any false
-            position.contains(t) || (titlePart.isNotEmpty() && (titlePart.contains(t) || t.contains(titlePart)))
+            val raw = t.trim()
+            if (raw.length < 2) return@any false
+            val title = raw.replace("...", "").replace("…", "").trim()
+            if (title.length < 2) return@any false
+            position.contains(raw) || position.contains(title) ||
+                (titlePart.isNotEmpty() && (titlePart.contains(title) || title.contains(titlePart)))
         }
     }
 
@@ -4449,6 +4525,19 @@ class CaptureService : AccessibilityService() {
         if (!NodeQuery.hasComposer(root, profile)) {
             // 会话加载中 / 弹了别的页面：等几次再退回消息列表
             bossReplyTries++
+            if (bossReplyTries == 2 && !bossReplyReclicked &&
+                NodeQuery.messageListPage(root, profile)
+            ) {
+                // 还停在消息列表 = 第一下没点进去（列表刚刷新 / 动画没收住）。
+                // 用同一套手势再点一次当前这一行，别就此把这一位当成「没进到聊天页」跳过。
+                val row = NodeQuery.convRows(root, profile).firstOrNull { it.key == bossReplyPeer }
+                if (row != null && clickListRow(row.node)) {
+                    bossReplyReclicked = true
+                    logAuto("演示：BOSS 回复检查 —— 还停在消息列表，再点一次「${row.name}」")
+                    scheduleBossSearch(1_400L)
+                    return
+                }
+            }
             if (bossReplyTries <= 4) {
                 scheduleBossSearch(1_200L)
                 return
@@ -4745,6 +4834,10 @@ class CaptureService : AccessibilityService() {
         // 这一轮已经查到的招呼数：收工前判断「还有没有没查过的新招呼」就靠它
         bossReplyCheckedGreeted = bossSearchGreeted
         bossReplyAllTabTapped = false
+        bossReplyScrolls = 0
+        bossReplyLastScrollSig = ""
+        bossReplyAtBottom = false
+        bossReplyReclicked = false
         if (bossSearchGreeted >= demoLimit) {
             // 刚好打满上限：不用再切回职位页，下一步 bossSearchStep 会正常收工
             logAuto("演示：BOSS 回复检查 —— 查完了，本场也打满了 $bossSearchGreeted/$demoLimit 个招呼")

@@ -230,8 +230,8 @@ CASES = [
 
     ("R25 消息列表不按岗位名匹配（点开所有历史会话）",
      CAP,
-     "            row.key !in bossReplyDoneKeys && convMatchesGreeted(row.position)",
-     "            row.key !in bossReplyDoneKeys"),
+     "            row.key !in bossReplyDoneKeys && row.unread && convMatchesGreeted(row.position)",
+     "            row.key !in bossReplyDoneKeys && row.unread"),
 
     ("R26 放大镜形状兜底没接上",
      NQ,
