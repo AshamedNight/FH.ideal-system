@@ -82,6 +82,10 @@ class EvalActivity : Activity() {
         cfg.llmApiKey = root.optString("key")
         cfg.llmModel = root.optString("model")
         cfg.drillMode = false
+        // 全局场景模式（允许为空 = 每题自己用 defaultScene）。每题也可带自己的 scene，
+        // 用于「同一题在 normal / lian / yue 之间对比」——这是这一层唯一的目的，不碰别的。
+        cfg.sceneMode = root.optString("sceneMode", "normal").ifBlank { "normal" }
+        val defaultScene = cfg.sceneMode
 
         val personas = root.optJSONObject("personas") ?: JSONObject()
         val items = root.optJSONArray("items") ?: JSONArray()
@@ -96,10 +100,16 @@ class EvalActivity : Activity() {
             val pname = item.optString("persona")
             val t0 = System.currentTimeMillis()
             var result: JSONObject
+            var sceneUsed = defaultScene
             try {
                 val pj = personas.optString(pname, "")
                 if (pj.isEmpty()) throw IllegalStateException("没有该人设 JSON：$pname")
                 cfg.personaJson = pj
+                // 每题可带自己的 scene（覆盖全局）；空则沿用 defaultScene。
+                // 只认 SceneMode.byId 认识的 id，错字一律当默认 —— 免得评测里悄悄跑错场景。
+                val scene = item.optString("scene", "").ifBlank { defaultScene }
+                cfg.sceneMode = scene
+                sceneUsed = scene
                 val persona = PersonaLoader.load(this, cfg)
                 // 只校验「加载出来的就是这份 JSON 里写的人设」：题集里的 key 是文件名（小张-淄博），
                 // 人设里的 name 可能是显示名（小张（淄博）），两者不必相同。
@@ -139,7 +149,9 @@ class EvalActivity : Activity() {
                         ok++
                         JSONObject()
                             .put("id", id)
+                            .put("baseId", item.optString("_baseId", id))
                             .put("persona", pname)
+                            .put("scene", sceneUsed)
                             .put("ok", true)
                             .put("draft", r.text)
                             .put("parts", JSONArray(r.parts))
@@ -152,12 +164,14 @@ class EvalActivity : Activity() {
                     }
                     is ReplyEngine.Result.Blocked -> {
                         fail++
-                        JSONObject().put("id", id).put("ok", false)
+                        JSONObject().put("id", id).put("baseId", item.optString("_baseId", id))
+                            .put("scene", sceneUsed).put("ok", false)
                             .put("error", "Blocked: ${r.reason}").put("ms", ms)
                     }
                     is ReplyEngine.Result.Failed -> {
                         fail++
-                        JSONObject().put("id", id).put("ok", false)
+                        JSONObject().put("id", id).put("baseId", item.optString("_baseId", id))
+                            .put("scene", sceneUsed).put("ok", false)
                             .put("error", "Failed: ${r.reason}").put("ms", ms)
                     }
                 }

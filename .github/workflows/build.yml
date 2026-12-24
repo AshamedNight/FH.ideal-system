@@ -38,6 +38,14 @@ jobs:
       # 而这几处一改，出包照样"成功"、产物却不完整 —— 不值得为一条警告冒这个险。
       - uses: actions/checkout@v5
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Relay behavior checks
+        run: node relay/selftest.js
+      - name: Secret hygiene
+        run: python3 tools/verify_no_secrets.py
+
       # 版本号的唯一真相是仓库根的 version.json（tools/app_version.py --env）。
       # 原来 CI 直接把 github.run_number 当版本：本地 publish 到 #219 了，CI 第 217 次
       # 运行出的包却是 0.1.0-dev.217 / versionCode 217 —— 比线上还小，手机不当它是更新，
@@ -167,6 +175,9 @@ jobs:
             echo "- 来源：仓库 Secrets 固定密钥（已与 signing.json 校准）"
             echo "- SHA256：\`$FP\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Android JVM behavior tests
+        run: gradle :app:testDebugUnitTest --no-daemon
 
       - name: Build release APK
         # 版本号取自 Resolve version 写进 GITHUB_ENV 的 APP_VERSION / APP_VERSION_CODE

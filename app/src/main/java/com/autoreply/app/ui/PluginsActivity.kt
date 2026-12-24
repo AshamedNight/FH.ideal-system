@@ -157,11 +157,12 @@ class PluginsActivity : Activity() {
                 setTextColor(getColor(R.color.ink_faint))
                 setPadding(0, 0, 0, dp(2))
             })
-            items.forEach {
-                // BOSS / 58 组是整套：插件页只画一个总开关，点开就全部启动（不再挨个点）。
-                if (g == FeatureGroup.BOSS) root.addView(groupCard(g, items))
-                else if (g == FeatureGroup.WUBA) root.addView(groupCard(g, items))
-                else root.addView(featureCard(it))
+            // BOSS / 58 组是整套：插件页只画一个总开关，点开就全部启动（不再挨个点）。
+            // **必须放在 forEach 外面**：原来写在 forEach 里面，BOSS 组有 5 个子项
+            // 就画 5 张一模一样的卡（2026-12-23 审阅 0-3；58 组只有 1 项才侥幸没露馅）。
+            when (g) {
+                FeatureGroup.BOSS, FeatureGroup.WUBA -> root.addView(groupCard(g, items))
+                else -> items.forEach { root.addView(featureCard(it)) }
             }
         }
 

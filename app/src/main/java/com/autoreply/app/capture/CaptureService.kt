@@ -31,6 +31,7 @@ import com.autoreply.app.platform.ChatMessage
 import com.autoreply.app.platform.NodeQuery
 import com.autoreply.app.platform.PlatformProfile
 import com.autoreply.app.platform.Profiles
+import com.autoreply.app.platform.ReadDelay
 import com.autoreply.app.platform.ReplyRunner
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -501,6 +502,39 @@ class CaptureService : AccessibilityService() {
 
     /** 一次只跑一个判定，避免通知连发时并发调模型。 */
     private var autoRunning = false
+    private var batchReadEpoch: Long? = null
+    internal var replyReadEpoch = 0L
+        private set
+    private val replyReadDelay = ReadDelay { ms, action -> mainHandler.postDelayed({ action() }, ms) }
+
+    internal fun isReplyReadCurrent(epoch: Long): Boolean = instance === this && replyReadEpoch == epoch
+
+    internal fun resumeReplyRoot(
+        epoch: Long, windowId: Int, profile: PlatformProfile, peer: String, initial: List<ChatMessage>,
+    ): AccessibilityNodeInfo? {
+        if (!isReplyReadCurrent(epoch)) return null
+        // The old chat can still be visible under a different active app. Do not reuse it.
+        val foreground = windows?.firstOrNull { isAppWindow(it) && it.isActive }
+        if (foreground != null && foreground.id != windowId) return null
+        val root = targetRoot() ?: return null
+        if (root.windowId != windowId || root.packageName?.toString() != profile.pkg) return null
+        if (!NodeQuery.isChatPage(root, profile) || NodeQuery.peerName(root, profile) != peer) return null
+        // For an anonymous chat, require a shared bubble if we had an anchor. If the
+        // scroll moved it entirely out of view, cancel rather than guess the recipient.
+        if (peer.isBlank() && initial.isNotEmpty()) {
+            val latest = NodeQuery.readMessages(root, profile, scrollToBottom = false)
+            if (initial.none { old -> !old.fromAssistant && latest.any {
+                !it.fromAssistant && it.text == old.text && it.fromOther == old.fromOther
+            } }) return null
+        }
+        return root
+    }
+
+    private fun invalidateReplyReads() {
+        replyReadEpoch++
+        batchReadEpoch = null
+        autoRunning = false
+    }
 
     /**
      * [autoRunning] 的开始时刻。
@@ -1445,6 +1479,8 @@ class CaptureService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        invalidateReplyReads()
+        if (instance === this) instance = null
         clipBurstRunnable?.let { mainHandler.removeCallbacks(it) }
         clipBurstRunnable = null
         clipBurst.clear()
@@ -1569,7 +1605,10 @@ class CaptureService : AccessibilityService() {
         }
         autoRunning = true
         autoStartedAt = SystemClock.elapsedRealtime()
+        val epoch = replyReadEpoch
+        val startedAt = autoStartedAt
         ReplyRunner(this, cfg).runOnce(notifyText, manual, notifyPeer, greetingPart = greetingPart) { result ->
+            if (!isReplyReadCurrent(epoch) || autoStartedAt != startedAt) return@runOnce
             autoRunning = false
             logAuto(result.note)
             onDone?.invoke(result)
@@ -6116,6 +6155,7 @@ class CaptureService : AccessibilityService() {
     }
 
     fun stopBatch(note: String = "连点已停止", watch: Boolean = false) {
+        invalidateReplyReads()
         // 演示跟连点共用 batchActive 这个心跳。从面板「停止」进来的是本函数，
         // 所以这里必须把演示状态一起清掉（clearDemoState 里已把 demoActive 置 false，
         // 不会再递归回 stopDemo）。
@@ -6139,7 +6179,7 @@ class CaptureService : AccessibilityService() {
     }
 
     private fun batchStep() {
-        if (!batchActive) return
+        if (!batchActive || batchReadEpoch != null) return
         // 主循环"活着"的痕迹：心跳拿它区分「没人排下一步」和「正在自己重试」。
         stepAt = SystemClock.elapsedRealtime()
         val cfg = config ?: return
@@ -6435,8 +6475,6 @@ class CaptureService : AccessibilityService() {
             return
         }
 
-        val dedup = com.autoreply.app.core.guard.ReplyDedup(this)
-
         // 当前会话如果还有对方没被回过的消息，先处理它，别急着切走 ——
         // 否则一按连点就把眼前这条跳过去了
         var messages = NodeQuery.readMessages(root, profile)
@@ -6476,23 +6514,46 @@ class CaptureService : AccessibilityService() {
                 val unreadHere = NodeQuery.unreadLeft(root, profile)
                 val noticesHere = NodeQuery.noticeCount(root, profile)
                 if ((unreadHere ?: 0) > 0 || noticesHere > 0) {
-                    val found = NodeQuery.searchPeerWord(root, profile, messages) { targetRoot() }
-                    if (found.hasPeerWord) {
-                        messages = found.messages
-                        logAuto(
-                            "视口里有 $noticesHere 条系统灰框 / 顶栏 $unreadHere 条未读，" +
-                                "已自动上滑 ${found.pages} 页找到对方的话"
-                        )
-                    } else {
-                        logAuto(
-                            "读消息现场：${NodeQuery.readScene(root, profile, messages)}" +
-                                "｜上滑 ${found.pages} 页${if (found.hitTop) "（滑不动/到顶）" else ""}"
-                        )
+                    val epoch = replyReadEpoch
+                    val windowId = root.windowId
+                    batchReadEpoch = epoch
+                    var current: AccessibilityNodeInfo = root
+                    replyReadDelay.start({ result ->
+                        if (batchReadEpoch == epoch) batchReadEpoch = null
+                        if (isReplyReadCurrent(epoch) && batchActive && demoActive) {
+                            val found = result.getOrNull()
+                            if (found == null) {
+                                // Do not continue on the new chat as if it were the old one.
+                                stopWork("回读期间会话已切换或读取失败，已停止本轮")
+                            } else if (demoGuardOk()) {
+                                if (found.hasPeerWord) {
+                                    logAuto("已自动上滑 ${found.pages} 页找到对方的话")
+                                } else {
+                                    logAuto("读消息现场：${NodeQuery.readScene(current, profile, found.messages)}｜上滑 ${found.pages} 页")
+                                }
+                                continueBatchChat(current, profile, peer, found.messages)
+                            }
+                        }
+                    }) {
+                        NodeQuery.searchPeerWord(root, profile, messages) {
+                            replyReadDelay.after(250L) {
+                                resumeReplyRoot(epoch, windowId, profile, peer, messages)
+                            }?.also { current = it }
+                        }
                     }
+                    return
                 }
             }
         }
 
+        continueBatchChat(root, profile, peer, messages)
+    }
+
+    private fun continueBatchChat(
+        root: AccessibilityNodeInfo, profile: PlatformProfile, peer: String, initial: List<ChatMessage>,
+    ) {
+        val dedup = com.autoreply.app.core.guard.ReplyDedup(this)
+        var messages = initial
         // 对方插话 → 已经拆好、还没轮到发的后几段立刻作废。
         //
         // 场景：我的回复被拆成 2~3 段，第 1 段刚发出去，对方就说了新话。
@@ -7961,6 +8022,7 @@ class CaptureService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
+        invalidateReplyReads()
         com.autoreply.app.platform.ProfileGreetBubble.hide(this)
         instance = null
         cachedDump = ""

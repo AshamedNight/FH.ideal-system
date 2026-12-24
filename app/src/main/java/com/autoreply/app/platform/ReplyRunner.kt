@@ -3,7 +3,6 @@ package com.autoreply.app.platform
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import com.autoreply.app.capture.CaptureService
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.Feature
@@ -69,15 +68,13 @@ class ReplyRunner(
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val readDelay = ReadDelay { ms, action -> mainHandler.postDelayed({ action() }, ms) }
+    private var collapsedIme: com.autoreply.app.ime.AutoReplyImeService? = null
+    private var completed = false
+    private var readEpoch = 0L
+
     companion object {
-        /**
-         * 面板收起来之后，等平台 App 按新高度重新布局的时间。
-         *
-         * 450ms 的依据：现有"读空重读"用的就是 400ms（同一页树的重建量级），
-         * 这里多的是整个窗口的 resize + 列表重排，多给 50ms。
-         * **不能更短**：树还没重排完，读到的还是旧那一条；
-         * **也不必更长**：平台自己的布局线程不受我们 sleep 影响。
-         */
+        // Give the IME one window resize before reading the platform list again.
         private const val READ_AFTER_COLLAPSE_MS = 450L
     }
 
@@ -119,6 +116,23 @@ class ReplyRunner(
         greetOnly: Boolean = false,
         onDone: ((Result) -> Unit)? = null,
     ) {
+        val start = {
+            readEpoch = service.replyReadEpoch
+            readDelay.start({ result ->
+                if (result.isFailure) finish(emptyList(), "", "读取会话失败", false, false, onDone)
+            }) { runOnMain(notifyText, manual, notifyPeer, reengage, clipLines, greetingPart, greetOnly, onDone) }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) start() else mainHandler.post { start() }
+    }
+
+    private suspend fun runOnMain(
+        notifyText: String?, manual: Boolean, notifyPeer: String?, reengage: Boolean,
+        clipLines: List<String>, greetingPart: Int, greetOnly: Boolean, onDone: ((Result) -> Unit)?,
+    ) {
+        if (!service.isReplyReadCurrent(readEpoch)) {
+            finish(emptyList(), "", "读取已取消", false, false, onDone)
+            return
+        }
         // var 且直接做成非空类型：后面会重赋 root（换同包名其他窗口、上滑重读），
         // 若先接可空再 if (root == null) return，重赋后 Kotlin 会丢掉 smart cast 报类型不匹配。
         var root = service.targetRoot() ?: run {
@@ -172,13 +186,18 @@ class ReplyRunner(
         // 为它白等 450ms 是纯亏；而少于等于一条时，多花这 450ms 换回
         // 一整屏上下文，是这一轮最划算的一笔。
         // 收起来之后**立刻还原**（收口在 [finish]，所有出口都经过它）。
+        val treePeer = NodeQuery.peerName(root, profile)
+        val readWindow = root.windowId
+        val initialMessages = messages
+        suspend fun freshAfter(ms: Long) = readDelay.after(ms) {
+            service.resumeReplyRoot(readEpoch, readWindow, profile, treePeer, initialMessages)
+        }
+        fun cancelRead() = finish(emptyList(), "", "会话已切换或任务已停止，本次读取取消", false, false, onDone)
         if (messages.size <= 1) {
             val ime = com.autoreply.app.ime.AutoReplyImeService.instance
             if (ime != null && ime.collapseForRead()) {
-                // 给平台 App 一拍时间按新高度重新布局。它的 measure/layout 在
-                // 它自己的进程里 —— 我们这个 sleep 只占自己的线程，不挡它。
-                SystemClock.sleep(READ_AFTER_COLLAPSE_MS)
-                root = service.targetRoot() ?: root
+                collapsedIme = ime
+                root = freshAfter(READ_AFTER_COLLAPSE_MS) ?: return cancelRead()
                 // **重新滚到底再读**：面板一收，窗口高度变了，平台的列表
                 // 会重新布局 —— 有的会停在原来的锚点上（读到的是中间那几条），
                 // 有的会滚到顶。默认的 scrollToBottom=true 把"最新一屏"拿回来，
@@ -254,9 +273,12 @@ class ReplyRunner(
         if (messages.isEmpty() || onlyAssistantGreeting || covered) {
             val onlyExcluded = NodeQuery.hasOnlyExcludedMessages(root, profile)
             val before = messages.size
-            val found = NodeQuery.searchPeerWord(root, profile, messages) { service.targetRoot() }
+            var refreshedRoot = root
+            val found = NodeQuery.searchPeerWord(root, profile, messages) {
+                freshAfter(250L)?.also { refreshedRoot = it }
+            } ?: return cancelRead()
             // 翻页把屏幕往上挪了，后面填字、发送基线、防串会话校验都要用新的根节点。
-            root = service.targetRoot() ?: root
+            root = refreshedRoot
             messages = found.messages
             if (found.hasPeerWord) {
                 val why = when {
@@ -283,8 +305,7 @@ class ReplyRunner(
                 )
             }
             if (messages.isEmpty()) {
-                SystemClock.sleep(400)
-                root = service.targetRoot() ?: root
+                root = freshAfter(400L) ?: return cancelRead()
                 messages = NodeQuery.readMessages(root, profile, scrollToBottom = false)
                 if (messages.isNotEmpty()) {
                     service.logAuto("第一次没读到，重读成功（${messages.size} 条）")
@@ -456,8 +477,7 @@ class ReplyRunner(
             // 第一天对方发的消息已滚出视口上方。先尝试上滑 1 页拉回对方上下文；
             // 拉不到也不阻断，后面仍允许纯靠我方历史 + SessionStore 记忆破冰。
             if (NodeQuery.scrollUpOnce(root, profile)) {
-                SystemClock.sleep(250)
-                root = service.targetRoot() ?: root
+                root = freshAfter(250L) ?: return cancelRead()
                 val scrolled = NodeQuery.readMessages(root, profile, scrollToBottom = false)
                 if (scrolled.isNotEmpty()) {
                     visibleMessages = scrolled
@@ -854,6 +874,10 @@ class ReplyRunner(
         /** 这条本来在去重窗口里，是用户手动要求重来。状态行前面标一下，别让人以为是新消息。 */
         replay: Boolean = false,
     ) {
+        if (!service.isReplyReadCurrent(readEpoch)) {
+            finish(trace, "", "任务已停止，本次草稿已丢弃", false, false, onDone)
+            return
+        }
         val sink = AccessibilityReplySink(service, profile)
         // 输入法面板的状态行只有 28 个字，所以标记要短 ——
         // 放前面是为了让人一眼看出"这次是重来"，而不是"又来了一条新消息"
@@ -1187,7 +1211,10 @@ class ReplyRunner(
         // 这是所有出口的唯一收口（读不到 / 去重 / 没消息 / 生成成功 / 各种失败），
         // 少一处就会让面板一直缩成一行：用户看不到草稿行，会以为输入法坏了。
         // 没折叠过就是一个空调用。
-        com.autoreply.app.ime.AutoReplyImeService.instance?.restoreAfterRead()
+        if (completed) return
+        completed = true
+        collapsedIme?.takeIf { it === com.autoreply.app.ime.AutoReplyImeService.instance }?.restoreAfterRead()
+        collapsedIme = null
         onDone?.invoke(Result(trace, draft, note, filled, copied, needsIme, pending, filledText))
     }
 }

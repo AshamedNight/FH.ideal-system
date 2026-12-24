@@ -171,9 +171,15 @@ def main():
          '没有 `d.model = String(b.model || \'\')` 这种无条件覆盖')
 
     print('\n[4] relay：账本必须能落盘')
-    save = body_of(relay, 'function saveStore()')
+    # 2026-12-23：saveStore 加了 50ms 节流合并，真正落盘的是 flushStore（先写 .tmp 再
+    # rename 原子换）。「先建目录」这条断言改在 flushStore 上查，并顺带要求原子写。
+    save = body_of(relay, 'function flushStore()')
     need('ensureDir(path.dirname(DATA))' in save,
-         'saveStore 先建目录（否则 nextNo 不落盘 → 重启后短号重发）')
+         'flushStore 先建目录（否则 nextNo 不落盘 → 重启后短号重发）')
+    need("renameSync" in save and ".tmp" in save,
+         'flushStore 先写 .tmp 再 rename 原子换（不留半截 JSON）')
+    need("saveTimer" in body_of(relay, 'function saveStore('),
+         'saveStore 保留节流入口（心跳高频写不每次都整份重写）')
 
     # 新建档的运行态字段要有初值。没有初值时 `[beat]` 会打出
     # `demo=undefined idle=undefineds` —— 那行字看起来像"设备没把这些传上来"，

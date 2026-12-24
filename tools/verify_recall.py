@@ -107,9 +107,17 @@ def main():
     # ---- 4. 接缝：真的用了这个常量，不是硬编码 ----
     # 上一版这里写的是 `.take(16)`，改常量不会有任何效果 ——
     # 这类"改了 A 没改 B"只有查源码能发现。
-    ok = (ok_("buildUser 的截断用的是 OLDER_CHARS，不是硬编码")
-          if ".take(OLDER_CHARS)" in eng else
-          fail("buildUser 里没有 .take(OLDER_CHARS)：改常量不会生效")) and ok
+    # 2026-12-23 审阅 0-5：buildUser 里「# 更早聊过 / # 最近的对话」两段已删（历史只走
+    # messages 原生多轮），所以 OLDER_CHARS 不再被 .take 使用。这里改为断言：
+    #   （a）那段没了（不靠反复渲染历史）；
+    #   （b）窗口常量仍被 buildHistory 用着（别把 CONTEXT/OLDER 删了）。
+    # 看「渲染」而不是「提到」：注释里留着对这个段的说明（历史沿革），不算渲染。
+    ok = (ok_("buildUser 不再渲染「# 更早聊过」（摘要段已删）")
+          if 'appendLine("# 更早聊过' not in eng and 'appendLine("# 最近的对话' not in eng else
+          fail("buildUser 又渲染「# 更早聊过 / 最近的对话」了 —— 与 messages 原生历史重复发一遍")) and ok
+    ok = (ok_("buildHistory 仍按 CONTEXT_TURNS + OLDER_TURNS 取窗口")
+          if "buildHistory(turns.takeLast(CONTEXT_TURNS + OLDER_TURNS))" in eng else
+          fail("buildHistory 没按 CONTEXT_TURNS + OLDER_TURNS 取窗口了")) and ok
 
     # ---- 5. 事实不能"用过一次就扔" ----
     # SessionStore.takeDetail 原判据是 used_at=0，取出一次就永久作废。

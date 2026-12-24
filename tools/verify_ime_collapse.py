@@ -207,10 +207,6 @@ else:
         ok("调到 collapseForRead()")
     else:
         bad("闸门里没调 collapseForRead()")
-    if "READ_AFTER_COLLAPSE_MS" in seg and "SystemClock.sleep" in seg:
-        ok("等一拍让平台按新高度重新布局")
-    else:
-        bad("收起来之后没等布局：读到的还是旧那一条")
     if "readMessages" in seg and "again.size > messages.size" in seg:
         ok("重读并比较条数（变了才敢说「救回来了」）")
     else:
@@ -223,7 +219,7 @@ else:
         ok("没救回来时写读消息现场（分得清「面板压的」和「本来就没几条」）")
     else:
         bad("没救回来时没写现场：下一次还是只能猜")
-    if "targetRoot()" in seg:
+    if "freshAfter(READ_AFTER_COLLAPSE_MS)" in seg:
         ok("重读前重新取根节点（折叠会让树整棵换掉）")
     else:
         bad("重读还用旧 root：折叠后树已重建，旧节点可能失效")

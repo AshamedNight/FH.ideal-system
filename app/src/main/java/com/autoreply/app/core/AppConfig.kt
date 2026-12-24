@@ -178,15 +178,19 @@ class AppConfig(context: Context) {
         set(value) = sp.edit().putBoolean(KEY_IME_EXPANDED, value).apply()
 
     /**
-     * 输入法面板停在哪一页：0 = 回复动作，1 = 模式/风格。
+     * 输入法面板停在哪一页：0 = 回复动作，1 = 场景，2 = 风格，3 = 话题。
      *
      * 记住它是因为"我正想调风格"这种事会连着发生几次；
      * 每次都滑回去很烦。**只在换页时写一次**（不是拖拽每一帧都写），
      * 免得手指还没松手就刷了几十次 SharedPreferences。
+     *
+     * 2026-12-22（D1）：原来只有三页、场景挤在「风格」页第 2 行；现在拆出独立的「场景」页
+     * （第 1 页），风格顺延到第 2 页、话题到第 3 页。存着的旧页号最多是 2，落在新
+     * 布局里仍然合法（2 = 风格），不会出现越界或"停在空白页"。
      */
     var imePage: Int
         get() = sp.getInt(KEY_IME_PAGE, 0)
-        set(value) = sp.edit().putInt(KEY_IME_PAGE, value.coerceIn(0, 1)).apply()
+        set(value) = sp.edit().putInt(KEY_IME_PAGE, value.coerceIn(0, 3)).apply()
 
     /**
      * 一次「连点」最多处理几个会话。

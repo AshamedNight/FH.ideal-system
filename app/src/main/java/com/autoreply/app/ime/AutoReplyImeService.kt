@@ -360,14 +360,19 @@ class AutoReplyImeService : InputMethodService() {
         // 只放文字页签、不做胶囊按钮：面板本来就只有 300dp，
         // 再加一排有底色的按钮会跟下面的网格抢注意力。
         val tabReply = tabLabel("回复") { showPage(0) }
-        val tabStyle = tabLabel("风格") { showPage(1) }
-        val tabTopic = tabLabel("话题") { showPage(2) }
-        tabs = listOf(tabReply, tabStyle, tabTopic)
+        val tabScene = tabLabel("场景") { showPage(1) }
+        val tabStyle = tabLabel("风格") { showPage(2) }
+        val tabTopic = tabLabel("话题") { showPage(3) }
+        tabs = listOf(tabReply, tabScene, tabStyle, tabTopic)
         root.addView(
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 addView(
                     tabReply,
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                addView(
+                    tabScene,
                     LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
                 )
                 addView(
@@ -508,7 +513,39 @@ class AutoReplyImeService : InputMethodService() {
             addView(right, rightLp)
         }
 
-        // ── 第二页：模式 / 风格 / 时段 ──
+        // ── 第二页：场景 ──
+        //
+        // D1（2026-12-22）：场景从「风格」页的第 2 行拆出来单独成页 ——
+        // 它管的是「这一轮想把对话推到哪」，和语气（风格页）是两件事；
+        // 挤在同一页里时，六个场景 chip 和五个风格 chip 上下挨着，用户分不清哪行管什么。
+        // 选项数量按 SceneMode.ALL 生成 —— 加场景不用改这里。
+        val pageScene = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(6))
+            addView(
+                TextView(this@AutoReplyImeService).apply {
+                    text = "这一轮想让对话走到哪（日常 = 不加指令）"
+                    textSize = 10f
+                    setTextColor(getColor(R.color.ink_faint))
+                    setPadding(dp(2), 0, dp(2), dp(6))
+                }
+            )
+            addView(
+                rowOf(SceneMode.ALL.map { s ->
+                    chip(s.label, { cfg.sceneMode == s.id }) { cfg.sceneMode = s.id }
+                })
+            )
+            addView(
+                TextView(this@AutoReplyImeService).apply {
+                    text = "只改收尾方式，不改人设事实和底线；演练模式下不生效"
+                    textSize = 10f
+                    setTextColor(getColor(R.color.ink_faint))
+                    setPadding(dp(2), dp(10), dp(2), 0)
+                }
+            )
+        }
+
+        // ── 第三页：模式 / 风格 / 时段 ──
         //
         // 刻意凑成**三行**，和第一页同高：两页高度不一样的话，
         // 滑动时面板会整体跳一下，看起来像坏了。
@@ -544,13 +581,7 @@ class AutoReplyImeService : InputMethodService() {
                 }).apply { setPadding(0, dp(8), 0, 0) }
             )
             addView(
-                // 场景是 6 个：管「这一轮想让对话走到哪」，和上一行说话风格（管语气）是两件事。
-                // 同样按 SceneMode.ALL 生成 —— 加场景不用改面板。
-                rowOf(SceneMode.ALL.map { s ->
-                    chip(s.label, { cfg.sceneMode == s.id }) { cfg.sceneMode = s.id }
-                }).apply { setPadding(0, dp(8), 0, 0) }
-            )
-            addView(
+                // 场景已拆到第 2 页（pageScene），这里只留模式 / 风格 / 时段。
                 rowOf(
                     chip("自动时段", { cfg.timeOfDay.isEmpty() }) { cfg.timeOfDay = "" },
                     chip("上午", { cfg.timeOfDay == "morning" }) { cfg.timeOfDay = "morning" },
@@ -619,10 +650,17 @@ class AutoReplyImeService : InputMethodService() {
         }
         fillTopics()
 
-        // ── 三页装进可滑动容器 ──
+        // ── 四页装进可滑动容器：回复 / 场景 / 风格 / 话题 ──
         val p = SlidePager(this).apply {
             addView(
                 pageReply,
+                FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                pageScene,
                 FrameLayout.LayoutParams(
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                     android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -693,7 +731,7 @@ class AutoReplyImeService : InputMethodService() {
         hintView = hint
         root.addView(hint)
 
-        currentPage = cfg.imePage.coerceIn(0, 2)
+        currentPage = cfg.imePage.coerceIn(0, 3)
         p.select(currentPage, animate = false)
         updateTabs()
         updateHint()
@@ -835,7 +873,8 @@ class AutoReplyImeService : InputMethodService() {
                 "草稿只进剪贴板 · 回聊天页长按输入框粘贴，自己点发送"
             // 面板上没有发送键，这句话是告诉用户"下一步去哪儿"
             currentPage == 0 -> "发送用 App 自带的按钮"
-            currentPage == 2 -> "点一句就填进输入框（会替换掉框里现有的）"
+            // 话题页现在是第 3 页（场景页插在了第 1 位，风格顺延到第 2）
+            currentPage == 3 -> "点一句就填进输入框（会替换掉框里现有的）"
             cfg.clipboardOnly -> "剪贴板模式：不写输入框，抓不到输入框的平台用它"
             // 演练模式读的是样例表，所以**人设生效、风格不生效** —— 这两件事别混着说
             cfg.drillMode -> "演练模式：风格不生效（人设仍然生效）"

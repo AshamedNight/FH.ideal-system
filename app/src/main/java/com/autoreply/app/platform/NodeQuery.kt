@@ -375,13 +375,13 @@ object NodeQuery {
      * @param freshRoot 每翻一页重取根节点。滚动后列表项会被回收，
      *   拿旧引用读到的还是滚之前那屏 —— 这个坑的现形是「翻了很多页，读数一模一样」。
      */
-    fun searchPeerWord(
+    suspend fun searchPeerWord(
         root: AccessibilityNodeInfo,
         profile: PlatformProfile,
         initial: List<ChatMessage>,
         maxPages: Int = PEER_SEARCH_PAGES,
-        freshRoot: () -> AccessibilityNodeInfo?,
-    ): PeerSearch {
+        freshRoot: suspend () -> AccessibilityNodeInfo?,
+    ): PeerSearch? {
         var cur = root
         var best = initial
         var bestHasPeer = initial.any { it.fromOther && !it.fromAssistant }
@@ -394,8 +394,7 @@ object NodeQuery {
                 break
             }
             pages = step
-            SystemClock.sleep(250)
-            cur = freshRoot() ?: cur
+            cur = freshRoot() ?: return null
             val again = readMessages(cur, profile, scrollToBottom = false)
             if (again.count { it.fromOther && !it.fromAssistant } > 0) {
                 best = again

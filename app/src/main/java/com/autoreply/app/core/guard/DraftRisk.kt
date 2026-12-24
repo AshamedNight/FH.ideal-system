@@ -19,21 +19,12 @@ object DraftRisk {
         val fillable: Boolean get() = level != Level.HIGH
     }
 
-    /** 说错了代价不对等：法律承诺、价格、赔付。 */
-    private val HIGH = listOf(
-        "便宜", "优惠", "折扣", "打折", "特价", "秒杀", "价格", "多少钱", "报价",
-        "保证", "一定", "绝对", "肯定", "包退", "包换", "包邮", "无条件",
-        "退款", "退货", "赔偿", "承诺", "永久", "终身", "随时可以退",
-    )
-
-    /** 说错了通常还能补救：时效、流程、库存。 */
-    private val MEDIUM = listOf(
-        "今天", "明天", "后天", "当天", "次日", "小时内", "尽快", "马上", "立刻",
-        "发货", "到货", "快递", "库存", "现货", "有货", "预售", "补货", "预约",
-    )
-
-    /** 金额形态：429 / 429元 / ¥429 / 429.00 */
-    private val MONEY = Regex("(?:[¥￥]\\s*\\d+)|(?:\\d+\\s*(?:元|块|rmb|RMB))|(?:\\d+\\.\\d{2})")
+    private val HIGH = listOf("包退", "包换", "包邮", "赔偿", "赔付", "担保", "代付", "垫付")
+    private val MEDIUM = listOf("发货", "到货", "快递", "库存", "现货", "预售", "补货", "退款", "退货", "保证", "承诺")
+    private val MONEY = Regex("""(?:[¥￥]\s*\d+)|(?:\d+(?:\.\d+)?\s*(?:元|块|[rR][mM][bB]))""")
+    // 谈工资/饭钱或询问价格不等于报价；只拦有明确交易动作、承诺或索款的语句。
+    private val TRANSFER = Regex("""(?:请|先|麻烦|需要|必须)(?:你|您)?(?:给我|给我们|向我)?(?:转账|付款|打款|汇款|交钱|支付|缴费)|(?:给我|给你|给您)(?:转账|打款|汇款)|(?:保证|承诺|保底).{0,8}(?:录用|入职|薪资|工资|月薪|收入|收益|退款)""")
+    private val OFFER = Regex("""给(?:你|您).{0,5}(?:报价|算|便宜到)|(?:一口价|到手价|成交价|我卖|下单|定金|订金|转账|打款|付款|汇款|退款|退给|退回|缴费|收款)""")
 
     fun classify(draft: String): Verdict {
         val text = draft.trim()
@@ -42,8 +33,10 @@ object DraftRisk {
         val high = HIGH.filter { text.contains(it) }
         if (high.isNotEmpty()) return Verdict(Level.HIGH, high)
 
-        // 出现具体金额就是高风险，哪怕一个字的风险词都没有
-        if (MONEY.containsMatchIn(text)) return Verdict(Level.HIGH, listOf("具体金额"))
+        if (TRANSFER.containsMatchIn(text)) return Verdict(Level.HIGH, listOf("付款或承诺"))
+        if (MONEY.containsMatchIn(text) && OFFER.containsMatchIn(text)) {
+            return Verdict(Level.HIGH, listOf("交易金额"))
+        }
 
         val medium = MEDIUM.filter { text.contains(it) }
         if (medium.isNotEmpty()) return Verdict(Level.MEDIUM, medium)

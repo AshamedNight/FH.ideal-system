@@ -51,6 +51,7 @@ const zlib = require('zlib');
 
 // 8021 而不是 8787：用户 Termux 上现成的穿透就是映射这个端口，别再让他改一遍配置。
 const PORT = Number(process.env.PORT || 8021);
+const HOST = process.env.HOST || '0.0.0.0';
 const UPSTREAM = (process.env.UPSTREAM || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
 const UPSTREAM_KEY = process.env.UPSTREAM_KEY || '';
 const SECRET = process.env.SECRET || '';
@@ -58,6 +59,28 @@ const SHARED_KEY = process.env.SHARED_KEY || '';
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 const DAILY_LIMIT = Number(process.env.DAILY_LIMIT || 30);
 const AUTH_MODE = (process.env.AUTH_MODE || 'open').toLowerCase();
+
+/**
+ * 防「换 deviceId 刷号」的全局闸门（pinned / open 模式都生效；signed 模式另加签）。
+ *
+ * 为什么要有：pinned 模式下发的是**同一个固定假 key**，APK 一拆就能看到。
+ * 拿到它的人随手编一个 deviceId 就是一台「新设备」，自动建档、白拿 30 条/天 ——
+ * 没有全局上限的话，上游 Key 会被刷空、账本也会被撑爆。
+ * 全局额度 429，新增设备限频及容量闸 403，改 env 可调：
+ *   GLOBAL_DAILY_MAX        全体设备每天合计成功的请求数上限，0 = 不限
+ *   NEW_DEV_PER_IP_HOUR     按「/24」子网每小时新增设备数上限，0 = 关闭
+ *   MAX_DEVICES             账本里最多留多少台设备（优先淘汰空闲且无运营配置的旧档案），0 = 不限
+ */
+const GLOBAL_DAILY_MAX = Number(process.env.GLOBAL_DAILY_MAX ?? 3000);
+const NEW_DEV_PER_IP_HOUR = Number(process.env.NEW_DEV_PER_IP_HOUR || 10);
+const MAX_DEVICES = Number(process.env.MAX_DEVICES || 500);
+
+/**
+ * 「一台设备最多能占多少条/天」有一个硬顶：管理接口手动提额也不许超过它。
+ * 不然提错一位就变成单机 10000 条/天，等于把全局闸门开个洞。
+ * 真的需要更高，改 env DAILY_LIMIT 并重启（那是操作者**自觉**的行为，不是手滑）。
+ */
+const HARD_LIMIT = Math.max(DAILY_LIMIT * 10, 1000);
 const DATA = process.env.DATA || path.join(__dirname, 'relay-data.json');
 /** 心跳落盘目录。跟账本分开放：账本是整份重写，心跳是追加。 */
 const REPORTS = process.env.REPORTS || path.join(__dirname, 'data');
@@ -107,28 +130,77 @@ const BEAT_KEEP_LINES = 2000;
 
 // ------------------------------------------------------------------ 账本
 
-/** @type {{devices: Record<string, {note?: string, limit?: number, days: Record<string, number>}>}} */
+/** @type {{devices: Record<string, {note?: string, limit?: number, days: Record<string, number>}>, day?: string, dayCount?: Record<string, number>}} */
 let store = { devices: {} };
 
 function loadStore() {
   try {
     store = JSON.parse(fs.readFileSync(DATA, 'utf8'));
-    if (!store || typeof store !== 'object' || !store.devices) store = { devices: {} };
-  } catch (_) {
-    store = { devices: {} };
+    if (!store || !store.devices || typeof store.devices !== 'object' || Array.isArray(store.devices)
+        || Object.values(store.devices).some(d => !d || !d.days || typeof d.days !== 'object' || Array.isArray(d.days))) {
+      throw new Error('账本结构无效');
+    }
+    store.devices = Object.assign(Object.create(null), store.devices);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw new Error('账本读取失败，拒绝用空账本启动：' + e.message);
+    store = { devices: Object.create(null) };
   }
 }
 
-function saveStore() {
-  // 同步写：账本很小（几十字节 × 设备数），异步反而要处理并发覆盖
+function loadStoreOrExit() {
+  try { loadStore(); } catch (e) {
+    console.error('[relay] ' + e.message);
+    process.exit(1);
+  }
+}
+
+/**
+ * 写账本：**先写 .tmp 再 rename 原子换**。
+ *
+ * 原来直接 writeFileSync(DATA, …)：写到一半断电 / 被 OOM 杀 / 进程被杀，
+ * 文件就是半截 JSON —— 下次 loadStore 解析失败，「直接重置为空账本」，
+ * 所有设备档案、短号计数、当天额度一起没了。rename 在同一文件系统上是原子的：
+ * 要么还是旧账本、要么已是新账本，不会有「半个账本」这种状态。
+ *
+ * 心跳是高频小写入（每台每分钟一条），所以这里再加一层节流合并：
+ * 50ms 内连续多次 saveStore，只落一次盘（store 本身已经是内存里的最新值，
+ * 落盘早 50ms 晚 50ms 不影响语义；真怕进程猝死就自己调 flushStore 强制落）。
+ */
+let saveTimer = null;
+const SAVE_COALESCE_MS = 50;
+const SAVE_RETRY_MS = 5000;
+
+function flushStore() {
   try {
     // 目录不存在时**必须先建**：否则 writeFileSync 抛 ENOENT，
     // 而 saveStore 是"失败了只打一行日志"的写法 —— 于是 nextNo 不会落盘，
     // 重启后短号从 #1 重新发，两台设备拿到同一个号，"永不复用"当场失效。
     ensureDir(path.dirname(DATA));
-    fs.writeFileSync(DATA, JSON.stringify(store, null, 2));
+    const tmp = DATA + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(store, null, 2));
+    fs.renameSync(tmp, DATA);
+    return true;
   } catch (e) {
     console.error('[relay] 写账本失败：' + e.message);
+    return false;
+  }
+}
+
+function saveStore(delay = SAVE_COALESCE_MS) {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    if (!flushStore()) saveStore(SAVE_RETRY_MS);
+  }, delay);
+  // 进程退出前把没落的那一份写完（SIGTERM/SIGINT 时）
+  if (!process.__relayFlushHooked) {
+    process.__relayFlushHooked = true;
+    for (const sig of ['SIGINT', 'SIGTERM']) {
+      process.on(sig, () => {
+        if (saveTimer) clearTimeout(saveTimer);
+        process.exit(flushStore() ? 0 : 1);
+      });
+    }
   }
 }
 
@@ -144,12 +216,58 @@ function trimDays(entry) {
   while (keys.length > KEEP_DAYS) delete entry.days[keys.shift()];
 }
 
+// Only admitted devices count. Each entry expires and rejected requests don't allocate entries.
+const newDevByNet = new Map();
+const NEW_DEV_WINDOW_MS = 3600 * 1000;
+let lastNetSweep = 0;
+function newDevNetKey(remoteIp) {
+  const ip = String(remoteIp || '').replace(/^::ffff:/, '');
+  return ip.includes(':') ? ip : ip.split('.').slice(0, 3).join('.');
+}
+function liveNewDevices(net, now) {
+  const recent = (newDevByNet.get(net) || []).filter(at => now - at < NEW_DEV_WINDOW_MS);
+  if (recent.length) newDevByNet.set(net, recent);
+  else newDevByNet.delete(net);
+  return recent;
+}
+function deviceActivity(d) { return Math.max(d.lastSeen || 0, d.lastChatAt || 0, d.admittedAt || 0); }
+function ensureDeviceCapacity(id) {
+  if (MAX_DEVICES <= 0 || store.devices[id]) return true;
+  const ids = Object.keys(store.devices);
+  const excess = ids.length + 1 - MAX_DEVICES;
+  if (excess <= 0) return true;
+  // Keep active reservations, today's usage and operator-owned entries intact.
+  const victims = ids.filter(key => !inflightOf(key) && !usedToday(key) &&
+      !store.devices[key].note && store.devices[key].limit === DAILY_LIMIT)
+    .sort((a, b) => deviceActivity(store.devices[a]) - deviceActivity(store.devices[b]));
+  if (victims.length < excess) return false;
+  for (const key of victims.slice(0, excess)) delete store.devices[key];
+  return true;
+}
+function admitDevice(id, remoteIp) {
+  if (store.devices[id]) return deviceEntry(id);
+  const now = Date.now();
+  const net = remoteIp == null || NEW_DEV_PER_IP_HOUR <= 0 ? null : newDevNetKey(remoteIp);
+  if (net !== null && now - lastNetSweep >= NEW_DEV_WINDOW_MS) {
+    for (const key of newDevByNet.keys()) liveNewDevices(key, now);
+    lastNetSweep = now;
+  }
+  const recent = net === null ? [] : liveNewDevices(net, now);
+  if (net !== null && recent.length >= NEW_DEV_PER_IP_HOUR) return null;
+  if (!ensureDeviceCapacity(id)) return null;
+  const d = deviceEntry(id);
+  if (net !== null) newDevByNet.set(net, [...recent, now]);
+  return d;
+}
+function denyDevice(res) {
+  return json(res, 403, { error: { type: 'device_rate_limited', message: '新增设备过于频繁或设备账本已满' } });
+}
+
 function deviceEntry(deviceId) {
   let d = store.devices[deviceId];
   const fresh = !d;
   if (fresh) {
-    // 自动建档：额度跟账本一起长，不需要预先登记
-    d = { note: '', limit: DAILY_LIMIT, days: {} };
+    d = { note: '', limit: DAILY_LIMIT, days: {}, admittedAt: Date.now() };
     store.devices[deviceId] = d;
   }
   if (typeof d.limit !== 'number' || d.limit <= 0) d.limit = DAILY_LIMIT;
@@ -175,13 +293,41 @@ function deviceEntry(deviceId) {
   // 那看起来像一个号码，其实不是，而且它和"新设备"分不开。
   const needNo = !(typeof d.no === 'number' && d.no > 0);
   ensureNo(d);
-  if (fresh || needNo) saveStore();
+  // 新建设备/刚发号是**低频但必须立刻落盘**的事：短号「永不复用」全靠它。
+  // 走 50ms 节流的话，刚发完号进程就被杀会丢掉 nextNo —— 下次从 #1 重新发。
+  // 所以这里 flushStore 立即写（原子 rename），不节流。
+  if ((fresh || needNo) && !flushStore()) saveStore();
   return d;
 }
 
 function usedToday(deviceId) {
   const d = store.devices[deviceId];
   return d ? Number(d.days[dayKey()] || 0) : 0;
+}
+
+/** 全局当日已成功调用数（所有设备合计），跨天自动归零。 */
+function globalUsedToday() {
+  const k = dayKey();
+  if (!store.dayCount || store.dayCount.day !== k) return 0;
+  return Number(store.dayCount.n || 0);
+}
+function bumpGlobalToday(delta) {
+  const k = dayKey();
+  if (!store.dayCount || store.dayCount.day !== k) store.dayCount = { day: k, n: 0 };
+  store.dayCount.n = Math.max(0, Number(store.dayCount.n || 0) + delta);
+}
+
+/** 在途预占表：deviceId -> 尚未回来的请求数。用来堵「先查后加」的并发窗口。 */
+const inflight = new Map();
+/** 全局在途数（GLOBAL_DAILY_MAX 用；与 inflight 同步增减）。 */
+let globalInflight = 0;
+function inflightOf(deviceId) {
+  return inflight.get(deviceId) || 0;
+}
+function addInflight(deviceId, delta) {
+  const n = Math.max(0, inflightOf(deviceId) + delta);
+  if (n === 0) inflight.delete(deviceId); else inflight.set(deviceId, n);
+  return n;
 }
 
 function limitOf(deviceId) {
@@ -709,6 +855,8 @@ function forward(payload, cb) {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => cb(null, res.statusCode || 502, Buffer.concat(chunks)));
+      res.on('error', cb);
+      res.on('close', () => { if (!res.complete) cb(new Error('上游回复中断')); });
     }
   );
   req.on('timeout', () => req.destroy(new Error('上游超时')));
@@ -1011,20 +1159,28 @@ function denyAdmin(res) {
   return json(res, 403, { error: '管理接口未授权' });
 }
 
-function readBody(req, cb) {
+function readBody(req, res, cb) {
   const chunks = [];
   let size = 0;
-  req.on('data', (c) => {
+  let finished = false;
+  req.on('data', c => {
+    if (finished) return;
     size += c.length;
-    // 单个请求正常只有几 KB，超过 512KB 一定不是正常对话
     if (size > 512 * 1024) {
-      req.destroy();
-      return;
+      finished = true;
+      chunks.length = 0;
+      res.setHeader('Connection', 'close');
+      return json(res, 413, { error: '请求体太大' });
     }
     chunks.push(c);
   });
-  req.on('end', () => cb(Buffer.concat(chunks)));
-  req.on('error', () => cb(Buffer.alloc(0)));
+  req.on('end', () => {
+    if (finished || !req.complete || res.destroyed) return;
+    finished = true;
+    cb(Buffer.concat(chunks));
+  });
+  req.on('error', () => { finished = true; chunks.length = 0; });
+  req.on('aborted', () => { finished = true; chunks.length = 0; });
 }
 
 /**
@@ -1215,8 +1371,18 @@ function adminPage() {
 // 时窗只有一个源头（relay.js 的 STATE_WINDOWS），这里由服务端内联进来。
 // 页面里再抄一份「600」的话，改了常量面板还按老数染黄，而且看不出是谁错。
 var T=${JSON.stringify(stateWindows())};
+// code → 一句人话的映射表。**必须内联到前端**：incLabel() 只在 Node 侧存在，
+// 原来页面里直接调 incLabel(code) 是 ReferenceError（点「按 code」那行的设备胶囊就炸）。
+// 服务端那份 INC_LABEL 是唯一的源，这里 JSON 内联一份，不手抄第二份。
+var INC_LABEL=${JSON.stringify(INC_LABEL)};
+function incLabel(code){
+  return INC_LABEL[code]||(code?String(code):'未知问题');
+}
 var token=(new URLSearchParams(location.search)).get('token')||localStorage.getItem('adminToken')||'';
 if(token)localStorage.setItem('adminToken',token);
+// ?token=… 用完就从地址栏抹掉（history.replaceState 不刷新页面）。
+// 不抹的话 token 会留在浏览器历史、截图、别人拍的屏幕里。
+if(location.search.indexOf('token=')>=0){try{var u=new URL(location.href);u.searchParams.delete('token');history.replaceState(null,'',u.pathname+u.search+u.hash);}catch(_){}}
 var LBL={ok:'在线',stuck:'卡住',silent:'静默',lost:'失联',never:'未启用'};
 var HINT={
   ok:'有档案，心跳新鲜',
@@ -1727,9 +1893,11 @@ function quotaHeaders(deviceId) {
   };
 }
 
+let incidentDecodes = 0;
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
   const p = url.pathname.replace(/\/+$/, '') || '/';
+  const remoteIp = req.socket.remoteAddress || '';
 
   // 健康检查：让自己确认"中转活着"。
   // 只回 ok —— 这个接口会被公网扫到，不该告诉对方「我是 open 模式、有几台设备」。
@@ -1782,52 +1950,54 @@ const server = http.createServer((req, res) => {
         error: { type: 'relay_misconfigured', message: '中转没配 UPSTREAM_KEY' },
       });
     }
-
-    // 先判额度，再读 body：超额时连解析都省了
-    const used = usedToday(id);
-    const limit = limitOf(id);
-    if (used >= limit) {
-      return json(res, 429, {
-        error: {
-          type: 'quota_exceeded',
-          message: `今天的额度用完了（${used}/${limit}），明天零点恢复`,
-          used, limit, day: dayKey(),
-        },
-      }, quotaHeaders(id));
-    }
-
-    return readBody(req, (buf) => {
+    // Parse first: an interrupted upload or rejected body never holds a reservation.
+    return readBody(req, res, (buf) => {
       let payload;
       try {
         payload = JSON.parse(buf.toString('utf8'));
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('JSON object required');
       } catch (_) {
-        return json(res, 400, { error: { type: 'bad_request', message: '请求不是合法 JSON' } });
+        return json(res, 400, { error: { type: 'bad_request', message: '请求不是合法 JSON 对象' } });
       }
-      // 模型名可以把控在中转侧：成员设备填什么都不影响你实际用哪个
+      const used = usedToday(id);
+      const limit = limitOf(id);
+      if (used + inflightOf(id) >= limit) {
+        return json(res, 429, { error: { type: 'quota_exceeded',
+          message: `今天的额度用完了（${used}/${limit}），明天零点恢复`,
+          used, limit, day: dayKey(),
+        } }, quotaHeaders(id));
+      }
+      if (GLOBAL_DAILY_MAX > 0 && globalUsedToday() + globalInflight >= GLOBAL_DAILY_MAX) {
+        return json(res, 429, { error: { type: 'global_limit', message: '今天全体的总额度用完了，明天零点恢复' } }, quotaHeaders(id));
+      }
+      const d = admitDevice(id, remoteIp);
+      if (!d) return denyDevice(res);
+      d.lastChatAt = Date.now();
       if (process.env.MODEL) payload.model = process.env.MODEL;
 
-      forward(payload, (err, code, upstreamBody) => {
-        if (err) {
-          return json(res, 502, {
-            error: { type: 'upstream_error', message: '上游连不上：' + err.message },
-          }, quotaHeaders(id));
-        }
-        // **只在真正成功时计一次数。**
-        // 上游 4xx/5xx（余额不足、限流、参数错）算我们自己的问题，
-        // 计进去会让用户觉得"什么都没得到却少了额度"。
-        if (code >= 200 && code < 300) {
-          const d = deviceEntry(id);
-          const k = dayKey();
-          d.days[k] = Number(d.days[k] || 0) + 1;
+      // Check + admit + reserve are one sync step. Once forwarded, even a disconnected
+      // client may have incurred cost; let upstream settle rather than free the slot early.
+      addInflight(id, 1);
+      globalInflight += 1;
+      let settled = false;
+      const settle = (err, code, upstreamBody) => {
+        if (settled) return;
+        settled = true;
+        addInflight(id, -1);
+        globalInflight -= 1;
+        if (!err && code >= 200 && code < 300) {
+          const day = dayKey();
+          d.days[day] = Number(d.days[day] || 0) + 1;
           trimDays(d);
+          bumpGlobalToday(1);
           saveStore();
         }
-        res.writeHead(code, Object.assign(
-          { 'Content-Type': 'application/json; charset=utf-8' },
-          quotaHeaders(id)
-        ));
+        if (res.destroyed) return;
+        if (err) return json(res, 502, { error: { type: 'upstream_error', message: '上游连不上：' + err.message } }, quotaHeaders(id));
+        res.writeHead(code, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, quotaHeaders(id)));
         res.end(upstreamBody);
-      });
+      };
+      try { forward(payload, settle); } catch (e) { settle(e); }
     });
   }
 
@@ -1836,7 +2006,7 @@ const server = http.createServer((req, res) => {
   if (p === '/v1/beat' && req.method === 'POST') {
     const id = deviceFromToken(bearer(req));
     if (!id) return json(res, 401, { error: { type: 'unauthorized', message: '设备令牌无效' } });
-    return readBody(req, (buf) => {
+    return readBody(req, res, (buf) => {
       let b;
       try {
         b = JSON.parse(buf.toString('utf8'));
@@ -1845,7 +2015,9 @@ const server = http.createServer((req, res) => {
         console.log(`[beat] id=${id} 400 不是合法 JSON (${buf.length}B)`);
         return json(res, 400, { error: '请求不是合法 JSON' });
       }
-      const d = deviceEntry(id);
+      if (!b || typeof b !== 'object' || Array.isArray(b)) return json(res, 400, { error: '请求不是对象' });
+      const d = admitDevice(id, remoteIp);
+      if (!d) return denyDevice(res);
       const now = Date.now();
       const no = ensureNo(d);
 
@@ -1936,16 +2108,18 @@ const server = http.createServer((req, res) => {
       console.log(`[incident] id=${id || '?'} 401 令牌无效`);
       return json(res, 401, { error: { type: 'unauthorized', message: '设备令牌无效' } });
     }
-    return readBody(req, (rawBuf) => {
-      let buf = rawBuf;
-      if (String(req.headers['content-encoding'] || '').toLowerCase().includes('gzip')) {
-        try {
-          buf = zlib.gunzipSync(rawBuf);
-        } catch (e) {
-          console.log(`[incident] id=${id} 400 gzip 解不开：${e.message}`);
-          return json(res, 400, { error: 'gzip 解不开' });
-        }
-      }
+    return readBody(req, res, (rawBuf) => {
+      if (!String(req.headers['content-encoding'] || '').toLowerCase().includes('gzip')) return acceptIncident(rawBuf);
+      if (incidentDecodes >= 4) return json(res, 503, { error: '现场包解压繁忙' });
+      incidentDecodes++;
+      zlib.gunzip(rawBuf, { maxOutputLength: 2 * 1024 * 1024 }, (err, buf) => {
+        incidentDecodes--;
+        if (res.destroyed) return;
+        if (err) return json(res, 400, { error: 'gzip 解不开' });
+        acceptIncident(buf);
+      });
+    });
+    function acceptIncident(buf) {
       let body;
       try {
         body = JSON.parse(buf.toString('utf8'));
@@ -1953,7 +2127,9 @@ const server = http.createServer((req, res) => {
         console.log(`[incident] id=${id} 400 不是合法 JSON (${buf.length}B)`);
         return json(res, 400, { error: '请求不是合法 JSON' });
       }
-      const d = deviceEntry(id);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { error: '请求不是对象' });
+      const d = admitDevice(id, remoteIp);
+      if (!d) return denyDevice(res);
       // 现场包本身也要落进心跳的时间线：面板点开时先看「这台报过什么」，
       // 心跳那边只有状态，说不出"坏在哪"。
       d.lastSeen = d.lastSeen || Date.now();
@@ -1962,7 +2138,7 @@ const server = http.createServer((req, res) => {
         + `${buf.length}B ${got.ok ? (got.suppressed ? '已去重（' + got.reason + '）' : 'id=' + got.id) : '失败：' + got.reason}`);
       if (!got.ok) return json(res, 500, { error: got.reason || '写盘失败' });
       return json(res, 200, { ok: true, id: got.id || '', suppressed: !!got.suppressed });
-    });
+    }
   }
 
   // ---------------------------------------------------------- 管理（仅本机）
@@ -1979,6 +2155,8 @@ const server = http.createServer((req, res) => {
       now,
       // 时窗跟面板同源：面板拿到就照它染色，不自己算阈值。
       thresholds: stateWindows(),
+      // 全局闸门的今日用量（面板可看）：全体设备合计成功数 / 上限
+      globalToday: { used: globalUsedToday(), max: GLOBAL_DAILY_MAX, devices: Object.keys(store.devices).length, maxDevices: MAX_DEVICES },
       // 最新分发包：面板拿它跟每台设备的 versionCode 比，标出「有新版」。
       // 没有包时 code=0，页面不画升级提示。
       latest: (() => {
@@ -2157,7 +2335,7 @@ const server = http.createServer((req, res) => {
   // 唯一有意义的字段 —— 页面照着它写「预留 · 未接通」。
   if (p === '/admin/api/mailcfg' && req.method === 'POST') {
     if (!adminAllowed(req)) return denyAdmin(res);
-    return readBody(req, (buf) => {
+    return readBody(req, res, (buf) => {
       let body;
       try {
         body = JSON.parse(buf.toString('utf8'));
@@ -2188,7 +2366,7 @@ const server = http.createServer((req, res) => {
 
   if (p === '/admin/quota' && req.method === 'POST') {
     if (!adminAllowed(req)) return denyAdmin(res);
-    return readBody(req, (buf) => {
+    return readBody(req, res, (buf) => {
       let body;
       try {
         body = JSON.parse(buf.toString('utf8'));
@@ -2200,7 +2378,13 @@ const server = http.createServer((req, res) => {
       if (!id || !Number.isFinite(limit) || limit < 0 || limit > 10000) {
         return json(res, 400, { error: '要 { id, limit }，limit 取 0~10000' });
       }
-      const d = deviceEntry(id);
+      if (limit > HARD_LIMIT) {
+        return json(res, 400, {
+          error: `limit 超过单机硬顶 ${HARD_LIMIT}（改 env DAILY_LIMIT 并重启才能提高）`,
+        });
+      }
+      const d = admitDevice(id, null);
+      if (!d) return denyDevice(res);
       d.limit = Math.floor(limit);
       if (typeof body.note === 'string') d.note = body.note.slice(0, 40);
       saveStore();
@@ -2244,7 +2428,7 @@ function cli() {
   }
 
   if (cmd === 'devices') {
-    loadStore();
+    loadStoreOrExit();
     const today = dayKey();
     for (const id of Object.keys(store.devices)) {
       const d = store.devices[id];
@@ -2256,7 +2440,7 @@ function cli() {
 }
 
 if (!cli()) {
-  loadStore();
+  loadStoreOrExit();
   if (!UPSTREAM_KEY) {
     console.error('[relay] 警告：没设 UPSTREAM_KEY，所有请求都会返回 500');
   }
@@ -2284,8 +2468,8 @@ if (!cli()) {
     }
     process.exit(1);
   });
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[relay] 监听 0.0.0.0:${PORT}（穿透工具指向 127.0.0.1:${PORT} 即可）`);
+  server.listen(PORT, HOST, () => {
+    console.log(`[relay] 监听 ${HOST}:${PORT}（穿透工具指向 127.0.0.1:${PORT} 即可）`);
     console.log(`[relay] 上游 ${UPSTREAM} · 模式 ${AUTH_MODE} · 每日 ${DAILY_LIMIT} 条`);
     console.log(`[relay] 管理接口：${ADMIN_TOKEN ? 'X-Admin-Token 口令保护' : '仅本机（未设 ADMIN_TOKEN）'}`);
     console.log(`[relay] 设备面板：http://127.0.0.1:${PORT}/admin`

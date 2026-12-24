@@ -78,3 +78,6 @@ local-shots/
 /relay/apk/
 # encode_dist.py 记住的「上次用的地址和模型」（不含 key，但会随穿透域名变，不入库）
 /relay/dist-source.json
+
+# 本机归档可能含媒体、界面样本或临时调试资料；只保留在本机。
+/本机归档/

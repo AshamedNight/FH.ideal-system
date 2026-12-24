@@ -547,8 +547,7 @@ class ReplyEngine(
         // 因为它们要的重写指令可以合并成一条，没必要各花一次调用。
         var reinforced = false
         var reinforceTail = ""
-        var inTokens = 0
-        var outTokens = 0
+        val requestBudget = ReplyRequest.Budget()
         var estIn = 0
         for (attempt in 1..MAX_ATTEMPTS) {
             val user = when {
@@ -560,11 +559,7 @@ class ReplyEngine(
             }
 
             // 每轮重新组装：system（字节级稳定，缓存友好）+ 历史 + 本轮指令
-            val messages = ArrayList<LlmClient.Message>(history.size + 2)
-            messages.add(LlmClient.Message("system", system))
-            messages.addAll(history)
-            messages.add(LlmClient.Message("user", user))
-            estIn += messages.sumOf { estimateTokens(it.content) }
+            val messages = ReplyRequest.messages(system, history, user)
 
             // 演练模式：不联网，用你注入的问答样例拼回复。
             //
@@ -593,18 +588,13 @@ class ReplyEngine(
                 }
                 LlmClient.Result.Ok(drillText)
             } else {
-                // 采样参数来自人设：0.75 左右最像人，频率惩罚 0.25 压复读
-                client.chat(
-                    messages,
-                    temperature = persona.tone.temperature,
-                    frequencyPenalty = persona.tone.frequencyPenalty,
-                )
+                requestBudget.request(rewrite = attempt > 1) { maxTokens ->
+                    estIn += messages.sumOf { estimateTokens(it.content) }
+                    client.chat(messages, maxTokens, persona.tone.temperature, persona.tone.frequencyPenalty)
+                }
             }
             if (resp is LlmClient.Result.Err) return Result.Failed(resp.reason)
             val ok = resp as LlmClient.Result.Ok
-            // 重写也要算钱，所以累加而不是覆盖
-            inTokens += ok.inputTokens
-            outTokens += ok.outputTokens
 
             // 去掉句号：小陈/小张打字都不发句号（微习惯，见人设 few_shot；两份真实语料
             // 110/64 条消息一个句号都没有）。原来只去末尾一个，中间管不到；
@@ -738,8 +728,8 @@ class ReplyEngine(
                         return Result.Draft(
                             text = parts.joinToString("\n"),
                             attempts = attempt,
-                            inputTokens = inTokens,
-                            outputTokens = outTokens,
+                            inputTokens = requestBudget.inputTokens,
+                            outputTokens = requestBudget.outputTokens,
                             estimatedInputTokens = estIn,
                             single = true,
                             parts = parts,
@@ -747,7 +737,7 @@ class ReplyEngine(
                         )
                     }
                 }
-                return Result.Draft(text, attempt, inTokens, outTokens, estIn, source = sourceLabel())
+                return Result.Draft(text, attempt, requestBudget.inputTokens, requestBudget.outputTokens, estIn, source = sourceLabel())
             }
             lastHit = hit
         }
@@ -930,6 +920,10 @@ class ReplyEngine(
     private fun isClosingRemark(text: String): Boolean =
         CLOSING_REMARKS.any { text.contains(it) }
 
+    /** 当前人设声明的口癖（tone.catchphrases）；没挂人设时为空。 */
+    private val personaCatchphrases = persona.tone.catchphrases.map { it.replace(PUNCT_STRIP, "") }
+        .filter { it.isNotEmpty() }.toSet()
+
     /**
      * 对方发了有信息量的实质内容，但我方只回了纯附和/无抓手短词（把话聊死）。
      */
@@ -948,6 +942,7 @@ class ReplyEngine(
         if (peerMood == Emotion.Mood.COLD || Emotion.needsComfort(peerMood)) return false
         val myBare = reply.replace(PUNCT_STRIP, "")
         if (myBare.isEmpty()) return false
+        if (myBare in personaCatchphrases) return false
         if (myBare in PERFUNCTORY_REPLIES) return true
         return peerBare.length >= 12 && myBare.length <= 4 && !looksLikeQuestion(reply)
     }
@@ -1173,10 +1168,15 @@ class ReplyEngine(
             java.util.Calendar.SATURDAY, java.util.Calendar.SUNDAY -> "，周末"
             else -> ""
         }
+        // 2026-12-22：原来 17~19 点写的是「可以说下班、路上这类话」。
+        // 实测 lian 采样 82 条里「刚下班」出现 17 次(21%)，而且同题三次里两次都以它开头 ——
+        // 根源就是这句话在鼓励模型拿「刚下班」当万能状态句。改成「可以说，但别当万能开场」，
+        // 并明确 22~23 点也别说「刚下班回家」（真刚到家，但「刚下班」这个说法读着像傍晚）。
         val ban = when (hour) {
             in 9..16 -> "别说\"刚下班\"\"还没下班\"\"下班回家\"这类话，这个点人在上班或午休。"
-            in 17..19 -> "可以说下班、路上这类话。"
-            in 22..23, in 0..4 -> "可以说准备睡了、熬夜这类话，别说早上好。"
+            in 17..19 -> "可以说下班、路上这类话，但别当万能开场，也别每条都拿它起头。"
+            in 22..23, in 0..4 -> "可以说准备睡了、熬夜这类话，别说早上好；这个点也别说「刚下班」「刚到家」。"
+            in 5..8 -> "这个点说早上好、刚起、赶路这类话。"
             else -> ""
         }
         return "${period}${hour}点${weekend}。$ban".trim()
@@ -1512,45 +1512,10 @@ class ReplyEngine(
         return t.replace(EMOJI_STRIP, "").isEmpty()
     }
 
-    /**
-     * 相邻同向气泡合并成一条。
-     *
-     * 对方连发三条「在吗」「忙不忙」「在干嘛」，本质是**一次打断**，
-     * 拆成三条 user 会让模型以为对方说了三句话、逐句去回。
-     * 合并之后 16 轮上下文能覆盖 25~35 条原始气泡。
-     */
-    private fun mergeConsecutive(turns: List<Turn>): List<Turn> {
-        val out = ArrayList<Turn>(turns.size)
-        for (t in turns) {
-            val text = t.text.trim()
-            if (text.isEmpty()) continue
-            val last = out.lastOrNull()
-            if (last != null && last.fromOther == t.fromOther) {
-                out[out.size - 1] = Turn(
-                    last.text + "\n" + text,
-                    t.fromOther,
-                    last.fromAssistant || t.fromAssistant,
-                )
-            } else {
-                out.add(Turn(text, t.fromOther, t.fromAssistant))
-            }
-        }
-        return out
-    }
-
-    /**
-     * 把对话变成 user/assistant 的纯对话列表。
-     *
-     * 两条硬约束（网关会直接 400 的地方）：
-     * 1. `system` 之后第一条必须是 `user` —— 开头可能是我方气泡，丢掉即可；
-     * 2. 相邻两条不能同角色 —— 合并已经保证，这里只做兜底。
-     *
-     * 末条如果是对方，这里**丢掉**：本轮那条 user 指令里已经原样引用了他这句话，
-     * 留着会变成连续两条 user。
-     */
-    private fun buildHistory(turns: List<Turn>): List<LlmClient.Message> {
+    /** Render platform labels before coalescing consecutive bubbles of the same role. */
+    internal fun buildHistory(turns: List<Turn>): List<LlmClient.Message> {
         val out = ArrayList<LlmClient.Message>()
-        for (t in mergeConsecutive(turns)) {
+        for (t in turns) {
             val role = if (t.fromOther) "user" else "assistant"
             val text = ctxText(t).trim()
             if (text.isEmpty()) continue
@@ -1562,7 +1527,6 @@ class ReplyEngine(
                 out.add(LlmClient.Message(role, text))
             }
         }
-        if (out.isNotEmpty() && out.last().role == "user") out.removeAt(out.size - 1)
         return out
     }
 
@@ -1654,10 +1618,12 @@ class ReplyEngine(
             appendLine()
         }
 
-        val shown = turns.takeLast(CONTEXT_TURNS)
+        // 2026-12-23 审阅 0-5：**历史不在 user 里重复一遍**。
+        // 原来「# 最近的对话」（CONTEXT_TURNS 条，全文）和「# 更早聊过」（OLDER_TURNS 条，
+        // 每行 36 字）把同一批 turns 又渲染了一份，而 messages 里已经有原生多轮 history
+        // —— 每次请求 token 翻倍、还容易让模型当成"另一个人转述"。现在历史只在
+        // messages 那条通道里（buildHistory），user 只留动态上下文 + 当前那句。
         // 「关于对方」：从会话记忆库里读出来的事实，跨会话、跨重启都还在。
-        //
-        // 放在"更早聊过"之前：它是结论，比"聊过什么话题"重要得多。
         // 措辞上必须压住两件事 —— ① 别像查户口一样逐条复述；
         // ② 和这一屏对话冲突时以对话为准（数据库里可能存着三天前的旧值）。
         if (facts.isNotEmpty()) {
@@ -1698,28 +1664,9 @@ class ReplyEngine(
             appendLine()
         }
 
-        // 更早的内容压成一行提醒。
-        //
-        // 为什么不是"再多塞几条全文"：token 是每条消息都要付的，历史越长每条越贵。
-        // 而"更早"这部分真正的作用只有一个 —— 别把聊过的话题当新话题再问一遍。
-        // 所以每条只留 16 字，够认出话题，不够复述。
-        val older = turns.dropLast(shown.size).takeLast(OLDER_TURNS)
-        if (older.isNotEmpty()) {
-            appendLine("# 更早聊过（只用来避免重复提问，不要复述、不要接着这个话题再问）")
-            appendLine(
-                older.joinToString("；") { t ->
-                    (if (t.fromOther) "对方说" else "我说") +
-                        "「" + ctxText(t).replace("\n", " ").take(OLDER_CHARS) + "」"
-                }
-            )
-            appendLine()
-        }
-
-        appendLine("# 最近的对话")
-        shown.forEach { t ->
-            appendLine((if (t.fromOther) "对方：" else "我：") + ctxText(t).replace("\n", " "))
-        }
-        appendLine()
+        // （历史渲染段已删：见上面「历史不在 user 里重复一遍」的说明。
+        //   CONTEXT_TURNS / OLDER_TURNS / OLDER_CHARS 三个常量保留给 buildHistory 的窗口
+        //   与 verify 用，别删 —— 它们管的是 messages 那条通道。）
 
         // 长度跟着对方走。**放 user 不放 system** —— 这个数随对方消息长度变，
         // 塞进 system 会让前缀缓存每次都失效（按字面命中，一个字变了就整段重算）。
@@ -1891,7 +1838,7 @@ class ReplyEngine(
         if (softHookMode in SOFT_HOOK_HINTS.indices) {
             appendLine("# 回完顺手把话递回去（别把话聊死）")
             appendLine(SOFT_HOOK_HINTS[softHookMode])
-            appendLine("- 不要只回「挺好的」「确实」「是这样的」「嗯嗯」就收尾，给对方留个轻松好接的抓手")
+            appendLine("- 可以用人设自己的口癖；对方有实际分享时，优先接住细节，再给个好接的抓手")
             appendLine()
         }
 
@@ -1902,7 +1849,6 @@ class ReplyEngine(
         // 于是问天气能答成吃饭 —— 输出语法上完全正常，语义上答了句废话。
         if (!reengage && lastOther != null && Grounding.isQuestion(lastOther.text)) {
             appendLine("# 他在问你一件事")
-            appendLine("他问的是：「" + ctxText(lastOther).take(40) + "」")
             appendLine("- 第一句就正面回答这件事，答案要能对上他问的那个点；答完再决定要不要说自己的")
             appendLine("- 不许拿别的事顶替。这件事没被回答，这条就不合格")
             appendLine("- 真的不知道就说「不知道」「没注意看」这类，别换成自己的事")
@@ -1919,7 +1865,7 @@ class ReplyEngine(
             appendLine("# 这一次是沉默破冰")
             appendLine("你上一条发出后对方一直没回。现在自然换个轻松的话头重新聊一句：")
             appendLine("- 绝不质问「怎么不回我」「在忙吗」「人呢」，不带怨气、不卑微")
-            appendLine("- 不要重复上面「最近的对话」里你已经发过但对方没回的话或类似句式")
+            appendLine("- 不要重复前面的聊天里你已经发过但对方没回的话或类似句式")
             appendLine("- 优先结合上面「关于对方」或之前聊过的轻松线索随口聊一句，")
             appendLine("  或者结合现在这个时段抛一个低门槛的二选一 / 日常小事")
             if (lastOther == null) {
@@ -2015,7 +1961,6 @@ class ReplyEngine(
 
     private companion object {
         const val MAX_ATTEMPTS = 2
-
         /** [lastHit] 的哨兵值：这次不是"命中禁词"，而是"内容要重写"（没提问 / 有套话）。 */
         const val REINFORCE = "\u0000reinforce"
 

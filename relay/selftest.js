@@ -19,6 +19,9 @@ const UP_PORT = 9911;
 const RELAY_PORT = 9912;
 const SIGNED_PORT = 9913;
 const PINNED_PORT = 9914;
+/** P0 回归用例专用端口（并发额度 / 新设备节流 / gzip 炸弹 / 原子写盘 / 管理页脚本）。 */
+const P0_PORT = 9915;
+const P0B_PORT = 9916;
 
 let pass = 0;
 let fail = 0;
@@ -59,12 +62,23 @@ function startMockUpstream() {
           res.writeHead(500, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ error: { message: '上游炸了' } }));
         }
-        const body = JSON.stringify({
-          choices: [{ message: { content: '在呢' } }],
-          usage: { prompt_tokens: 10, completion_tokens: 5 },
-        });
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(body);
+        if (model === 'interrupted') {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': 30 });
+          res.write('{}');
+          return setTimeout(() => res.destroy(), 30);
+        }
+        const answer = () => {
+          const body = JSON.stringify({
+            choices: [{ message: { content: '在呢' } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(body);
+        };
+        // slow：延迟 120ms 才回 —— 让并发请求在「检查通过」之后还停在途，
+        // 专门用来打「先查额度、回来才 +1」的 TOCTOU 窗口。
+        if (model === 'slow') return setTimeout(answer, 120);
+        answer();
       });
     });
     s.listen(UP_PORT, '127.0.0.1', () => resolve(s));
@@ -73,7 +87,9 @@ function startMockUpstream() {
 
 function startRelay(port, env) {
   const child = spawn(process.execPath, [path.join(__dirname, 'relay.js')], {
-    env: Object.assign({}, process.env, env, { PORT: String(port) }),
+    env: Object.assign({}, process.env, { REPORTS: env.DATA + '-reports', APK_DIR: env.DATA + '-apk',
+      OPEN_ADMIN: '0', GH_REPO: '', GLOBAL_DAILY_MAX: '3000', NEW_DEV_PER_IP_HOUR: '10', MAX_DEVICES: '500', MODEL: ''
+    }, env, { PORT: String(port), HOST: '127.0.0.1' }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.on('data', () => {});
@@ -542,11 +558,17 @@ async function incident(port, token, payload) {
   const healthNoTok = await fetch(`http://127.0.0.1:${PINNED_PORT}/admin/api/health`);
   check('健康度无口令 → 403', healthNoTok.status, 403);
 
-  // 机型是分组依据：先把两台钉成不同机型
+  // 机型是分组依据：先把两台钉成不同机型。
+  // 必须「停 → 改盘 → 重启」：saveStore 现在有 50ms 节流合并，刚才的心跳/现场
+  // 事件可能还压在内存里没落盘 —— 直接改盘会被稍后那一次落盘盖回去（实测偶发：
+  // 两台机型都变成空串 → 并成一组）。停掉进程还能顺带把 pending 那份 flush 掉。
+  pinR.kill();
+  await sleep(200);
   patchDevices((dv) => {
     if (dv.phoneDDDDDD) dv.phoneDDDDDD.model = 'Redmi Note 12';
     if (dv.phoneEEEEEE) dv.phoneEEEEEE.model = 'Mi 11';
   });
+  pinR = await restartPinned();
   const NOWH = Date.now();
   const yAt = NOWH - 26 * 3600 * 1000;      // 昨天：只当基准，绝不进今日增量
   const t0 = NOWH - 20 * 60 * 1000;
@@ -683,6 +705,141 @@ async function incident(port, token, payload) {
   check('汇总回读到刚存的那个邮箱', (dig2.mail || {}).email, 'me@163.com');
   check('面板写明不会发信', /不会发信/.test(hPage), true);
   check('面板有汇总横幅', /id="dig"/.test(hPage), true);
+
+  // ================================================================== P0 回归（2026-12-23 审阅报告）
+  // 这些用例在修之前都该失败；修完才转绿。全部打「行为」，不是查源码字符串。
+  console.log('\n【P0】审阅报告发现的问题逐条回归');
+  {
+    // ---------- P0-A：并发请求绕过每日额度（TOCTOU） ----------
+    // 额度 3，同一台设备同时发 6 条 slow：改前 6 条全通过检查（都看到 used=0）
+    // → 6 个 200；改后预占在途，最多 3 条 200，其余 429，最终 used=3。
+    const p0data = path.join(tmp, 'p0.json');
+    const p0 = startRelay(P0_PORT, {
+      UPSTREAM: `http://127.0.0.1:${UP_PORT}/v1`, UPSTREAM_KEY: 'test-key',
+      DAILY_LIMIT: '3', AUTH_MODE: 'open', DATA: p0data, REPORTS: path.join(tmp, 'p0reports'),
+    });
+    if (!(await waitUp(`http://127.0.0.1:${P0_PORT}/healthz`))) { check('p0 起来', false, true); }
+    else {
+      const par = await Promise.all(Array.from({ length: 6 }, () => chat(P0_PORT, 'devTOCTOUAA', 'slow')));
+      const ok200 = par.filter((x) => x.status === 200).length;
+      const n429 = par.filter((x) => x.status === 429).length;
+      check('并发 6 条只有 3 条放行（额度 3）', ok200, 3);
+      check('其余 3 条 429 而不是全放行', n429, 3);
+      const q = await (await fetch(`http://127.0.0.1:${P0_PORT}/v1/quota`, {
+        headers: { Authorization: 'Bearer devTOCTOUAA' },
+      })).json();
+      check('最终计账 used=3（不是 6）', q.used, 3);
+
+      // ---------- P0-B：换 deviceId 刷号（新设备节流） ----------
+      // 默认 NEW_DEV_PER_IP_HOUR=10：同 IP 新建 10 台放行、第 11 台 403。
+      // 用 boom（上游 500）建号：deviceEntry 发生在 forward 之前，所以每台都建档。
+      // 但 500 会在 settle(false) 里回滚额度，不影响计数。
+      // 注意：本用例里 p0 上已经建过 1 台（devTOCTOUAA），所以还能建 9 台。
+      // 用一个没人用过的本机地址来隔离计数不现实（fetch 源地址固定 127.0.0.1），
+      // 所以这里数「本端口里所有成功的 / 403 一共 10 台」，再建第 11 台必被拦。
+      const codes = [];
+      for (let i = 0; i < 10; i++) {
+        const r = await chat(P0_PORT, 'devRATE' + String(i).padStart(4, '0'), 'boom');
+        codes.push(r.status);
+      }
+      check('这 10 台里前 9 台放行（加上 devTOCTOUAA 共 10 台）', codes.filter((c) => c !== 403).length, 9);
+      check('第 10 台 devRATE 就被 403（第 11 台新设备）', codes.filter((c) => c === 403).length, 1);
+      check('被拦的是 403 device_rate_limited', codes.find((c) => c === 403), 403);
+      const rMore = await chat(P0_PORT, 'devRATE9999', 'boom');
+      check('再建一台还是 403', rMore.status, 403);
+
+      // ---------- P0-C：Gzip Bomb（解压必须限长） ----------
+      const zlib = require('zlib');
+      const bigGz = zlib.gzipSync(Buffer.alloc(3 * 1024 * 1024, 0x61)); // 3MB 全 'a'，压完几百字节
+      const rb = await fetch(`http://127.0.0.1:${P0_PORT}/v1/incident`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer devTOCTOUAA', 'Content-Type': 'application/json',
+          'Content-Encoding': 'gzip',
+        },
+        body: bigGz,
+      });
+      check('gzip 解压超 2MB → 400（不是 200 / 不是 OOM）', rb.status, 400);
+      const tinyGz = zlib.gzipSync(Buffer.from(JSON.stringify({ code: 'CRASH', msg: 'x' })));
+      const rb2 = await fetch(`http://127.0.0.1:${P0_PORT}/v1/incident`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer devTOCTOUAA', 'Content-Type': 'application/json',
+          'Content-Encoding': 'gzip',
+        },
+        body: tinyGz,
+      });
+      check('正常大小的 gzip 现场包仍 200', rb2.status, 200);
+
+      // ---------- P0-D：账本原子写盘 ----------
+      await sleep(150); // 等节流窗口落盘
+      const rawLedger = fs.readFileSync(p0data, 'utf8');
+      let parsed = null;
+      try { parsed = JSON.parse(rawLedger); } catch (_) {}
+      check('账本文件是合法完整 JSON（不是半截）', parsed !== null, true);
+      check('账本里有刚才那台设备', !!(parsed && parsed.devices && parsed.devices.devTOCTOUAA), true);
+      check('没有 .tmp 残留（rename 换过去了）', fs.existsSync(p0data + '.tmp'), false);
+
+      // ---------- P0-E：管理页脚本里 incLabel 有定义且能执行 ----------
+      const pageHtml = await (await fetch(`http://127.0.0.1:${P0_PORT}/admin`)).text();
+      check('页面脚本里有 function incLabel', /function\s+incLabel\s*\(/.test(pageHtml || ''), true);
+      check('页面内联了 INC_LABEL', /var\s+INC_LABEL\s*=/.test(pageHtml || ''), true);
+      const vm = require('vm');
+      const mDef = (pageHtml || '').match(/var INC_LABEL=(\{.*?\});/);
+      const mFn = (pageHtml || '').match(/function incLabel\(code\)\{[^}]*\}/);
+      let labelOk = false;
+      if (mDef && mFn) {
+        try {
+          const ctx = vm.createContext({});
+          vm.runInContext('var INC_LABEL=' + mDef[1] + ';' + mFn[0] + ';', ctx);
+          labelOk = vm.runInContext('incLabel("SEND_NO_EFFECT")', ctx) === '点了发送没上屏'
+            && vm.runInContext('incLabel("NOPE")', ctx) === 'NOPE';
+        } catch (_) {}
+      }
+      check('incLabel 在页面脚本里可执行且命中中文标签', labelOk, true);
+    }
+    p0.kill();
+  }
+
+  console.log('\n【P0 follow-up】body, upstream, global cap, device capacity and corrupt ledger');
+  const capData = path.join(tmp, 'cap.json');
+  const cap = startRelay(P0B_PORT, {
+    UPSTREAM: `http://127.0.0.1:${UP_PORT}/v1`, UPSTREAM_KEY: 'test-key',
+    AUTH_MODE: 'open', DAILY_LIMIT: '1', GLOBAL_DAILY_MAX: '2', MAX_DEVICES: '3',
+    NEW_DEV_PER_IP_HOUR: '0', ADMIN_TOKEN: ADM, DATA: capData,
+  });
+  const base = `http://127.0.0.1:${P0B_PORT}`;
+  try {
+    if (!(await waitUp(base + '/healthz'))) throw new Error('P0 follow-up server did not start');
+    const post = body => fetch(base + '/v1/chat/completions', {
+      method: 'POST', headers: { Authorization: 'Bearer testFirstA' }, body,
+    });
+    check('malformed JSON rejected before reservation', (await post('{')).status, 400);
+    check('unexpected JSON shape rejected', (await post('null')).status, 400);
+    check('oversize body rejected before reservation', (await post(' '.repeat(513 * 1024))).status, 413);
+    check('incomplete mock upstream response settles', (await chat(P0B_PORT, 'testFirstA', 'interrupted')).status, 502);
+    check('parent request still has its full allowance', (await chat(P0B_PORT, 'testFirstA')).used, '1');
+    check('new device gate can be disabled', (await beat(P0B_PORT, 'testOldest', {})).status, 200);
+    await sleep(20);
+    await beat(P0B_PORT, 'testRecent', {});
+    await sleep(20);
+    check('new admission at capacity succeeds', (await beat(P0B_PORT, 'testNewest', {})).status, 200);
+    const devices = await (await fetch(base + '/admin/devices', { headers: { 'X-Admin-Token': ADM } })).json();
+    check('only the oldest eligible device was evicted', devices.devices.map(d => d.id).sort(),
+      ['testFirstA', 'testNewest', 'testRecent']);
+    const results = await Promise.all([chat(P0B_PORT, 'testRecent', 'slow'), chat(P0B_PORT, 'testNewest', 'slow')]);
+    check('last global slot has exactly one winner', results.map(x => x.status).sort(), [200, 429]);
+    check('global rejection gives the right cause', results.find(x => x.status === 429)?.body?.error?.type, 'global_limit');
+  } finally { cap.kill(); }
+  const badLedger = path.join(tmp, 'corrupt.json');
+  fs.writeFileSync(badLedger, '{');
+  const broken = startRelay(P0B_PORT, { DATA: badLedger });
+  const ended = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { broken.kill(); reject(new Error('corrupt ledger did not stop startup')); }, 2000);
+    broken.once('exit', code => { clearTimeout(timer); resolve(code); });
+  });
+  check('corrupt ledger fails startup', ended, 1);
+  check('corrupt ledger is not overwritten', fs.readFileSync(badLedger, 'utf8'), '{');
 
   pinR.kill();
   up.close();

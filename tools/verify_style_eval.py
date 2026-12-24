@@ -66,8 +66,8 @@ for bad in ("requests", "urllib", "http.client", "openai", "socket", "subprocess
     check(bad not in src, "不依赖 %s（不联网、不调模型）" % bad)
 for bad in ("random", "time.time", "datetime", "uuid", "time_ns"):
     check(bad not in src, "不用 %s（同一份语料/草稿跑两次一样）" % bad)
-check('os.path.join(ROOT, "corpus", "eval")' in src and 'SETS_DIR = os.path.join(EVAL_DIR, "sets")' in src,
-      "题集落盘只在 corpus/eval/sets/（草稿/模板/报告在 corpus/eval/ 根，不会混成题集）")
+check('os.path.join(ROOT, "corpus", "eval")' in src and 'SETS_DIR = os.environ.get("EVAL_SETS_DIR") or os.path.join(EVAL_DIR, "sets")' in src,
+      "题集落盘只在 corpus/eval/sets/（草稿/模板/报告在 corpus/eval/ 根，不会混成题集）；EVAL_SETS_DIR 只作补充题集的显式覆盖")
 check("/corpus/" in read(os.path.join(ROOT, ".gitignore")),
       ".gitignore 已忽略 /corpus/（题集含真实原句，不入库）")
 check("PASS_SCORE_RATIO = 0.85" in src and "PASS_LEN_TOL = 0.5" in src,

@@ -676,6 +676,42 @@ class SettingsActivity : Activity() {
         }
         adv.addView(timeGroup)
 
+        // ---- 场景模式（D1：2026-12-22 从高级区「说话风格」旁边提出来，单独成段）----
+        //
+        // 它管的是「这一轮想把对话推到哪」，和语气（说话风格）是两件事，
+        // 天天要用、且容易和风格混；所以放在常驻区、紧挨在说话风格之前，
+        // 不再要求先点开「高级」才找得到。
+        root.addView(section("场景模式"))
+        root.addView(
+            note(
+                "管「这一轮想让对话走到哪」，和说话风格（管语气）是两件事，可以叠着用。\n" +
+                    "选项来自一张表（SceneMode），加场景不用改这里；「日常」等于不加任何指令。\n" +
+                    "只改这一轮的收尾方式，不改人设事实、长度和底线；演练模式下不生效。"
+            )
+        )
+        val sceneGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        SceneMode.ALL.forEach { item ->
+            val rb = RadioButton(this).apply {
+                text = item.label
+                textSize = 11f
+                setTextColor(getColor(R.color.ink))
+                setPadding(0, dp(6), dp(6), dp(6))
+                id = View.generateViewId()
+                tag = item.id
+                isChecked = config.sceneMode == item.id
+            }
+            sceneGroup.addView(rb)
+        }
+        sceneGroup.setOnCheckedChangeListener { group, checkedId ->
+            val rb = group.findViewById<RadioButton>(checkedId)
+            (rb?.tag as? String)?.let { config.sceneMode = it }
+        }
+        // 值认不出来（手改过配置）时，把默认场景选上，让界面和实际生效的一致
+        if (sceneGroup.checkedRadioButtonId == -1 && sceneGroup.childCount > 0) {
+            (sceneGroup.getChildAt(0) as? RadioButton)?.isChecked = true
+        }
+        root.addView(sceneGroup)
+
         adv.addView(section("说话风格"))
         adv.addView(
             note(
@@ -707,36 +743,6 @@ class SettingsActivity : Activity() {
         }
         adv.addView(styleGroup)
 
-        adv.addView(section("场景模式"))
-        adv.addView(
-            note(
-                "管「这一轮想让对话走到哪」，和说话风格（管语气）是两件事，可以叠着用。\n" +
-                    "选项来自一张表（SceneMode），加场景不用改这里；「日常」等于不加任何指令。\n" +
-                    "只改这一轮的收尾方式，不改人设事实、长度和底线；演练模式下不生效。"
-            )
-        )
-        val sceneGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        SceneMode.ALL.forEach { item ->
-            val rb = RadioButton(this).apply {
-                text = item.label
-                textSize = 11f
-                setTextColor(getColor(R.color.ink))
-                setPadding(0, dp(6), dp(6), dp(6))
-                id = View.generateViewId()
-                tag = item.id
-                isChecked = config.sceneMode == item.id
-            }
-            sceneGroup.addView(rb)
-        }
-        sceneGroup.setOnCheckedChangeListener { group, checkedId ->
-            val rb = group.findViewById<RadioButton>(checkedId)
-            (rb?.tag as? String)?.let { config.sceneMode = it }
-        }
-        // 值认不出来（手改过配置）时，把默认场景选上，让界面和实际生效的一致
-        if (sceneGroup.checkedRadioButtonId == -1 && sceneGroup.childCount > 0) {
-            (sceneGroup.getChildAt(0) as? RadioButton)?.isChecked = true
-        }
-        adv.addView(sceneGroup)
 
         adv.addView(section("精力"))
         adv.addView(
@@ -1280,16 +1286,13 @@ class SettingsActivity : Activity() {
 
         // 从问答助手点「看设置」跳过来时，滚到对应段落。
         //
-        // 为什么要 post：`scrollToSection` 读的是 `target.top`，那是布局结果。
-        // 刚 setContentView 时还没量过，读到的是 0，于是"跳了但停在顶上" ——
-        // 看起来像跳转没生效，其实只是早了半帧。
         (intent.getStringExtra(EXTRA_FOCUS) ?: "").takeIf { it.isNotBlank() }?.let { want ->
             // 「节奏护栏」在默认收起的高级区里。不先展开，滚过去是一片空白。
             if (findSection(adv, want) != null) {
                 adv.visibility = View.VISIBLE
                 advToggle.text = "收起高级"
             }
-            scroll.post { scrollToSection(root, want) }
+            scrollToSection(root, want)
         }
     }
 
@@ -1318,6 +1321,7 @@ class SettingsActivity : Activity() {
         val targets = listOf(
             "模型",
             "目标应用",
+            "场景模式",
             "开场白（钩子库）",
             "回完主动提一个问题",
             "会话记忆（记住对方是谁）",
@@ -1354,8 +1358,24 @@ class SettingsActivity : Activity() {
             Toast.makeText(this, "这一页没有「$title」", Toast.LENGTH_SHORT).show()
             return
         }
-        // top 是相对内容区的坐标，减去一点边距，让标题上方留一行空白
-        sv.smoothScrollTo(0, (target.top - dp(10)).coerceAtLeast(0))
+        fun scrollAfterLayout() {
+            if (isFinishing || isDestroyed || !target.isShown) return
+            val rect = android.graphics.Rect(0, 0, target.width, target.height)
+            root.offsetDescendantRectToMyCoords(target, rect)
+            sv.scrollTo(0, (rect.top - dp(10)).coerceAtLeast(0))
+        }
+        if (root.isLaidOut && !root.isLayoutRequested) {
+            scrollAfterLayout()
+        } else {
+            // GONE → VISIBLE must get one full layout before reading descendant coordinates.
+            root.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    root.viewTreeObserver.removeOnPreDrawListener(this)
+                    scrollAfterLayout()
+                    return true
+                }
+            })
+        }
     }
 
     /**

@@ -230,11 +230,24 @@ class MainActivity : Activity() {
             }
         }
         setContentView(buildUi())
-        load()
+        // Ephemeral fixtures: do not overwrite the operator's saved sandbox chats.
+        if (intent.getBooleanExtra("p0Ime", false)) {
+            convs.add(Conv("小鹿", mutableListOf(Msg(false, "今天去哪散步", null)), 1))
+            convs.add(Conv("小林", mutableListOf(Msg(false, "明天几点见", null)), 1))
+            val history = mutableListOf(Msg(false, "上页的消息", null))
+            repeat(3) { i -> history.add(Msg(true, List(8) { "历史记录 $i" }.joinToString("\n"), null)) }
+            convs.add(Conv("小雨", history, 1))
+            openIndex = 0
+        } else load()
         if (convs.isEmpty()) seed()
         if (openIndex !in convs.indices) openIndex = -1
         renderAll()
         if (openIndex >= 0) openChat(openIndex) else openList()
+        if (intent.getBooleanExtra("p0Ime", false)) {
+            input.requestFocus()
+            window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        }
         // `am start --ez scene true`：直接把「按真实 dump 重建」的场景层打开，
         // 省一次长按标题（场景层开启后标题 GONE，只能长按场景退出来）。
         if (intent?.getBooleanExtra("scene", false) == true && !sceneOn) toggleScene()
@@ -1008,6 +1021,7 @@ class MainActivity : Activity() {
     private fun prefs() = getSharedPreferences("sandbox", MODE_PRIVATE)
 
     private fun save() {
+        if (intent.getBooleanExtra("p0Ime", false)) return
         try {
             val arr = JSONArray()
             for (c in convs) {

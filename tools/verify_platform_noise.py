@@ -123,21 +123,23 @@ else:
         bad("ctxText 没看 fromAssistant —— 改成按文本判会把真人的话也换掉")
 
 # buildHistory：历史里那半边
-hb = body_of(re_src, "private fun buildHistory(")
+hb = body_of(re_src, "internal fun buildHistory(")
 if "ctxText(t)" not in hb:
     bad("buildHistory 没用 ctxText —— user 角色那条仍带着平台的名字")
 else:
     ok("buildHistory 走 ctxText")
 
-# 「最近的对话」与「更早聊过」：user 正文里那两处
-if 'ctxText(t).replace("\\n", " ")' not in re_src:
-    bad("「最近的对话」仍直接输出 t.text —— 模型看到的就是 `对方：来自缘分小助手`")
+# 2026-12-23 审阅 0-5：user 里的「# 最近的对话」「# 更早聊过」两段已删（历史只走
+# messages 原生多轮）。原来那两条断言改为「这两段不许再回来」—— 回来了就又重复发一遍
+# 历史（token 翻倍），而且 ctxText 的兜底必须仍然挂在 buildHistory 上（它在上面已经断言）。
+if 'appendLine("# 最近的对话")' in re_src:
+    bad("buildUser 又渲染「# 最近的对话」了 —— 历史只该走 messages 那条通道")
 else:
-    ok("「最近的对话」走 ctxText")
-if '"「" + ctxText(t)' not in re_src:
-    bad("「更早聊过」仍直接输出 t.text")
+    ok("buildUser 不再渲染「# 最近的对话」（历史只在 messages）")
+if 'appendLine("# 更早聊过' in re_src:
+    bad("buildUser 又渲染「# 更早聊过」了")
 else:
-    ok("「更早聊过」走 ctxText")
+    ok("buildUser 不再渲染「# 更早聊过」")
 
 # 两段「注意」不许再把原文引用回去（那就是把名字又递了一遍）
 if re.search(r"lastOther\.text\.take\(", re_src):

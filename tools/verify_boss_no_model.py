@@ -81,9 +81,16 @@ check("默认全关" in FEAT and "com.hpbr.bosszhipin" in FEAT and "一个总开
       "组说明写明只对 BOSS 生效、整套默认全关、插件页一个总开关")
 check("Preset.ALL -> !f.actsForYou" in FEAT,
       "「全开」仍不顺手打开 actsForYou 项（默认关的危险项不能被预设打开）")
-check("if (g == FeatureGroup.BOSS) root.addView(groupCard(g, items))" in PLUG
-      and "else root.addView(featureCard(it))" in PLUG,
-      "插件页 BOSS 组只画一个整套开关卡（不再让人挨个点）")
+# 2026-12-23：原来这条断言是「源码里有 if (g == FeatureGroup.BOSS) root.addView(...)」，
+# 但那行恰好写进了 items.forEach 里 —— 断言绿着、页面上 BOSS 卡画 5 遍（审阅 0-3）。
+# 现在改成：groupCard 必须在循环**外面**（when 分支），forEach 里只剩 featureCard。
+_gc_loop = re.search(r"items\.forEach \{(.*?)\n            \}", PLUG, re.S)
+check(_gc_loop is not None and "groupCard(" not in _gc_loop.group(1),
+      "groupCard 不在 items.forEach 循环里（否则 BOSS 5 项会画 5 张一样的卡）")
+check("when (g) {" in PLUG and "FeatureGroup.BOSS, FeatureGroup.WUBA -> root.addView(groupCard(g, items))" in PLUG,
+      "插件页 BOSS / 58 组在循环外各画一个整套开关卡（不再让人挨个点）")
+check("else -> items.forEach { root.addView(featureCard(it)) }" in PLUG,
+      "普通组才逐项画 featureCard")
 gc = between(PLUG, "private fun groupCard", "private fun featureCard")
 check("val onCount = items.count { Features.isOn(this, it) }" in gc
       and "val allOn = onCount == items.size" in gc

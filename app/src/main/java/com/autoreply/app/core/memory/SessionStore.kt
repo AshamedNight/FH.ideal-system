@@ -29,10 +29,10 @@ import com.autoreply.app.core.llm.Turn
 object SessionStore {
 
     private const val DB_NAME = "session_memory.db"
-    private const val DB_VER = 7
+    private const val DB_VER = 9
 
-    private class Helper(ctx: Context) :
-        SQLiteOpenHelper(ctx.applicationContext, DB_NAME, null, DB_VER) {
+    internal class Helper(ctx: Context, dbName: String = DB_NAME) :
+        SQLiteOpenHelper(ctx.applicationContext, dbName, null, DB_VER) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 """
@@ -114,7 +114,8 @@ object SessionStore {
                   peer TEXT NOT NULL,
                   text TEXT NOT NULL,
                   created_at INTEGER NOT NULL,
-                  used_at INTEGER NOT NULL DEFAULT 0
+                  used_at INTEGER NOT NULL DEFAULT 0,
+                  UNIQUE(pkg, peer, text)
                 )
                 """.trimIndent()
             )
@@ -210,12 +211,23 @@ object SessionStore {
                     )
                 }
             }
+            if (oldVersion < 9) {
+                // Also repair v8 databases that advanced their version without the index.
+                // Do not suppress failure: SQLiteOpenHelper must roll back this upgrade.
+                db.execSQL(MemorySql.MERGE_DETAIL_COOLDOWN)
+                db.execSQL(MemorySql.REMOVE_DUPLICATE_DETAILS)
+                db.execSQL(MemorySql.UNIQUE_DETAILS)
+            }
         }
     }
 
     @Volatile
     private var helper: Helper? = null
 
+    // **@Synchronized**：首调时两个线程可能同时判 helper==null，各建一个
+    // SQLiteOpenHelper（两个连接、两份写锁）—— 并发 observe 时就会互相锁。
+    // （2026-12-23 审阅 0-4：open() 原来没有同步）
+    @Synchronized
     private fun open(ctx: Context): SQLiteDatabase? = runCatching {
         (helper ?: Helper(ctx).also { helper = it }).writableDatabase
     }.getOrNull()
@@ -336,34 +348,13 @@ object SessionStore {
                 // 人确认过的那几条（置信度 1.0）不能被自动抽取覆盖 ——
                 // 用户把"她 28"改成"她 30"，下次抽取到 28 不该翻回去。
                 // 想让它重新自动维护：在「会话记忆」页把那条删掉即可。
-                val human = runCatching {
-                    db.query(
-                        "facts", arrayOf("k"),
-                        // 0.99 写成 SQL 字面量：confidence 是 REAL 列，
-                        // 用绑定参数传字符串 '0.99' 要靠类型亲和性转换，不同 ROM 的 SQLite 表现可能不一致。
-                        "pkg=? AND peer=? AND confidence >= 0.99",
-                        arrayOf(pkg, peer), null, null, null,
-                    ).use { c ->
-                        buildSet { while (c.moveToNext()) add(c.getString(0)) }
-                    }
-                }.getOrDefault(emptySet())
                 facts.forEach { f ->
-                    if (f.key in human) return@forEach
-                    db.insertWithOnConflict(
-                        "facts", null,
-                        ContentValues().apply {
-                            put("pkg", pkg)
-                            put("peer", peer)
-                            put("k", f.key)
-                            put("v", f.value)
-                            put("confidence", f.confidence)
-                            put("updated_at", now)
-                            put("src", f.src)
-                            // 被重新提到一次，新鲜度回满（衰减看的就是这个字段）
-                            put("last_seen_at", now)
-                        },
-                        SQLiteDatabase.CONFLICT_REPLACE,
-                    )
+                    // Both statements run in the same write transaction. No REPLACE, and
+                    // no SQLite 3.24 UPSERT syntax (API 26 includes an older SQLite).
+                    db.execSQL(MemorySql.INSERT_FACT_IF_MISSING,
+                        arrayOf<Any>(pkg, peer, f.key, f.value, f.confidence, now, f.src, now))
+                    db.execSQL(MemorySql.UPDATE_OBSERVED_FACT,
+                        arrayOf<Any>(f.value, f.confidence, now, f.src, now, pkg, peer, f.key))
                 }
 
                 // ---- 跟进项：她说过的"还没结果的事" ----
@@ -393,6 +384,8 @@ object SessionStore {
                 FactExtractor.extractDetails(turns).forEach { d ->
                     if (d.length < 3) return@forEach
                     runCatching {
+                        // UNIQUE(pkg, peer, text)（v8 补的）让 CONFLICT_IGNORE 真正生效：
+                        // 已存在的同一个细节不会被再插一行（原来没唯一约束 → 每轮插一条）。
                         db.insertWithOnConflict(
                             "details", null,
                             ContentValues().apply {

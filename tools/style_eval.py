@@ -46,7 +46,9 @@ import voice_profile as vp  # noqa: E402
 
 # 题集放子目录 sets/：草稿/模板/报告都写在 corpus/eval/ 根下，别让 load_items 把草稿当题集
 EVAL_DIR = os.path.join(ROOT, "corpus", "eval")
-SETS_DIR = os.path.join(EVAL_DIR, "sets")
+# 题集目录：默认 corpus/eval/sets；补充题集（网络自造）用环境变量指到 sets_extra 等，
+# 免得把自造题混进真实语料题集的 93 题口径里，也让 verify 的 93 题断言不受影响。
+SETS_DIR = os.environ.get("EVAL_SETS_DIR") or os.path.join(EVAL_DIR, "sets")  # 默认 sets/
 CONTEXT_TURNS = 12
 MIN_OVERLAP_LEN = 4
 # 参考线（只是给人看的「大概算接近」，不是硬标准；论文式精确阈值等有大批真机草稿再调）

@@ -25,6 +25,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -89,9 +90,9 @@ def upstream_base():
     return "https://api.deepseek.com/v1"
 
 
-def load_items(persona_filter="", limit=0):
+def load_items(persona_filter="", limit=0, ids=None):
     import glob
-    sets_dir = os.path.join(ROOT, "corpus", "eval", "sets")
+    sets_dir = os.environ.get("EVAL_SETS_DIR") or os.path.join(ROOT, "corpus", "eval", "sets")
     files = sorted(glob.glob(os.path.join(sets_dir, "*.jsonl")))
     if not files:
         raise SystemExit("没有题集：先 python tools/style_eval.py build")
@@ -112,9 +113,18 @@ def load_items(persona_filter="", limit=0):
                     "context": [{"role": t["role"], "text": t["text"]}
                                 for t in it.get("context", [])],
                 })
+    if ids:
+        want = set(ids)
+        items = [it for it in items if it["id"] in want]
     # 两个平台轮着来：先各 1 题、再各 2 题……这样试跑几题也能看到两个人设
-    items.sort(key=lambda it: (int(it["id"].split("#t")[-1]) if "#t" in it["id"] else 0,
-                               it["persona"], it["id"]))
+    def _tnum(it):
+        # 真实语料 id 形如 小陈同学#s02#t05 → 按 t 号排；自造题（补充#…/#lian#…）没有 #tNN
+        tok = it["id"].split("#t")[-1] if "#t" in it["id"] else ""
+        try:
+            return int(tok)
+        except ValueError:
+            return 0
+    items.sort(key=lambda it: (_tnum(it), it["id"], it["persona"]))
     if limit:
         items = items[:limit]
     return items
@@ -143,11 +153,36 @@ def main(argv=None):
     ap.add_argument("--provider", choices=["gateway", "deepseek"], default="gateway")
     ap.add_argument("--timeout", type=int, default=2400, help="等评测完成的最长秒数")
     ap.add_argument("--no-score", action="store_true")
+    ap.add_argument("--ids", default="", help="只跑这些题号（逗号分隔），用于重跑失败题/抽查")
+    ap.add_argument("--scene", default="normal",
+                    help="全部题统一用的场景模式：normal/hangu/buzou/liao/yue/lian")
+    ap.add_argument("--scene-set", default="",
+                    help="把每道题在多个场景下各跑一遍（逗号分隔，如 normal,lian,yue），"
+                         "用于同一题对比不同场景；产物目录会按场景分")
+    ap.add_argument("--tag", default="", help="给产物目录加后缀（如 model 名）")
+    ap.add_argument("--outdir", default="", help="直接指定产物目录（默认 corpus/eval/runs/<时间>[-tag]）")
+    ap.add_argument("--repeat", type=int, default=1,
+                    help="同一题同一场景重复跑 N 次（看生成是否稳定，如 3）")
     args = ap.parse_args(argv)
 
-    items = load_items(args.persona, args.limit)
-    if not items:
+    ids = [x.strip() for x in args.ids.split(",") if x.strip()]
+    scene = args.scene.strip() or "normal"
+    scene_set = [x.strip() for x in args.scene_set.split(",") if x.strip()]
+    # 题 × 场景 × 次数，统一展开；--limit 按原题数限制（不能把展开后的行截断）
+    base_items = load_items(args.persona, args.limit, ids=ids)
+    if not base_items:
         raise SystemExit("没有题可跑")
+    scenes = scene_set if scene_set else [scene]
+    items = []
+    for it in base_items:
+        for sc in scenes:
+            for rep in range(1, max(1, args.repeat) + 1):
+                row = dict(it)
+                row["_baseId"] = it["id"]
+                row["_case"] = it["id"] + "@" + sc + ("#r%d" % rep if args.repeat > 1 else "")
+                row["scene"] = sc
+                row["_rep"] = rep
+                items.append(row)
     personas = build_personas(items)
 
     # 设备检查
@@ -160,6 +195,7 @@ def main(argv=None):
         "baseUrl": base_url,
         "key": api_key,
         "model": model,
+        "sceneMode": scene,
         "personas": personas,
         "items": items,
     }, ensure_ascii=False).encode("utf-8")
@@ -196,8 +232,23 @@ def main(argv=None):
 
     raw_text = adb_path("shell", "run-as %s cat files/eval_out.jsonl" % PKG).stdout.decode("utf-8", "replace")
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    outdir = os.path.join(ROOT, "corpus", "eval", "runs", stamp)
+    suffix = ""
+    if args.tag:
+        suffix += "-" + re.sub(r"[^0-9A-Za-z_.-]+", "_", args.tag)[:40]
+    if scene_set:
+        suffix += "-scenes_" + "_".join(scene_set)
+    elif scene != "normal":
+        suffix += "-scene_" + scene
+    if args.repeat > 1:
+        suffix += "-x%d" % args.repeat
+    outdir = args.outdir or os.path.join(ROOT, "corpus", "eval", "runs", stamp + suffix)
     os.makedirs(outdir, exist_ok=True)
+    meta = {"model": model, "scene": scene, "scene_set": scene_set, "repeat": args.repeat,
+            "provider": args.provider, "count": len(items),
+            "ids": [it.get("_baseId", it.get("id")) for it in items]}
+    with open(os.path.join(outdir, "meta.json"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+        f.write("\n")
     raw_path = os.path.join(outdir, "raw.jsonl")
     with open(raw_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(raw_text)
@@ -232,7 +283,8 @@ def main(argv=None):
     drafts_path = os.path.join(outdir, "drafts.jsonl")
     with open(drafts_path, "w", encoding="utf-8", newline="\n") as f:
         for r in oks:
-            f.write(json.dumps({"id": r["id"], "draft": r["draft"]}, ensure_ascii=False) + "\n")
+            base = r.get("baseId") or r["id"]
+            f.write(json.dumps({"id": base, "draft": r["draft"]}, ensure_ascii=False) + "\n")
 
     adb_path("shell", "am", "force-stop", PKG)
 

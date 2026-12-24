@@ -35,6 +35,8 @@ class LlmClient(
 ) {
 
     sealed class Result {
+        abstract val inputTokens: Int
+        abstract val outputTokens: Int
         /**
          * [inputTokens]/[outputTokens] 来自服务端返回的 usage，网关不返回时为 0。
          *
@@ -45,15 +47,21 @@ class LlmClient(
          */
         data class Ok(
             val text: String,
-            val inputTokens: Int = 0,
-            val outputTokens: Int = 0,
+            override val inputTokens: Int = 0,
+            override val outputTokens: Int = 0,
             val finishReason: String = "",
         ) : Result() {
             /** 输出撞上 max_tokens 被截断（内容不完整，不是模型写错）。 */
             val truncated: Boolean get() = finishReason.equals("length", true)
         }
 
-        data class Err(val reason: String) : Result()
+        data class Err(
+            val reason: String,
+            val emptyContent: Boolean = false,
+            val finishReason: String = "",
+            override val inputTokens: Int = 0,
+            override val outputTokens: Int = 0,
+        ) : Result()
     }
 
     /** 地址填 mock 时走本地假回复：不联网、不花钱，用来验证管道。 */
@@ -175,7 +183,7 @@ class LlmClient(
             val choice = json.optJSONArray("choices")?.optJSONObject(0)
             val text = choice
                 ?.optJSONObject("message")
-                ?.optString("content")
+                ?.let { it.opt("content") as? String }
                 ?.trim()
                 .orEmpty()
             // stop / length / content_filter。取不到就是空串，不编。
@@ -188,7 +196,8 @@ class LlmClient(
             val inTok = usage?.optInt("prompt_tokens", 0) ?: 0
             val outTok = usage?.optInt("completion_tokens", 0) ?: 0
 
-            if (text.isEmpty()) Result.Err("返回里没有 content") else Result.Ok(text, inTok, outTok, finish)
+            if (text.isEmpty()) Result.Err("返回里没有 content", true, finish, inTok, outTok)
+            else Result.Ok(text, inTok, outTok, finish)
         } catch (e: Exception) {
             Result.Err("请求失败：${explain(e)}")
         } finally {

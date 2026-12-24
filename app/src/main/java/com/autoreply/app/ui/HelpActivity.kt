@@ -417,7 +417,9 @@ class HelpActivity : Activity() {
         appendLine("- 追问概率：${config.askChance}%，最短间隔 ${config.askGapMinutes} 分钟")
         appendLine("- 节奏：每条间隔 ${config.minGapSeconds} 秒，每小时上限 ${config.hourlyCap} 条，连发 ${config.burstLimit} 条后冷却 ${config.cooldownMinutes} 分钟")
         appendLine("- 开场白：${if (config.greetingEnabled) "开" else "关"}，库里 ${config.greetingLines.size} 条，多发 ${if (config.greetingMulti) "开" else "关"}")
-        appendLine("- 人设：${config.persona.ifBlank { "默认" }}；目标平台 ${config.targetPackages.size} 个")
+        val loaded = com.autoreply.app.core.persona.PersonaLoader.resolve(this@HelpActivity, config)
+        appendLine("- 人设：" + loaded.persona.name.ifBlank { "默认" } + "（" + loaded.source +
+            "）；目标平台 " + config.targetPackages.size + " 个")
         appendLine()
 
         // ---- 现场：读屏服务自己的状态 + 最近的操作记录 ----

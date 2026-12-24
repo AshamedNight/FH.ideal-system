@@ -125,6 +125,19 @@ check("eval_out.jsonl" in drv and "eval_in.json" in drv and "style_eval.py" in d
       "驱动：推题 → 拉结果 → 交给 style_eval score")
 check("--limit" in drv and "--timeout" in drv and "--no-score" in drv,
       "支持 --limit 试跑 / --timeout / --no-score")
+check("--ids" in drv and "--scene" in drv and "--scene-set" in drv,
+      "支持 --ids 按题号重跑 / --scene 全局场景 / --scene-set 同题多场景对比")
+check("--repeat" in drv and "_rep" in drv and "-x%d" in drv,
+      "支持 --repeat N 同题重复采样（观察生成稳定性），目录带 -xN 后缀")
+check('os.environ.get("EVAL_SETS_DIR")' in drv,
+      "驱动支持 EVAL_SETS_DIR 指定补充题集目录（默认 corpus/eval/sets）")
+check("sceneMode" in drv and "baseId" in drv and "_baseId" in drv,
+      "驱动把 sceneMode 传进去，并用 baseId 记回原题号（场景矩阵时 id 是 题号@场景）")
+check("scene" in kt and "defaultScene" in kt and "optString(\"sceneMode\", \"normal\")" in kt,
+      "EvalActivity 会读全局 sceneMode，且允许每题带 scene 覆盖")
+check("cfg.sceneMode = scene" in kt, "每题开跑前按题设置 cfg.sceneMode（真引擎读的就是它）")
+check("\"scene\", sceneUsed" in kt or "'scene', sceneUsed" in kt or "sceneUsed" in kt,
+      "输出里记下这题实际用的场景（排查/对比有用）")
 for bad in ["open(outdir\\", "git add", "git commit", "corpus/eval/sets"]:
     check(bad not in drv, "驱动里不出现 %s" % bad)
 

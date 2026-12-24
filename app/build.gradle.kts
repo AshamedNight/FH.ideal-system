@@ -85,6 +85,7 @@ android {
 
     defaultConfig {
         applicationId = "com.autoreply.app"
+        testInstrumentationRunner = "com.autoreply.app.P0DeviceChecks"
         minSdk = 26
         targetSdk = 34
         versionCode = appVersionCode
@@ -117,7 +118,9 @@ android {
 
     buildTypes {
         getByName("debug") {
-            signingConfig = signingConfigs.getByName("stable")
+            // Opt-in debug-only signing and package isolation for emulator checks.
+            if (project.hasProperty("p0DeviceTest")) applicationIdSuffix = ".p0test"
+            signingConfig = signingConfigs.getByName(if (project.hasProperty("p0DeviceTest")) "debug" else "stable")
         }
         getByName("release") {
             isMinifyEnabled = false
@@ -144,6 +147,8 @@ android {
         jvmTarget = "17"
     }
 }
+
+dependencies { testImplementation("junit:junit:4.13.2") }
 
 // 刻意零第三方依赖（不引 androidx / Compose / OkHttp / Gson）。
 // 理由：每多一个依赖，CI 首次构建就多一处会坏的地方；而本项目需要的
