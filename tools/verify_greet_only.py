@@ -211,7 +211,12 @@ check("greetOnly = greetOnly" in dec, "greetOnly 透传给 ReplyEngine.generate"
 
 print("\n【4】ReplyRunner：打招呼短路、去重、只填不发")
 check("greetOnly: Boolean = false" in RUNNER, "runOnce 新增 greetOnly 参数")
-short = between(RUNNER, "if (greetOnly) {", "var messages = NodeQuery.readMessages")
+# 2026-12-25：读消息改走 UiSurface（方案稿 4.1），那行从
+# `var messages = NodeQuery.readMessages(root, profile)` 变成
+# `var messages: List<ChatMessage> = surface.messages(root).value ?: emptyList()`。
+# 判据的语义没变（打招呼短路必须排在第一次读消息之前），锚点取「var messages」那一行。
+_msg_line = next((l for l in RUNNER.splitlines() if l.lstrip().startswith("var messages")), "")
+short = between(RUNNER, "if (greetOnly) {", _msg_line)
 check("runGreetOnly(pkg, profile, peer, onDone)" in short,
       "greetOnly 在读消息之前短路（不读上下文，读降级平台也不卡在读空）")
 gr = fun_block(RUNNER, "private fun runGreetOnly(")

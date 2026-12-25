@@ -45,6 +45,11 @@ jobs:
         run: node relay/selftest.js
       - name: Secret hygiene
         run: python3 tools/verify_no_secrets.py
+      # 2026-12-25 用户拍板「可以进」：提交前自检全套进 CI。约 2 分钟，但它在
+      # 编译之前就把「必现失败」那一批（漏 import、R 缺声明、JSON 坏、判据被改坏）
+      # 拦下来 —— 以前这些要等 Gradle 跑完 4 分钟才在报错里看见，甚至推到 Release 才炸。
+      - name: Precheck (tools/precheck.sh)
+        run: bash tools/precheck.sh
 
       # 版本号的唯一真相是仓库根的 version.json（tools/app_version.py --env）。
       # 原来 CI 直接把 github.run_number 当版本：本地 publish 到 #219 了，CI 第 217 次

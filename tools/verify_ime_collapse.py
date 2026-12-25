@@ -207,7 +207,9 @@ else:
         ok("调到 collapseForRead()")
     else:
         bad("闸门里没调 collapseForRead()")
-    if "readMessages" in seg and "again.size > messages.size" in seg:
+    # 2026-12-25：读消息改走 UiSurface（方案稿 4.1）—— `surface.messages(root)`
+    # 委托的仍是 NodeQuery.readMessages；判据只看「这里确实重读了一次」，两种写法都算。
+    if ("surface.messages" in seg or "readMessages" in seg) and "again.size > messages.size" in seg:
         ok("重读并比较条数（变了才敢说「救回来了」）")
     else:
         bad("没有重读 + 比较条数：收起有没有用，日志里看不出来")

@@ -1210,6 +1210,25 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 107. 方案稿 P0 安全线（Keystore 加密 / allowBackup / 拒绝启动）=="
+# 2026-12-24 拍板后落地的 4 条静态面；行为面在 relay/selftest.js【P0-安全线】。
+# 守住：聊天记录必须 Keystore AES-GCM 落盘、allowBackup=false、
+# HOST 默认 127.0.0.1 + 非回环且未设 AUTH_MODE/ADMIN_TOKEN 拒绝启动、启动脚本显式 HOST=0.0.0.0。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_p0_security_lines.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
+say "== 108. 方案稿 4.1 读屏适配层 UiSurface（空实现可脱离 Android 跑单测）=="
+# 2026-12-25 P1 结构性建议第一项：NodeQuery.kt 一行不动（43 个脚本锚定它的成员名），
+# 上面包一层 UiSurface / TreeSurface（原样委托）/ EmptySurface；ReplyRunner 读消息改走 surface.messages。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_ui_surface.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。

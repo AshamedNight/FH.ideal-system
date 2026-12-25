@@ -24,6 +24,7 @@ if not defined UPSTREAM_KEY echo [relay] WARN: UPSTREAM_KEY is empty - every req
 if not defined SHARED_KEY echo [relay] WARN: SHARED_KEY is empty - every device will get 401.
 if not defined ADMIN_TOKEN echo [relay] WARN: ADMIN_TOKEN is empty - do not expose this port to the internet.
 if not defined PORT set "PORT=8021"
+if not defined HOST set "HOST=0.0.0.0"
 
 if not exist "apk" mkdir "apk"
 

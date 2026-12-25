@@ -51,7 +51,10 @@ const zlib = require('zlib');
 
 // 8021 而不是 8787：用户 Termux 上现成的穿透就是映射这个端口，别再让他改一遍配置。
 const PORT = Number(process.env.PORT || 8021);
-const HOST = process.env.HOST || '0.0.0.0';
+// 默认只听本机回环：之前默认 0.0.0.0 会让「什么都没设」的机器直接暴露在局域网/公网，
+// 而 open 模式 + 无 ADMIN_TOKEN 在那种绑定下就是一台敞开的提额器。
+// 要对外监听回到老行为，显式设 HOST=0.0.0.0（并设好 AUTH_MODE / ADMIN_TOKEN，否则下面拒绝启动）。
+const HOST = process.env.HOST || '127.0.0.1';
 const UPSTREAM = (process.env.UPSTREAM || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
 const UPSTREAM_KEY = process.env.UPSTREAM_KEY || '';
 const SECRET = process.env.SECRET || '';
@@ -1905,13 +1908,15 @@ const server = http.createServer((req, res) => {
     return json(res, 200, { ok: true });
   }
 
-  // 应用内更新：**不校验令牌**。
+  // 应用内更新：**等价于白名单方案**，不校验令牌（2026-12-24 拍板：留到最后）。
   //
-  // 想清楚过的：APK 本来就要人手一份，pinned 模式下所有设备共用同一个
-  // SHARED_KEY（能伪造），令牌在这一口没有任何保护力。而一旦这里因为令牌
+  // 背景（保留原注释，别丢）：APK 本来就要人手一份，pinned 模式下所有设备共用同一个
+  // SHARED_KEY（能伪造），令牌在这一口没有保护力；而一旦这里因为令牌
   // 过期/格式变化而 401，全网的设备就都升不了级 —— 代价和收益完全不成比例。
-  // 真要让更新源只对成员开放，正确做法是让中转只监听内网/穿透白名单，
-  // 而不是在这里加一道假门。
+  //
+  // 现状：不是"不想加"，是**顺序**问题 —— 先靠「中转默认只监听 127.0.0.1 +
+  // 只有穿透/门户的域名能进来（白名单）」挡住公网扫描；令牌化（设备令牌 or
+  // SHARED_KEY）留到最后，与 Android UpdateChecker 同步改。见交接归档 步骤 02 第 4 条。
   if (p === '/v1/update' && req.method === 'GET') {
     const info = buildUpdateInfo();
     if (!info) {
@@ -2440,6 +2445,23 @@ function cli() {
 }
 
 if (!cli()) {
+  // 2026-12-24（方案稿 P0 第 3/5 条）：未显式设 AUTH_MODE / ADMIN_TOKEN 又绑定非回环地址，
+  // 直接拒绝启动 —— 原来只打警告然后照常 listen，等于「警告当没看见」。
+  // 判定：HOST 不是 127.0.0.1 / ::1 / localhost 就算对外（0.0.0.0、局域网 IP、IPv6 全算）。
+  // 回环内随便跑（自测），包括没设 AUTH_MODE、没设 ADMIN_TOKEN 的老用法。
+  const loopback = HOST === '127.0.0.1' || HOST === '::1' || HOST === 'localhost';
+  if (!loopback) {
+    if (!process.env.AUTH_MODE) {
+      console.error('[relay] 拒绝启动：监听 ' + HOST + ' 但没设 AUTH_MODE（open 模式不能对公网）'
+        + '；设 AUTH_MODE=pinned 或 signed，或只监听 127.0.0.1');
+      process.exit(1);
+    }
+    if (!ADMIN_TOKEN) {
+      console.error('[relay] 拒绝启动：监听 ' + HOST + ' 但没设 ADMIN_TOKEN'
+        + '；穿透转发来的请求源地址也是 127.0.0.1，没有口令管理接口就是敞开的');
+      process.exit(1);
+    }
+  }
   loadStoreOrExit();
   if (!UPSTREAM_KEY) {
     console.error('[relay] 警告：没设 UPSTREAM_KEY，所有请求都会返回 500');
@@ -2450,11 +2472,11 @@ if (!cli()) {
   if (AUTH_MODE === 'pinned' && !SHARED_KEY) {
     console.error('[relay] 警告：AUTH_MODE=pinned 但没设 SHARED_KEY，所有设备都会 401');
   }
-  if (AUTH_MODE === 'open') {
+  if (AUTH_MODE === 'open' && !loopback) {
     console.error('[relay] 警告：open 模式任何人知道地址就能用，只适合本机自测');
   }
-  if (!ADMIN_TOKEN) {
-    console.error('[relay] 警告：没设 ADMIN_TOKEN。若端口会被穿透映射出去，成员设备可借 127.0.0.1 转发自行提额');
+  if (!ADMIN_TOKEN && loopback) {
+    console.error('[relay] 警告：没设 ADMIN_TOKEN（回环限本机，穿透映射前必须补上）');
   }
   // 端口被占是最常见的"起不来"：双击了两次、或者旧的窗口还留着、Termux 上 node 没退。
   // 不接这个事件的话 Node 直接抛栈（`throw er; // Unhandled 'error' event`），

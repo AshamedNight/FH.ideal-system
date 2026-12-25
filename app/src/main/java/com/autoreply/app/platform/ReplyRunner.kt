@@ -17,6 +17,8 @@ import com.autoreply.app.core.llm.Turn
 import com.autoreply.app.core.log.ChatLogStore
 import com.autoreply.app.core.memory.SessionStore
 import com.autoreply.app.notify.NotifyContext
+import com.autoreply.app.platform.surface.TreeSurface
+import com.autoreply.app.platform.surface.UiSurface
 
 /**
  * 一次完整的「读 → 判定 → 填」。
@@ -146,6 +148,11 @@ class ReplyRunner(
             return
         }
 
+        // 读屏入口（方案稿 4.1）：所有「读消息」走这一层，不再直接 call NodeQuery.readMessages。
+        // 现在是 TreeSurface（委托 NodeQuery，行为与改前一致）；以后要接通知/视觉源，
+        // 就是换一个 UiSurface 实现体，上层零改动。
+        val surface: UiSurface = TreeSurface(profile)
+
         // 读侧降级：全局剪贴板模式、平台标了 readFallback（他趣），或整条走剪贴板。
         // 抓不到页面时，用户复制的对方原话就是上下文。
         //
@@ -170,7 +177,7 @@ class ReplyRunner(
             return
         }
 
-        var messages = NodeQuery.readMessages(root, profile)
+        var messages: List<ChatMessage> = surface.messages(root).value ?: emptyList()
         // **只读到一两条时，先把输入法面板收起来再读一次。**
         //
         // 2026-12-13 新问题：生成了一条要换，面板上写着「上下文 1 条」，
@@ -202,7 +209,7 @@ class ReplyRunner(
                 // 会重新布局 —— 有的会停在原来的锚点上（读到的是中间那几条），
                 // 有的会滚到顶。默认的 scrollToBottom=true 把"最新一屏"拿回来，
                 // 这正是这段代码要的东西（要的是"最近说了什么"，不是"最早说了什么"）。
-                val again = NodeQuery.readMessages(root, profile)
+                val again = surface.messages(root).value ?: emptyList()
                 if (again.size > messages.size) {
                     service.logAuto(
                         "面板展开时只读到 ${messages.size} 条，收起来重读到 ${again.size} 条" +
@@ -221,7 +228,7 @@ class ReplyRunner(
         if (messages.isEmpty()) {
             for (cand in service.allTargetRoots()) {
                 if (cand.packageName?.toString() != pkg) continue
-                val alt = NodeQuery.readMessages(cand, profile, scrollToBottom = false)
+                val alt = surface.messages(cand, scrollToBottom = false).value ?: emptyList()
                 if (alt.isNotEmpty()) {
                     root = cand
                     messages = alt
@@ -306,7 +313,7 @@ class ReplyRunner(
             }
             if (messages.isEmpty()) {
                 root = freshAfter(400L) ?: return cancelRead()
-                messages = NodeQuery.readMessages(root, profile, scrollToBottom = false)
+                messages = surface.messages(root, scrollToBottom = false).value ?: emptyList()
                 if (messages.isNotEmpty()) {
                     service.logAuto("第一次没读到，重读成功（${messages.size} 条）")
                 }
@@ -478,7 +485,7 @@ class ReplyRunner(
             // 拉不到也不阻断，后面仍允许纯靠我方历史 + SessionStore 记忆破冰。
             if (NodeQuery.scrollUpOnce(root, profile)) {
                 root = freshAfter(250L) ?: return cancelRead()
-                val scrolled = NodeQuery.readMessages(root, profile, scrollToBottom = false)
+                val scrolled = surface.messages(root, scrollToBottom = false).value ?: emptyList()
                 if (scrolled.isNotEmpty()) {
                     visibleMessages = scrolled
                     messages = mergeOverlapping(scrolled, messages)
@@ -733,6 +740,7 @@ class ReplyRunner(
                         onDone = onDone,
                         // 这一条本来在去重窗口里，是用户手动要求再来一次
                         replay = repeated,
+                        surface = surface,
                     )
                 }
             } catch (e: Throwable) {
@@ -848,6 +856,7 @@ class ReplyRunner(
                     fallbackKey = fallbackKey,
                     onDone = wrapped,
                     replay = false,
+                    surface = TreeSurface(profile),
                 )
             }
         }.start()
@@ -873,6 +882,8 @@ class ReplyRunner(
         onDone: ((Result) -> Unit)?,
         /** 这条本来在去重窗口里，是用户手动要求重来。状态行前面标一下，别让人以为是新消息。 */
         replay: Boolean = false,
+        /** 读屏入口（方案稿 4.1）：默认走无障碍树；调用方传进来的由 [runOnMain] 构造。 */
+        surface: UiSurface = TreeSurface(profile),
     ) {
         if (!service.isReplyReadCurrent(readEpoch)) {
             finish(trace, "", "任务已停止，本次草稿已丢弃", false, false, onDone)
@@ -941,7 +952,7 @@ class ReplyRunner(
                 return
             }
             if (expectedLastText.isNotEmpty()) {
-                val curMsgs = NodeQuery.readMessages(curRoot, profile, scrollToBottom = false)
+                val curMsgs = surface.messages(curRoot, scrollToBottom = false).value ?: emptyList()
                 if (curMsgs.isNotEmpty()) {
                     val curLast = curMsgs.last()
                     val stillSame = curLast.text == expectedLastText &&

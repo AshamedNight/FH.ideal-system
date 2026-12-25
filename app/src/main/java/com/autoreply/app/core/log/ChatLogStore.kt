@@ -1,15 +1,23 @@
 package com.autoreply.app.core.log
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import com.autoreply.app.core.AppConfig
 import org.json.JSONObject
 import java.io.File
+import java.security.KeyStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 本机聊天记录：把「程序实际读到的对话」和「生成过的草稿」追加成 txt。
+ * 本机聊天记录：把「程序实际读到的对话」和「生成过的草稿」追加成密文文件。
  *
  * ## 为什么记的是"读到的"，不是"真实的"
  *
@@ -19,18 +27,38 @@ import java.util.Locale
  *   记的是**首次读到它的时间**；
  * - 语音 / 图片 / 表情没有文字节点，记不到 —— 导出后可能看到"跳了一句"的错觉。
  *
- * 这三点都写在导出文件头里，避免以后翻记录时误以为是完整聊天史。
+ * 这三点都写在导出的文件头里，避免以后翻记录时误以为是完整聊天史。
  *
  * ## 存哪、留多久
  *
  * `filesDir/chatlog/YYYY-MM-DD.txt`，按天一个文件、追加写，**零权限**。
  * 超过 [KEEP_DAYS] 天自动删（在写入时顺手做，不需要后台任务）。
  * 导出走系统的"保存到文件"（SAF），由用户自己选位置。
+ *
+ * ## 2026-12-24（方案稿 P0 第 1 条）：为什么是密文
+ *
+ * 原来直接 appendText 明文行 —— 手机丢了、被 root、`adb backup` 拿到 filesDir，
+ * 整份聊天史就是一份纯文本。现在每行落盘是 `enc:v1:<base64(iv||密文)>`：
+ * AES-256-GCM，密钥在 Android Keystore 里（不可导出、进不在 APK 里）。
+ * 导出时**在内存里**解回明文交给用户（导出文件本身仍由用户决定，所以仍是明文 txt）。
+ *
+ * 取舍：Keystore 密钥不可导出，清数据 / 换机后旧密文解不开 —— 那是本机记录，
+ * 不是需要迁移的数据。以前的明文老行（没有 `enc:` 前缀）仍按原样读出，
+ * 这样升级前写的记录不会变成乱码。
  */
 object ChatLogStore {
 
     private const val DIR = "chatlog"
     private const val KEEP_DAYS = 30
+
+    /** 一行落盘的密文标记；老明文行没有它，读取时按原样返。 */
+    private const val ENC_PREFIX = "enc:v1:"
+
+    /** Keystore 别名与算法参数。GCM 的 12 字节 IV 是 NIST 推荐值。 */
+    private const val KEY_ALIAS = "autoreply.chatlog.aes"
+    private const val TRANSFORM = "AES/GCM/NoPadding"
+    private const val IV_BYTES = 12
+    private const val GCM_TAG_BITS = 128
 
     /** 一条待记录的消息。刻意不依赖 platform 包的 ChatMessage —— core 不该反过来依赖 platform。 */
     data class Entry(val text: String, val fromOther: Boolean)
@@ -142,17 +170,18 @@ object ChatLogStore {
         cleanup(context, now)
     }
 
-    /** 导出全文。没有记录时返回空串，调用方负责提示。 */
+    /** 导出全文（已解密回明文）。没有记录时返回空串，调用方负责提示。 */
     fun exportText(context: Context): String {
         val list = files(context)
         if (list.isEmpty()) return ""
         val sb = StringBuilder()
         sb.append("# AutoReply 聊天记录（本机生成）\n")
-        sb.append("# 内容为明文；只包含程序实际读到过的对话，语音/图片/表情不在其中。\n")
+        sb.append("# 落盘为本机 Keystore 密钥加密的密文；导出时在此解回明文，导出文件由你选保存位置。\n")
+        sb.append("# 只包含程序实际读到过的对话，语音/图片/表情不在其中。\n")
         sb.append("# 时间戳是「程序首次读到」的时间，不是消息真实发送时间。\n")
         for (f in list) {
             sb.append("\n# ======== ").append(f.name.removeSuffix(".txt")).append(" ========\n")
-            sb.append(runCatching { f.readText() }.getOrDefault(""))
+            sb.append(runCatching { decodeText(f.readText(Charsets.UTF_8)) }.getOrDefault(""))
         }
         return sb.toString()
     }
@@ -210,17 +239,81 @@ object ChatLogStore {
         val f = File(d, name)
         if (!f.exists()) {
             runCatching {
-                f.writeText(
-                    "# 聊天记录 $name\n" +
-                        "# 明文存放于本机，保留 $KEEP_DAYS 天后自动清理；导出由你决定。\n"
-                )
+                // 文件头也加密：目录里光看名字看不出是聊天记录，内容更看不出。
+                val head = "# 聊天记录 $name\n" +
+                    "# 密文存放于本机，保留 $KEEP_DAYS 天后自动清理；导出由你决定。\n"
+                // 换行不能省：不带的话第一条 append 会和文件头粘成同一行，
+                // decodeLine 解不开整行，导出时原样吐出一串 enc:v1: 密文。
+                f.writeText(encryptLine(head) + "\n")
             }
         }
         return f
     }
 
+    /** 追加一行（加密后落盘）。 */
     private fun append(file: File, line: String) {
-        runCatching { file.appendText(line + "\n") }
+        runCatching { file.appendText(encryptLine(line) + "\n") }
+    }
+
+    // ---------------------------------------------------------------- 加解密
+
+    /**
+     * 取（首次则生成）Keystore 里的 AES 密钥。
+     *
+     * 密钥不可导出，只在这个进程里用 Cipher 引用；换个 App 签名/清数据就重新生成，
+     * 旧密文解不开 —— 本机记录不接受跨机迁移。
+     */
+    private fun secretKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore")
+        ks.load(null)
+        val existing = ks.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
+        if (existing != null) return existing.secretKey
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                // 不要求用户认证：读屏在后台跑，弹锁屏/指纹会让记录直接失效。
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    /** 加密一整行（可能含换行，GCM 是字节流、不受影响），返回带 `enc:v1:` 前缀的单行串。 */
+    private fun encryptLine(plain: String): String {
+        val cipher = Cipher.getInstance(TRANSFORM)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val blob = iv + ct
+        return ENC_PREFIX + Base64.encodeToString(blob, Base64.NO_WRAP)
+    }
+
+    /** 解密整块文件文本（逐行）。没有 `enc:v1:` 前缀的老明文行原样返回。 */
+    private fun decodeText(raw: String): String {
+        val out = StringBuilder()
+        for (line in raw.split("\n")) {
+            if (line.isEmpty()) continue
+            out.append(decodeLine(line)).append('\n')
+        }
+        return out.toString()
+    }
+
+    private fun decodeLine(line: String): String {
+        if (!line.startsWith(ENC_PREFIX)) return line
+        return runCatching {
+            val blob = Base64.decode(line.removePrefix(ENC_PREFIX), Base64.NO_WRAP)
+            if (blob.size <= IV_BYTES) return line
+            val iv = blob.copyOfRange(0, IV_BYTES)
+            val ct = blob.copyOfRange(IV_BYTES, blob.size)
+            val cipher = Cipher.getInstance(TRANSFORM)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrDefault(line)
     }
 
     private fun hhmm(now: Long) = SimpleDateFormat("HH:mm", Locale.US).format(Date(now))

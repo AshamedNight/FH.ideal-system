@@ -87,6 +87,10 @@ function startMockUpstream() {
 
 function startRelay(port, env) {
   const child = spawn(process.execPath, [path.join(__dirname, 'relay.js')], {
+    // 2026-12-24：默认注入 HOST='127.0.0.1'。relay.js 现在对「绑非回环 + 没设
+    // AUTH_MODE/ADMIN_TOKEN」直接拒绝启动，selftest 的实例大多没设这两个 ——
+    // 靠这里统一注入回环地址让原有 167 项继续成立（P0 拒绝启动那个用例
+    // 用 startRelayRaw 显式 HOST:'0.0.0.0' 覆盖）。
     env: Object.assign({}, process.env, { REPORTS: env.DATA + '-reports', APK_DIR: env.DATA + '-apk',
       OPEN_ADMIN: '0', GH_REPO: '', GLOBAL_DAILY_MAX: '3000', NEW_DEV_PER_IP_HOUR: '10', MAX_DEVICES: '500', MODEL: ''
     }, env, { PORT: String(port), HOST: '127.0.0.1' }),
@@ -95,6 +99,27 @@ function startRelay(port, env) {
   child.stdout.on('data', () => {});
   child.stderr.on('data', () => {});
   return child;
+}
+
+/** 原样起一个 relay（不强制 HOST），只给「拒绝启动」这类用例用。 */
+function startRelayRaw(port, env) {
+  const child = spawn(process.execPath, [path.join(__dirname, 'relay.js')], {
+    env: Object.assign({}, process.env, { REPORTS: env.DATA + '-reports', APK_DIR: env.DATA + '-apk',
+      OPEN_ADMIN: '0', GH_REPO: '', GLOBAL_DAILY_MAX: '3000', NEW_DEV_PER_IP_HOUR: '10', MAX_DEVICES: '500', MODEL: ''
+    }, env, { PORT: String(port) }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout.on('data', () => {});
+  child.stderr.on('data', () => {});
+  return child;
+}
+
+/** 等一个子进程自己退出（拒绝启动应当是秒退），返回退出码；超时返回 null。 */
+function waitExit(child, ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} resolve(null); }, ms);
+    child.once('exit', (code) => { clearTimeout(timer); resolve(code); });
+  });
 }
 
 async function chat(port, token, model) {
@@ -748,28 +773,34 @@ async function incident(port, token, payload) {
       const rMore = await chat(P0_PORT, 'devRATE9999', 'boom');
       check('再建一台还是 403', rMore.status, 403);
 
-      // ---------- P0-C：Gzip Bomb（解压必须限长） ----------
+      // ---------- P0-C: bounded asynchronous incident decoding ----------
       const zlib = require('zlib');
-      const bigGz = zlib.gzipSync(Buffer.alloc(3 * 1024 * 1024, 0x61)); // 3MB 全 'a'，压完几百字节
-      const rb = await fetch(`http://127.0.0.1:${P0_PORT}/v1/incident`, {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer devTOCTOUAA', 'Content-Type': 'application/json',
-          'Content-Encoding': 'gzip',
-        },
-        body: bigGz,
-      });
-      check('gzip 解压超 2MB → 400（不是 200 / 不是 OOM）', rb.status, 400);
+      const incident = async body => {
+        const res = await fetch(`http://127.0.0.1:${P0_PORT}/v1/incident`, {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer devTOCTOUAA', 'Content-Type': 'application/json',
+            'Content-Encoding': 'gzip',
+          },
+          body,
+        });
+        return { status: res.status, error: (await res.json()).error };
+      };
       const tinyGz = zlib.gzipSync(Buffer.from(JSON.stringify({ code: 'CRASH', msg: 'x' })));
-      const rb2 = await fetch(`http://127.0.0.1:${P0_PORT}/v1/incident`, {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer devTOCTOUAA', 'Content-Type': 'application/json',
-          'Content-Encoding': 'gzip',
-        },
-        body: tinyGz,
-      });
-      check('正常大小的 gzip 现场包仍 200', rb2.status, 200);
+      const bigGz = zlib.gzipSync(Buffer.alloc(3 * 1024 * 1024, 0x61));
+      check('gzip over 2 MiB -> 400', (await incident(bigGz)).status, 400);
+      const invalid = await incident(tinyGz.subarray(0, tinyGz.length - 4));
+      check('truncated gzip -> decode error', invalid, { status: 400, error: 'gzip 解不开' });
+      check('valid gzip -> 200', (await incident(tinyGz)).status, 200);
+
+      // Scheduling determines the exact 400/503 split. Every request must reach
+      // a valid terminal result and the decode slots must be reusable.
+      const wave = await Promise.all(Array.from({ length: 12 }, () => incident(bigGz)));
+      check('concurrent oversized gzip only fails to decode or reports busy', wave.every(r =>
+        (r.status === 400 && r.error === 'gzip 解不开') ||
+        (r.status === 503 && r.error === '现场包解压繁忙')), true);
+      check('concurrent wave actually ran some decodes', wave.some(r => r.status === 400), true);
+      check('valid gzip after concurrent failures -> 200', (await incident(tinyGz)).status, 200);
 
       // ---------- P0-D：账本原子写盘 ----------
       await sleep(150); // 等节流窗口落盘
@@ -840,6 +871,40 @@ async function incident(port, token, payload) {
   });
   check('corrupt ledger fails startup', ended, 1);
   check('corrupt ledger is not overwritten', fs.readFileSync(badLedger, 'utf8'), '{');
+
+  // ================================================================== 方案稿 P0（2026-12-24 第 3/5 条）
+  // 验收标准就是用户定的那句：**未设定时绑定 0.0.0.0 必须失败**。
+  // 逐条用行为断言（进程真启动、看退出码与 stderr），不是查源码字符串。
+  console.log('\n【P0-安全线】未设 AUTH_MODE / ADMIN_TOKEN 绑定 0.0.0.0 拒绝启动');
+  {
+    const safeBase = {
+      UPSTREAM: `http://127.0.0.1:${UP_PORT}/v1`, UPSTREAM_KEY: 'test-key',
+      DAILY_LIMIT: '2', DATA: path.join(tmp, 'p0sec.json'), REPORTS: path.join(tmp, 'p0sec-rep'),
+    };
+
+    // a) 绑定 0.0.0.0 + 没设 AUTH_MODE → 必须失败（退出码 1）
+    const noAuth = startRelayRaw(P0_PORT, Object.assign({}, safeBase, { HOST: '0.0.0.0' }));
+    const rc1 = await waitExit(noAuth, 3000);
+    check('未设 AUTH_MODE + HOST=0.0.0.0 拒绝启动（退出码 1）', rc1, 1);
+
+    // b) 绑定 0.0.0.0 + 设了 AUTH_MODE=pinned 但没设 ADMIN_TOKEN → 也必须失败（第 5 条）
+    const noAdmin = startRelayRaw(P0_PORT, Object.assign({}, safeBase, {
+      HOST: '0.0.0.0', AUTH_MODE: 'pinned', SHARED_KEY: 'unit-test-shared-key-abc123',
+    }));
+    const rc2 = await waitExit(noAdmin, 3000);
+    check('未设 ADMIN_TOKEN + HOST=0.0.0.0 拒绝启动（退出码 1）', rc2, 1);
+
+    // c) 默认（不设 HOST）只监听回环：未设 AUTH_MODE / ADMIN_TOKEN 也能起，且只绑 127.0.0.1
+    const lr = startRelayRaw(P0_PORT, Object.assign({}, safeBase));
+    const upBody = await waitUp(`http://127.0.0.1:${P0_PORT}/healthz`);
+    if (!upBody) {
+      check('默认 HOST 回环起得来', false, true);
+    } else {
+      check('默认 HOST 回环起得来', true, true);
+    }
+    lr.kill();
+    await sleep(200);
+  }
 
   pinR.kill();
   up.close();

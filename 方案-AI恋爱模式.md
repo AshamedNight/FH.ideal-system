@@ -112,7 +112,7 @@
 | 期 | 内容 | 状态 |
 |---|---|---|
 | **D0** | `SceneMode.kt` + `AppConfig.sceneMode` + `buildUser` 末尾注入 + 设置页单选 + 面板 chip 行 + `verify_talk_style.py` 判据 | **本轮已做** |
-| D1 | 设置页/面板加「场景」独立页签（现在是样式页第 2 行 + 设置页高级区）；`verify_scene_mode.py` 独立判据；`answer_eval` 93 题跑「normal vs lian」对比 | 待做 |
+| **D1** | 设置页/面板加「场景」独立页签：面板 4 页签（回复 / 场景 / 风格 / 话题，`imePage` 0..3）；设置页「场景模式」从高级区提到常驻段 + 导航新增「场景模式」；`verify_scene_mode.py` 独立判据（precheck 第 106 步）；93 题跑「normal vs lian」对比 | **已做**：lian 93/93、normal 92/93（1 题空 content），可比 92 题风格分 lian 75.8 vs normal 76.9（-1.1）；lian 个别题质变（+16~+20 分）但也有掉分题（-30），只适合「要往上推」时切，日常留 normal。yue hint 改写为「两三个由头 + 留活口」79 字；`generate` 空 content 重试最多 3 次（根因是推理模型把 max_tokens 花完，不是过滤） |
 | D2 | **「高情商」一键重写**：点一下把当前这句（或当前草稿）按场景重写一遍（和生成共用一次调用，不连发）；参考 Lovekey 的卖点，但复用我们的 `rewrite` 通道 | 待做（需先想清楚：重写会清掉用户已改的字） |
 | D3 | 场景 × 人设的默认组合（例如小陈配 `liao`、小张配 `hangu`）；`PersonaPresets` 存一份 `scene` 默认值 | 待做 |
 | D4 | 需求验证：跑 30 天日志，看用户在哪个场景停得最久、哪种场景下草稿被采纳率最高 | 待做 |

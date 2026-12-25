@@ -28,6 +28,8 @@ export ADMIN_TOKEN='换成另一串口令'
 export AUTH_MODE=pinned       # pinned=内置固定假key；signed=逐台签发；open=仅自测
 export DAILY_LIMIT=30
 export PORT=8021
+# 要对外暴露就必须回 0.0.0.0；此时上面 AUTH_MODE 与 ADMIN_TOKEN 都设了，relay.js 才允许启动。
+export HOST=0.0.0.0
 
 termux-wake-lock
 
