@@ -55,7 +55,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
-from verify_assistant_greeting import func_body  # noqa: E402
+from check_read_flow import batch_chat
+from verify_assistant_greeting import func_body, strip_comments  # noqa: E402
 from verify_send_anchor import (  # noqa: E402
     RIGHT_EDGE, all_nodes, input_box, parse_dump, right_side_buttons, row_tail,
 )
@@ -164,7 +165,7 @@ def main():
         "demoSendWhatIsThere": "发框里剩下的字",
     }
     for fn, what in sites.items():
-        b = func_body(cap, fn) or ""
+        b = batch_chat(strip_comments(cap)) if fn == "batchStep" else (func_body(cap, fn) or "")
         n = b.count("demoBoxHasText(")
         if n == 0:
             bad("%s（%s）没有调用 demoBoxHasText" % (fn, what))

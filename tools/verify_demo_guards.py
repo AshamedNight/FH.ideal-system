@@ -40,6 +40,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_read_flow import batch_chat
 from verify_assistant_greeting import read, strip_comments, func_body  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -175,8 +176,9 @@ def main():
 
     # ---- 3. 换会话校验不能空转 ----
     print("== 3. 读不到昵称时也要能判「换没换会话」==")
-    if "sessionPrint" not in func_body(nodeq, "sessionPrint") if False else False:
-        pass
+    chat = batch_chat(cap)
+    if not chat:
+        bad("batchStep 的直接与挂起路径必须都进入 continueBatchChat")
     sp = func_body(nodeq, "sessionPrint")
     if sp is None:
         bad("NodeQuery.sessionPrint 不存在：读不到昵称的平台没有任何换会话判据")
@@ -184,23 +186,23 @@ def main():
         ok("NodeQuery.sessionPrint 存在")
 
     # 老写法必须已经被换掉：单独一个 isNotEmpty 短路 = 没有校验
-    if re.search(r"if \(afterPeer\.isNotEmpty\(\) && afterPeer == peer\)", step):
+    if re.search(r"if \(afterPeer\.isNotEmpty\(\) && afterPeer == peer\)", chat):
         bad("batchStep 还是老写法 `afterPeer.isNotEmpty() && afterPeer == peer`："
             "两个空串一起跳过，等于没校验")
     else:
         ok("老的「两个空串一起跳过」写法已经换掉")
 
-    if "beforePrint" not in step:
+    if "beforePrint" not in chat:
         bad("batchStep 没有记录点击前的指纹：afterPeer 为空时无从比较")
     else:
-        e = seq(step, "beforePrint", "clickNextUnread")
+        e = seq(chat, "beforePrint", "clickNextUnread")
         if e:
             bad("指纹要在点击**之前**取（缺 %r）—— 点完再取，当然一样" % e)
         else:
             ok("点击前取指纹、点击后比对")
         # 光是"取了指纹"不算：必须真的拿它比对。第一版只查 beforePrint 存在，
         # 把 else 分支改成 false 照样全绿 —— 又一次「只查一半」。
-        if "NodeQuery.sessionPrint(f, profile) == beforePrint" not in step:
+        if "NodeQuery.sessionPrint(f, profile) == beforePrint" not in chat:
             bad("读不到昵称的分支没有真的比对指纹（`sessionPrint(...) == beforePrint`）—— 校验还是空转")
         else:
             ok("读不到昵称时用指纹比对（不是空口说换过了）")
@@ -242,7 +244,7 @@ def main():
     # 判据要落在**具体函数**上。第一版只在整份文件里找「顶栏还剩」，
     # 结果把 batchStep 那行删掉照样全绿（demoRotatePlatform 里还有一句）——
     # 又一次「只查名字/只查文件级」。
-    stepb = func_body(cap, "batchStep") or ""
+    stepb = chat
     if "NodeQuery.unreadLeft(root, profile)" not in stepb:
         bad("batchStep 没读顶栏未读数：每步日志里看不出「还剩几条」")
     elif "顶栏还剩" not in stepb:
@@ -296,18 +298,18 @@ def main():
         bad("还有 demoWentBack：演示又在按返回回列表了（用户要求不切会话列表）")
     else:
         ok("没有「按过返回」的标记：不会一路按到退出 App")
-    if "GLOBAL_ACTION_BACK" in step:
+    if "GLOBAL_ACTION_BACK" in step or "GLOBAL_ACTION_BACK" in chat:
         bad("batchStep 还在按返回：用户要求一直在会话页里换会话")
     else:
         ok("batchStep 里没有返回动作")
     # 2026-12-07 起这里不再是「结束」：箭头不在 = 这一轮可能做完了，进**冷却待命**，
     # 等箭头回来接着发（用户报的正是"三次重试用完之后，箭头回来也不点了"）。
-    if "enterDemoCool(" not in step:
+    if "enterDemoCool(" not in chat:
         bad("箭头不在就直接结束了：用户报的「三次重试用完、箭头回来也不点」会原样复现")
     else:
         # 必须排在「稍微再看」的重试**之后**：刚发完那一下箭头常常还没渲染出来，
         # 一次找不到就进冷却，等于一开始就先歇着。
-        e = seq(step, "没看到「下一个未读」", "enterDemoCool(")
+        e = seq(chat, "没看到「下一个未读」", "enterDemoCool(")
         if e:
             bad("冷却排在重试之前（缺 %r）：刚发完那一下还没渲染出来就去歇着了" % e)
         else:

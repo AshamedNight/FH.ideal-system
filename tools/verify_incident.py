@@ -42,6 +42,7 @@ M2 之后面板能回答「哪台不正常 / 多久没动」，但它回答不�
 """
 
 import io
+import re
 import os
 import sys
 
@@ -133,7 +134,13 @@ need('deviceFromToken(bearer(req))' in inc,
 need('401' in inc, '令牌无效回 401')
 
 print('\n[2] 现场包：gzip 解压 → 解析 → 落盘')
-need('gunzipSync' in inc, '认 Content-Encoding: gzip（界面树几百 KB，压一遍再发）')
+need("req.headers['content-encoding']" in inc and ".includes('gzip')" in inc
+     and 'gunzipSync' not in inc and 'zlib.gunzip(rawBuf,' in inc,
+     '按 Content-Encoding 异步解压 gzip，不阻塞其他请求')
+need(bool(re.search(r'incidentDecodes >= 4\) return json\(res, 503,.*?incidentDecodes\+\+;\s*'
+                    r'zlib\.gunzip\(rawBuf, \{ maxOutputLength: 2 \* 1024 \* 1024 \}, '
+                    r'\(err, buf\) => \{\s*incidentDecodes--;', inc, re.S)),
+     '最多同时解压四份、输出上限 2 MiB，回调先归还名额再处理断连和错误')
 need('saveIncident(' in inc, '交给 saveIncident 落盘（路由里不自己拼路径）')
 
 save = body_of_fn(relay, 'function saveIncident(')

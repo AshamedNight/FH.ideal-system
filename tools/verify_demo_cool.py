@@ -47,6 +47,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
+from check_read_flow import batch_chat
 from verify_assistant_greeting import read, strip_comments, func_body  # noqa: E402
 
 CAP = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/capture/CaptureService.kt")
@@ -171,7 +172,7 @@ def main():
             ok("演示收场：SEND 且有字 → 自己点发送（发不了才停）；其余 → 冷却待命")
 
     # 短重试那一段在 `val tail` **之前**（branch 取不到），所以查整个 batchStep。
-    bs = func_body(cap, "batchStep") or ""
+    bs = batch_chat(cap)
     if "demoCoolStart == 0L && nextMiss < nextMissLimit" not in bs:
         # 本机实测（2026-12-07）：冷却轮询每轮又走一遍三次短重试，
         # 日志变成「稍等再看 ×3 → 冷却 → 稍等再看 ×3」，还把 4 秒退避拖成 7 秒起。

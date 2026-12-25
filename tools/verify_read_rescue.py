@@ -38,6 +38,9 @@
 """
 import json
 import os
+import re
+from check_read_flow import manual_read
+from verify_assistant_greeting import func_body, strip_comments
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 J = os.path.join(ROOT, "app", "src", "main", "java", "com", "autoreply", "app")
@@ -126,7 +129,7 @@ if fail == base:
 
 print("== 4. 翻页找人：一份实现、页数够、每页重取根节点、只看真人话 ==")
 base = fail
-search = slice_between(nq, "data class PeerSearch(", "fun hasOnlyExcludedMessages(")
+search = func_body(strip_comments(nq), "searchPeerWord") or ""
 if not search:
     bad("NodeQuery 没有 searchPeerWord/PeerSearch —— 翻页找人必须是全项目一份实现："
         "ReplyRunner 和演示主循环各写一遍，改一处漏一处，症状是「点生成能回、演示照样跳」")
@@ -137,7 +140,8 @@ else:
         bad("翻不动时没有收口 —— 会和到顶一样白转满 maxPages 圈")
     # 必须查**翻页循环体内**：调用方在外面还会重取一次根节点，
     # 用整块查的话，循环里那次删掉了判据照样绿（2026-12-12 反向验证抓到的假绿）。
-    if "cur = freshRoot() ?: cur" not in search:
+    if not re.search(r"pages = step\s+cur = freshRoot\(\) \?: return null\s+"
+                     r"val again = readMessages\(cur, profile, scrollToBottom = false\)", search):
         bad("每页没有重取根节点 —— 滚动后列表项被回收，旧引用读到的还是滚之前那屏")
     if "again.count { it.fromOther && !it.fromAssistant } > 0" not in search:
         bad("救回来的判据不是「真人说的话」")
@@ -165,13 +169,21 @@ else:
     else:
         ok("最多翻 %s 页" % num)
 
-if "NodeQuery.searchPeerWord(root, profile, messages) { service.targetRoot() }" not in rescue:
+manual = manual_read(rr)
+if not ("service.resumeReplyRoot(readEpoch, readWindow, profile, treePeer, initialMessages)" in manual
+        and re.search(r"NodeQuery\.searchPeerWord\(root, profile, messages\) \{\s*"
+                      r"freshAfter\(250L\)\?\.also \{ refreshedRoot = it \}\s*"
+                      r"\} \?: return cancelRead\(\)\s*root = refreshedRoot", manual)):
     bad("ReplyRunner 没走 searchPeerWord（自己再写一遍循环，两处判据迟早打架）")
 if "for (step in 1.." in rescue:
     bad("ReplyRunner 里还有内联翻页循环 —— 应该只调 searchPeerWord 那唯一一份")
 
 cs = read(os.path.join(J, "capture", "CaptureService.kt"))
-if "NodeQuery.searchPeerWord(root, profile, messages) { targetRoot() }" not in cs:
+cs = func_body(strip_comments(cs), "batchStep") or ""
+if not re.search(r"NodeQuery\.searchPeerWord\(root, profile, messages\) \{\s*"
+                 r"replyReadDelay\.after\(250L\) \{\s*"
+                 r"resumeReplyRoot\(epoch, windowId, profile, peer, messages\)\s*"
+                 r"\}\?\.also \{ current = it \}", cs):
     bad("演示主循环（batchStep）没走 searchPeerWord —— "
         "它自己只按「一条都没读到」重试，「读到了但没有对方的话」直接跳过，"
         "用户看到的就是「有灰框就不回」")

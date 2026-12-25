@@ -55,6 +55,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
+from check_read_flow import batch_chat
 from verify_assistant_greeting import read, strip_comments, func_body  # noqa: E402
 from verify_demo_cool import block_after, seq  # noqa: E402
 
@@ -117,7 +118,7 @@ def main():
     else:
         ok("demoReplayDraft：重写不了 → 先试发框里剩下的字")
 
-    bs = func_body(cap, "batchStep") or ""
+    bs = batch_chat(cap)
     if "demoSendWhatIsThere(" not in bs:
         bad("batchStep 里没有「框里有字就发」：找不到箭头/切会话时那句会被晾在那儿")
     elif bs.count("demoSendWhatIsThere(") < 2:

@@ -23,6 +23,7 @@
 import os
 import re
 import sys
+from check_read_flow import batch_chat, manual_read
 
 ROOT = os.environ.get("AR_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE_QUERY = os.path.join(ROOT, "app/src/main/java/com/autoreply/app/platform/NodeQuery.kt")
@@ -101,8 +102,8 @@ def main():
     read_msgs = block_of(nq, "fun readMessages(")
     tail_fn = block_of(nq, "fun readBottomTail(")
     merge_fn = block_of(nq, "private fun mergeTail(")
-    batch = block_of(cap, "private fun batchStep()")
-    run_once = block_of(runner, "fun runOnce(")
+    batch = batch_chat(cap)
+    run_once = manual_read(runner)
 
     # ---- ① readBottomTail：存在、破节流、用 keepTail、滚完重取根再读
 
@@ -136,7 +137,7 @@ def main():
 
     # ---- ③ 两处调用点：条件、位置、各自都在正确的函数里
 
-    need(bool(batch), "CaptureService 有 batchStep")
+    need(bool(batch), "batchStep 两条路径都接到 continueBatchChat")
     # 条件里有 `messages.last()` 这类嵌套括号，用正则去配 `if (...)` 会漏 ——
     # 直接取「readBottomTail 之前最近的那行 if (...) {」，它的条件就是这个闸的条件。
     gi = batch.find("readBottomTail")
@@ -161,7 +162,7 @@ def main():
     need("这个会话不跳过" in cap_raw,
          "闸门留了一行可判定的日志（真机核对时靠它区分「滚了没看到」和「没滚」）")
 
-    need(bool(run_once), "ReplyRunner 有 runOnce")
+    need(bool(run_once), "runOnce 经 readDelay 调用 runOnMain")
     need("readBottomTail" in run_once,
          "runOnce 也接了同一份闸（手动「生成 / 生成下一条」走这里）")
     need(re.search(r"!\s*messages\.last\(\)\.fromOther", run_once) is not None,
