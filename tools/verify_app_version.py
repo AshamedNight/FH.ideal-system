@@ -115,8 +115,11 @@ check(re.search(r'APP_VERSION_CODE\s*=\s*"?\$APP_VERSION_CODE"?', build_body) is
 # ---------------------------------------------------------------------------
 print("[4] update.json 与 version.json 同源")
 # ---------------------------------------------------------------------------
+# relay/apk/ 整个目录被 .gitignore 忽略（那是「跑起来才有的产物」：本机 publish
+# 或 relay 从 Release 拉包时才生成）。CI 的干净检出里根本没有 update.json ——
+# 以前这里写死 check(uj.exists()) 恒红，precheck 一进 CI 就红。所以：有就比对
+# （本机/发布机上咬住版本分裂），没有就跳过（CI 上由 [5][6] 的源码判据兜底）。
 uj = ROOT / "relay/apk/update.json"
-check(uj.exists(), "relay/apk/update.json 存在")
 if uj.exists():
     u = json.loads(uj.read_text(encoding="utf-8"))
     check(u.get("code") == code,
@@ -129,6 +132,8 @@ if uj.exists():
     check(bool(u.get("sha256")) and len(str(u.get("sha256", ""))) == 64,
           "update.json.sha256 是 64 位 hex")
     check(isinstance(u.get("size"), int) and u["size"] > 0, "update.json.size 是正数")
+else:
+    print("  skip 本机无 relay/apk/update.json（被 .gitignore 忽略，CI 干净检出里没有；跳过比对）")
 
 # ---------------------------------------------------------------------------
 print("[5] publish 真按同一份版本写 update.json")
