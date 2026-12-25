@@ -69,6 +69,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_read_flow import batch_chat
 from verify_assistant_greeting import read, strip_comments, func_body  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1047,7 +1048,7 @@ FrameLayout [0,0,1080,2248]
     else:
         ok("demoAfterTap：只认「消息区出现了刚写的那句」，不数条数")
 
-    bs = func_body(cap, "batchStep") or ""
+    bs = batch_chat(cap)
     if "GLOBAL_ACTION_BACK" in cap or "demoWentBack" in cap:
         bad("演示还在按返回回会话列表：用户明确要求不要切列表"
             "（右下角箭头不在 = 没有未读，一直在会话页里换就行）")
