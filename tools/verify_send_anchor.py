@@ -425,378 +425,384 @@ def main():
     prof = json.load(io.open(PROFILES, encoding="utf-8"))
     fox = prof.get("com.huwei.fox") or {}
 
-    # ---- 1. 离线复刻：落点必须真的在按钮里 ----
-    print("== 1. 用同城真机 dump 复刻落点 ==")
+    # 注意：`/dumps/` 在 .gitignore 里（真机 dump 含真实聊天内容，绝不入库）。
+    # 所以 [1]~[3] 的 dump 复刻是**本机加强**，不是 CI 门禁：clone 下来没有样本 → 跳过
+    # 并说清楚，不要报红。样本在、却对不上 → 这才是回归，必须红。
     if not os.path.exists(DUMP):
-        bad("没有 dumps/同城聊天页.txt：这条判据没有依据")
-        return 1
-    nodes = parse_dump(DUMP)
-    root = nodes[0]
-    if root.width != 1080:
-        bad("dump 根节点不是 1080 宽（%s）：坐标对不上真机" % root.width)
-    box = input_box(nodes, root, fox)
-    if box is None:
-        bad("复刻版找不到输入框：profiles.json 的 input 和 dump 对不上")
-        return 1
-    if abs(box.width - 780) > 2:
-        bad("输入框取错了：宽 %d，dump 里本体是 780（1080 的 72%%）；"
-            "取到整行容器 [0,1895,1080,2045] 就会点空" % box.width)
+        print("  skip dumps/同城聊天页.txt 不在本机（dump 不入库，CI 上属正常）—— [1]~[3] 的 dump 复刻跳过")
     else:
-        ok("输入框基准 = 本体（宽 %d，不是整行容器的 1080）" % box.width)
-
-    anchor = send_anchor(nodes, root, fox)
-    if anchor is None:
-        bad("sendAnchor 复刻版什么都没找到：往上走 3 层就一定能碰到那个 FrameLayout")
-    else:
-        l, t, r, b = anchor.box
-        if (l, t, r, b) != (924, 1928, 1044, 2042):
-            bad("锚点选错了：%s，dump 里的发送键是 [924,1928,1044,2042]" % (anchor.box,))
-        else:
-            ok("锚点 = 输入框右边的 FrameLayout %s" % (anchor.box,))
-        ax, ay = anchor.center()
-        if abs(ax - 984) <= 2 and abs(ay - 1985) <= 2:
-            ok("锚点中心 (%.0f,%.0f) 就是 dump 里量出来的按钮中心" % (ax, ay))
-        else:
-            bad("锚点中心 (%.0f,%.0f) 偏离 dump 里的按钮中心 (984,1985)" % (ax, ay))
-
-    # 比例兜底：基准是本体 → 落在按钮里；基准是整行 → 落在按钮外
-    #
-    # 0.66/0.07 已经**从配置里撤掉了**（它在"框里有字"的新布局上会点到表情键，
-    # 见下面第 2 节）。这里仍然按这对历史值算一遍，是因为它是这次故障的坐标 ——
-    # 留着能证明"当时的配置在当时的 dump 上是对的，坏在布局变了"。
-    off = {"dx": 0.66, "dy": 0.07}
-    px, py = tap_point(box, off, root)
-    if anchor is not None:
-        l, t, r, b = anchor.box
-        inside = l <= px <= r and t <= py <= b
-        if inside:
-            ok("空框那份 dump 上，0.66/0.07 落在按钮内（%.0f,%.0f）—— 当时没问题" % (px, py))
-        else:
-            bad("空框那份 dump 上 0.66/0.07 就点空了（%.0f,%.0f）" % (px, py))
-    row = next((n for n in nodes if n.vid == "ll_edit_input"), None)
-    if row is None:
-        bad("dump 里没有 ll_edit_input：这条反例没有依据")
-    else:
-        rx, ry = tap_point(row, off, root)
-        l, t, r, b = anchor.box if anchor is not None else (924, 1928, 1044, 2042)
-        if l <= rx <= r and t <= ry <= b:
-            bad("拿整行容器当基准居然也能点中（%.0f,%.0f）—— 这个 dump 无法证明"
-                "「基准取错就点空」，得换一份" % (rx, ry))
-        else:
-            ok("拿整行容器当基准 → (%.0f,%.0f) 落在按钮外 + 屏幕右缘，"
-               "正对 2026-12-06 那次「已点发送、什么都没发」" % (rx, ry))
-
-    # ---- 2. 填了字的那一份：表情键挤进来，发送键从树里消失 ----
-    #
-    # 这一节是本轮真正的修复依据。"按键不在树里"和"按键在树里但宽度变了"
-    # 是两种完全不同的故障，前者靠 anchor 永远救不回来，只能按屏幕右缘量。
-    print("== 2. 有字那一份 dump：落点必须在表情键右边 ==")
-    if not os.path.exists(DUMP_FILLED):
-        bad("没有 dumps/同城聊天页-有字.txt：sendEdgeTap 没有依据（这份是用户 2026-12-06 抓的）")
-    else:
-        fnodes = parse_dump(DUMP_FILLED)
-        froot = fnodes[0]
-        fbox = input_box(fnodes, froot, fox)
-        if fbox is None:
-            bad("「有字」dump 上找不到输入框：input 选择器和真机对不上")
+        # ---- 1. 离线复刻：落点必须真的在按钮里 ----
+        print("== 1. 用同城真机 dump 复刻落点 ==")
+        if not os.path.exists(DUMP):
+            bad("没有 dumps/同城聊天页.txt：这条判据没有依据")
             return 1
-        if abs(fbox.width - 621) > 2:
-            bad("「有字」dump 的输入框取错了：宽 %d，dump 里本体是 621"
-                "（[135,1925,756,2030]）" % fbox.width)
+        nodes = parse_dump(DUMP)
+        root = nodes[0]
+        if root.width != 1080:
+            bad("dump 根节点不是 1080 宽（%s）：坐标对不上真机" % root.width)
+        box = input_box(nodes, root, fox)
+        if box is None:
+            bad("复刻版找不到输入框：profiles.json 的 input 和 dump 对不上")
+            return 1
+        if abs(box.width - 780) > 2:
+            bad("输入框取错了：宽 %d，dump 里本体是 780（1080 的 72%%）；"
+                "取到整行容器 [0,1895,1080,2045] 就会点空" % box.width)
         else:
-            ok("「有字」dump：输入框本体宽 621（比空框时窄了 159 —— 表情键挤进来了）")
+            ok("输入框基准 = 本体（宽 %d，不是整行容器的 1080）" % box.width)
 
-        emoji = next((n for n in fnodes if n.box == (765, 1928, 885, 2042)), None)
-        if emoji is None:
-            bad("「有字」dump 里没有那个表情键 [765,1928,885,2042]：反证没有依据")
-        fanchor = send_anchor(fnodes, froot, fox)
-        if fanchor is None:
-            ok("「有字」dump：sendAnchor 返回空（表情键过不了「贴右缘」那条，没被当成发送键）")
-        elif emoji is not None and fanchor.box == emoji.box:
-            bad("「有字」dump：sendAnchor 选中了表情键 %s —— 点下去是弹表情面板" % (fanchor.box,))
+        anchor = send_anchor(nodes, root, fox)
+        if anchor is None:
+            bad("sendAnchor 复刻版什么都没找到：往上走 3 层就一定能碰到那个 FrameLayout")
         else:
-            bad("「有字」dump：sendAnchor 选中了 %s，而这一份里发送键根本不在树里"
-                "（真身是 0×0 的 View），它只可能是别的东西" % (fanchor.box,))
-
-        # 反证：旧比例在新布局上正好落到表情键中心
-        fx, fy = tap_point(fbox, off, froot)
-        if emoji is not None and point_in((fx, fy), emoji.box):
-            ok("反证：旧比例 0.66/0.07 在新布局上算到 (%.0f,%.0f)，正落在表情键 %s 里 —— "
-               "「填了不发送」就是这么来的" % (fx, fy, emoji.box))
-        else:
-            bad("旧比例 (%.0f,%.0f) 居然没落在表情键 %s 上 —— "
-                "这份 dump 证明不了「旧配置点到表情键」" %
-                (fx, fy, emoji.box if emoji else "?"))
-
-        # 新落点：必须在表情键右边，且在发送键那一段里
-        ex, ey = edge_point(fbox, froot, fnodes, fox)
-        if emoji is not None and ex <= emoji.box[2]:
-            bad("sendEdgeTap 落点 x=%.0f 没越过表情键右缘 %d —— 还是会点到表情" %
-                (ex, emoji.box[2]))
-        elif not (900 <= ex <= 1044):
-            bad("sendEdgeTap 落点 x=%.0f 不在发送键那一段 [900..1044] 里" % ex)
-        elif not (fbox.box[1] <= ey <= fbox.box[3]):
-            bad("sendEdgeTap 落点 y=%.0f 不在输入框那一行 [%d..%d] 里"
-                % (ey, fbox.box[1], fbox.box[3]))
-        else:
-            ok("sendEdgeTap 落点 (%.0f,%.0f)：在表情键右边、在发送键那一段里、"
-               "和输入框同高" % (ex, ey))
-        if fox.get("sendEdgeTap") is not True:
-            bad("profiles.json 里同城没打开 sendEdgeTap：上面那些判据跑的是一个不存在的配置")
-        else:
-            ok("同城 profiles.json：sendEdgeTap = true，sendTapOffset 已撤（%s）"
-               % ("还留着" if "sendTapOffset" in fox else "没留"))
-
-    # ---- 2b. 右端那一格：空框时它是**表情键**，有字才是发送键 ----
-    #
-    # 2026-12-06 第三轮真机，用户一句话把前提推翻了：
-    # 「输入框没有文字的情况下，发送的位置是表情，但如果有了文字，那么会成为发送」。
-    # 两份 dump 正好是这两态，差值只有一处 ——
-    #   空框：右端**只有**一个键 [924..1044]，右边距 36px（3.3%），贴屏幕边
-    #   有字：那个键被挤到 [765..885]（右边距 195px），右边空出一格给画出来的发送键
-    # 于是"框里有没有字"可以不看输入框内容，只看这一排的形状。
-    print("== 2b. 右端那一格：空框是表情键，有字才是发送键 ==")
-    if not os.path.exists(DUMP_FILLED):
-        bad("没有「有字」那份 dump：这一节没有对照物")
-    else:
-        # 上一节在异常情况下会提前 return，所以这里自己解析一次，保证这一节独立成立
-        fn2 = parse_dump(DUMP_FILLED)
-        tail_empty = row_tail(nodes, root, fox)
-        tail_filled = row_tail(fn2, fn2[0], fox)
-        if tail_empty != "NO_SEND":
-            bad("空框那份 dump 判成了 %s，应该是 NO_SEND —— 那一排根本没有发送键，"
-                "点右端弹的是表情面板" % tail_empty)
-        else:
-            ok("空框那份 dump → NO_SEND（右端那个键贴屏幕右缘，是表情键）")
-        if tail_filled != "SEND":
-            bad("「有字」那份 dump 判成了 %s，应该是 SEND —— 表情键被挤到左边、"
-                "右边空出一格留给发送键，正是「可以点」的形状" % tail_filled)
-        else:
-            ok("「有字」那份 dump → SEND（右端空出的一格就是发送键）")
-            e_btn = right_side_buttons(nodes, root, fox)
-            f_btn = right_side_buttons(fn2, fn2[0], fox)
-            if len(e_btn) != 1 or len(f_btn) != 1:
-                bad("两份 dump 的右端键数不对（空框 %d / 有字 %d）：判据前提没了"
-                    % (len(e_btn), len(f_btn)))
+            l, t, r, b = anchor.box
+            if (l, t, r, b) != (924, 1928, 1044, 2042):
+                bad("锚点选错了：%s，dump 里的发送键是 [924,1928,1044,2042]" % (anchor.box,))
             else:
-                e_margin = root.width - e_btn[0].box[2]
-                f_margin = fn2[0].width - f_btn[0].box[2]
-                if e_margin >= f_margin:
-                    bad("空框的右边距 %d 不比有字的 %d 小：「贴不贴边」就分不开这两态"
-                        % (e_margin, f_margin))
-                else:
-                    ok("两态的右边距 %dpx vs %dpx（判据界线 %dpx）—— 形状判据成立"
-                       % (e_margin, f_margin, int(fn2[0].width * RIGHT_EDGE)))
-        # 反证：如果不管贴不贴边（都当发送键），两态就会给出同一个答案 —— 那样的判据没用
-        if row_tail(nodes, root, fox) == row_tail(fn2, fn2[0], fox):
-            bad("空框和有字判出了同一个结论：这个判据区分不了「有没有发送键」")
-        else:
-            ok("反证：同一个函数在空框/有字两份 dump 上给出不同结论（这才叫判据）")
-        # sendEdgePoint 在空框那份上给出的点，正落在那个「表情键」里 ——
-        # 没有闸门时，它点下去就是这个结果
-        ex0, ey0 = edge_point(box, root)
-        ebt = right_side_buttons(nodes, root, fox)
-        if ebt and point_in((ex0, ey0), ebt[0].box):
-            ok("没有闸门时 sendEdgeTap 点 (%.0f,%.0f)，落在空框那份的右端键 %s 里 —— "
-               "「框里没字也点发送」就是这么连点三次的" % (ex0, ey0, ebt[0].box))
-        else:
-            bad("sendEdgeTap 在空框那份上没落在右端键里（%.0f,%.0f）—— 反证不成立"
-                % (ex0, ey0))
-
-    # ---- 2c. 第二个同源平台（欢友）：形状判据和落点都得独立成立 ----
-    #
-    # 2026-12-08 用户补了两份 dump（有字聊天页 + 会话列表）。欢友和同城是同一套 SDK，
-    # 但"同源"不等于"同一份 dump 上也成立" —— 上面 2 / 2b 两节只证明同城。
-    # 这一节用欢友自己的两份 dump 再跑一遍同一组函数，任何一处靠"照抄"的假设都会露馅。
-    print("== 2c. 欢友（同源平台）：两态形状 + 落点 ==")
-    hy = prof.get("com.pangdaishu.huanyou") or {}
-    HY_EMPTY = os.path.join(ROOT, "dumps", "欢友聊天页.txt")
-    HY_FILLED = os.path.join(ROOT, "dumps", "欢友聊天页-有字.txt")
-    if not (os.path.exists(HY_EMPTY) and os.path.exists(HY_FILLED)):
-        print("  skip 欢友的两份 dump 不在本机（dump 不入库，CI 上属正常）")
-    elif not hy:
-        bad("profiles.json 里没有欢友 —— 这份判据没有配置可查")
-    else:
-        hn = parse_dump(HY_EMPTY)
-        hroot = hn[0]
-        hf = parse_dump(HY_FILLED)
-        hfroot = hf[0]
-        hbox = input_box(hn, hroot, hy)
-        hfbox = input_box(hf, hfroot, hy)
-        if hbox is None or hfbox is None:
-            bad("欢友两份 dump 里至少一份找不到输入框：input 选择器和真机对不上")
-        else:
-            # 形态 1：框里有字 → 输入框变窄、右端那个键被挤走
-            if hbox.width - hfbox.width < 100:
-                bad("欢友「有字」那份的输入框只窄了 %d px（空框 %d / 有字 %d）—— "
-                    "两份 dump 可能不是同一个界面"
-                    % (hbox.width - hfbox.width, hbox.width, hfbox.width))
+                ok("锚点 = 输入框右边的 FrameLayout %s" % (anchor.box,))
+            ax, ay = anchor.center()
+            if abs(ax - 984) <= 2 and abs(ay - 1985) <= 2:
+                ok("锚点中心 (%.0f,%.0f) 就是 dump 里量出来的按钮中心" % (ax, ay))
             else:
-                ok("欢友：输入框 %d → %d（窄了 %d px）"
-                   % (hbox.width, hfbox.width, hbox.width - hfbox.width))
+                bad("锚点中心 (%.0f,%.0f) 偏离 dump 里的按钮中心 (984,1985)" % (ax, ay))
 
-            htail0 = row_tail(hn, hroot, hy)
-            htail1 = row_tail(hf, hfroot, hy)
-            if htail0 != "NO_SEND" or htail1 != "SEND":
-                bad("欢友两态判成了 %s / %s，应该是 NO_SEND / SEND" % (htail0, htail1))
+        # 比例兜底：基准是本体 → 落在按钮里；基准是整行 → 落在按钮外
+        #
+        # 0.66/0.07 已经**从配置里撤掉了**（它在"框里有字"的新布局上会点到表情键，
+        # 见下面第 2 节）。这里仍然按这对历史值算一遍，是因为它是这次故障的坐标 ——
+        # 留着能证明"当时的配置在当时的 dump 上是对的，坏在布局变了"。
+        off = {"dx": 0.66, "dy": 0.07}
+        px, py = tap_point(box, off, root)
+        if anchor is not None:
+            l, t, r, b = anchor.box
+            inside = l <= px <= r and t <= py <= b
+            if inside:
+                ok("空框那份 dump 上，0.66/0.07 落在按钮内（%.0f,%.0f）—— 当时没问题" % (px, py))
             else:
-                ok("欢友：空框 NO_SEND / 有字 SEND（和同城同一套形状判据）")
-
-            # 形态 2：空框那个键就是"发送键将来要占的那一格" —— 这是本轮新 dump 给出的新证据
-            ebtns = right_side_buttons(hn, hroot, hy)
-            fbtns = right_side_buttons(hf, hfroot, hy)
-            if len(ebtns) != 1 or len(fbtns) != 1:
-                bad("欢友两份 dump 的右端键数不对（%d / %d）" % (len(ebtns), len(fbtns)))
-            else:
-                slot = ebtns[0].box          # 空框时表情键那一格 = 有字时发送键的位置
-                emb = fbtns[0].box           # 有字时被挤到左边的表情键
-                if emb[2] >= slot[0]:
-                    bad("欢友「有字」的表情键右缘 %d 没落在空框那一格左缘 %d 的左边 —— "
-                        "两态不是「同一格换了个键」" % (emb[2], slot[0]))
-                else:
-                    ok("欢友：表情键 %s 被挤到 %s 左边，右边空出的那一格 %s 就是发送键"
-                       % (emb, slot, slot))
-
-                # 落点：必须在表情键右边，且落在那一格里（这是"点得中"的唯一证据）
-                hx, hyy = edge_point(hfbox, hfroot, hf, hy)
-                if hx <= emb[2]:
-                    bad("欢友落点 x=%.0f 没越过有字态表情键右缘 %d —— 会点开表情面板"
-                        % (hx, emb[2]))
-                elif not (slot[0] <= hx <= slot[2]):
-                    bad("欢友落点 x=%.0f 不在空框那一格 %s 里 —— 那格才是发送键"
-                        % (hx, slot))
-                elif not (hfbox.box[1] <= hyy <= hfbox.box[3]):
-                    bad("欢友落点 y=%.0f 不在输入框那一行" % hyy)
-                else:
-                    ok("欢友落点 (%.0f,%.0f)：在表情键右边、在发送键那一格 %s 里、和输入框同高"
-                       % (hx, hyy, slot))
-
-                # 死比例为什么不够：它在这份 dump 上贴着格的左缘
-                dead = hfroot.width * EDGE_RATIO
-                if hx - slot[0] <= dead - slot[0]:
-                    bad("现读落点 x=%.0f 并不比死比例 %.0f 更靠格中心：这处改动没起作用"
-                        % (hx, dead))
-                else:
-                    ok("死比例 %.0f 距格左缘只有 %.0f px，现读落点 %.0f 距 %.0f px —— "
-                       "按钮画窄一点，死比例就点空了" % (dead, dead - slot[0], hx, hx - slot[0]))
-
-            if hy.get("sendEdgeTap") is not True:
-                bad("欢友没打开 sendEdgeTap：上面这些落点判据跑的是一个不存在的配置")
-            else:
-                ok("欢友 profiles.json：sendEdgeTap = true")
-
-    # ---- 2d. 720 那台：右边留了一整格，公式落点贴到按钮右缘 ----
-    #
-    # 2026-12-10 用户第二台设备的聊天页 dump（720x1600，`检测问题欢友.txt`）。
-    # 同一个 App、同一份 profiles.json，但这台的输入行**右边留了一整格 160px**：
-    # 表情键 [504,560]，屏宽 720。于是：
-    #   · 公式 `屏宽 - 3.1% - 键宽/2` 落 670 —— 贴着按钮右缘（截图里那颗紫色
-    #     「发送」是 600~678），量偏一点就是空处，而点空没有任何症状；
-    #   · 「这一格」的两条边界 560 / 720 取中点才是 640，和截图里的按钮中心一致。
-    # 所以演示必须有两个落点：公式（1080 那台正中）+ 格中点（720 那台正中）。
-    print("== 2d. 720 那台的 160px 空位：两个落点都得在格子里 ==")
-    SMALL = os.path.join(ROOT, "检测问题欢友.txt")
-    if not os.path.exists(SMALL):
-        print("  skip 检测问题欢友.txt 不在本机（真机 dump 不入库，CI 上属正常）")
-    elif not hy:
-        bad("profiles.json 里没有欢友 —— 这份判据没有配置可查")
-    else:
-        sn = parse_dump(SMALL)
-        sroot = sn[0]
-        sbox = input_box(sn, sroot, hy)
-        sbtns = right_side_buttons(sn, sroot, hy)
-        if sbox is None or not sbtns:
-            bad("720 那份 dump 定位不到输入框或右端键 —— 这台和 1080 的界面结构不同，"
-                "先看 dump 里输入行的 id 还是不是配置里那个")
+                bad("空框那份 dump 上 0.66/0.07 就点空了（%.0f,%.0f）" % (px, py))
+        row = next((n for n in nodes if n.vid == "ll_edit_input"), None)
+        if row is None:
+            bad("dump 里没有 ll_edit_input：这条反例没有依据")
         else:
-            stail = max(sbtns, key=lambda c: c.box[2])
-            gap = sroot.box[2] - stail.box[2]
-            if gap <= sroot.width * RIGHT_EDGE:
-                print("  skip 这台右边距 %d 没超过界线，不属于「留整格」的形态" % gap)
+            rx, ry = tap_point(row, off, root)
+            l, t, r, b = anchor.box if anchor is not None else (924, 1928, 1044, 2042)
+            if l <= rx <= r and t <= ry <= b:
+                bad("拿整行容器当基准居然也能点中（%.0f,%.0f）—— 这个 dump 无法证明"
+                    "「基准取错就点空」，得换一份" % (rx, ry))
             else:
-                # 这一条不是"通过项"，是把隐患钉在判据里：形状判不出有没有字
-                ok("720 那台：空框右边距 %d px（界线 %.0f）—— 形状判据在这台上判不出有没有字，"
-                   "只能靠落点覆盖，见下面两条" % (gap, sroot.width * RIGHT_EDGE))
-                pe = edge_point(sbox, sroot, sn, hy)
-                ps = slot_point(sbox, sroot, sn, hy)
-                left, right = stail.box[2], sroot.box[2]
-                if ps is None:
-                    bad("slot_point 在这台上返回 None：右边明明留了 %d px" % gap)
-                elif not (left < ps[0] < right):
-                    bad("格中点 x=%.0f 不在 %d~%d 这一格里" % (ps[0], left, right))
-                elif min(ps[0] - left, right - ps[0]) < 10:
-                    bad("格中点 x=%.0f 离格子边界不足 10px —— 等于又贴边了" % ps[0])
-                else:
-                    ok("格中点 (%.0f,%.0f)：落在 %d~%d 正中，距两边 %.0f / %.0f px"
-                       % (ps[0], ps[1], left, right, ps[0] - left, right - ps[0]))
-                if not (left < pe[0] < right):
-                    bad("公式落点 x=%.0f 掉出了这一格 —— 那一下点在格子外面" % pe[0])
-                elif pe[0] - left < 10:
-                    bad("公式落点 x=%.0f 离格左缘只剩 %.0f px：按 1080 的键宽推出来的，"
-                        "这台按钮画得窄就点空" % (pe[0], pe[0] - left))
-                else:
-                    ok("公式落点 x=%.0f 也在格里（距左缘 %.0f px）—— 两发互为兜底"
-                       % (pe[0], pe[0] - left))
-                if abs(pe[0] - ps[0]) < 20:
-                    bad("两个落点只差 %.0f px：等于点同一个地方，多给的那一发没有意义"
-                        % abs(pe[0] - ps[0]))
-                else:
-                    ok("两个落点相差 %.0f px（%.0f / %.0f）：按钮画在哪一段都能覆盖"
-                       % (abs(pe[0] - ps[0]), pe[0], ps[0]))
+                ok("拿整行容器当基准 → (%.0f,%.0f) 落在按钮外 + 屏幕右缘，"
+                   "正对 2026-12-06 那次「已点发送、什么都没发」" % (rx, ry))
 
-                # 反过来：**1080 空框那台右边没有格子**，格中点必须是 None。
-                # 这一条是上一段那个"贴边闸门"的功能判据 —— 闸门去掉之后
-                # 它会算出 1063（表情键右边那一小截空处），点下去落在屏幕最边上。
-                if os.path.exists(HY_EMPTY):
-                    en = parse_dump(HY_EMPTY)
-                    ebox = input_box(en, en[0], hy)
-                    if ebox is not None and slot_point(ebox, en[0], en, hy) is not None:
-                        bad("1080 空框那份也算出了格中点：那台表情键贴着屏幕边，右边没有格子，"
-                            "该返回 None")
-                    elif ebox is not None:
-                        ok("1080 空框：表情键贴边 → 格中点返回 None（不会去点屏幕最边上那截空处）")
+        # ---- 2. 填了字的那一份：表情键挤进来，发送键从树里消失 ----
+        #
+        # 这一节是本轮真正的修复依据。"按键不在树里"和"按键在树里但宽度变了"
+        # 是两种完全不同的故障，前者靠 anchor 永远救不回来，只能按屏幕右缘量。
+        print("== 2. 有字那一份 dump：落点必须在表情键右边 ==")
+        if not os.path.exists(DUMP_FILLED):
+            bad("没有 dumps/同城聊天页-有字.txt：sendEdgeTap 没有依据（这份是用户 2026-12-06 抓的）")
+        else:
+            fnodes = parse_dump(DUMP_FILLED)
+            froot = fnodes[0]
+            fbox = input_box(fnodes, froot, fox)
+            if fbox is None:
+                bad("「有字」dump 上找不到输入框：input 选择器和真机对不上")
+                return 1
+            if abs(fbox.width - 621) > 2:
+                bad("「有字」dump 的输入框取错了：宽 %d，dump 里本体是 621"
+                    "（[135,1925,756,2030]）" % fbox.width)
+            else:
+                ok("「有字」dump：输入框本体宽 621（比空框时窄了 159 —— 表情键挤进来了）")
 
-    # ---- 3. 真机的真实形态：输入框右边排着三个键 ----
-    #
-    # 同城 dump 那一份里，输入框右边**只有**发送键，所以"取最近的"恰好也对。
-    # 真机不是这样：2026-12-06 截图里输入区是「输入框 | 表情 | 加号 | 发送」，
-    # 取最近的必然选中表情键 —— 点下去弹出表情面板，一条消息都没发出去。
-    # 这一段就是给那种形态钉的判据。
-    print("== 3. 合成界面：输入框右边排着表情 / 加号 / 发送 ==")
-    three = """
-# 合成：一排三个键
-FrameLayout [0,0,1080,2248]
-  LinearLayout #ll_edit_input [0,1895,1080,2045]
-    LinearLayout #all_et_content_container [80,1925,700,2030]
-      RelativeLayout #et_content_container [80,1925,700,2030]
-    FrameLayout #fl_emoji [710,1928,806,2032] noimp
-    FrameLayout #fl_plus [812,1928,908,2032] noimp
-    FrameLayout #fl_send [914,1928,1052,2032] noimp
-"""
-    tmp = os.path.join(ROOT, ".verify-send-anchor.tmp.txt")
-    io.open(tmp, "w", encoding="utf-8").write(three)
-    try:
-        tnodes = parse_dump(tmp)
-    finally:
-        os.unlink(tmp)
-    troot = tnodes[0]
-    tbox = input_box(tnodes, troot, fox)
-    if tbox is None or tbox.vid != "all_et_content_container":
-        bad("合成界面上复刻版没找到输入框本体（%r）" % (tbox,))
-    else:
-        tanchor = send_anchor(tnodes, troot, fox)
-        if tanchor is None or tanchor.vid != "fl_send":
-            bad("一排三个键时选错了：选到 %r，应该是最右边那个 fl_send"
-                % (tanchor.vid if tanchor is not None else None,))
+            emoji = next((n for n in fnodes if n.box == (765, 1928, 885, 2042)), None)
+            if emoji is None:
+                bad("「有字」dump 里没有那个表情键 [765,1928,885,2042]：反证没有依据")
+            fanchor = send_anchor(fnodes, froot, fox)
+            if fanchor is None:
+                ok("「有字」dump：sendAnchor 返回空（表情键过不了「贴右缘」那条，没被当成发送键）")
+            elif emoji is not None and fanchor.box == emoji.box:
+                bad("「有字」dump：sendAnchor 选中了表情键 %s —— 点下去是弹表情面板" % (fanchor.box,))
+            else:
+                bad("「有字」dump：sendAnchor 选中了 %s，而这一份里发送键根本不在树里"
+                    "（真身是 0×0 的 View），它只可能是别的东西" % (fanchor.box,))
+
+            # 反证：旧比例在新布局上正好落到表情键中心
+            fx, fy = tap_point(fbox, off, froot)
+            if emoji is not None and point_in((fx, fy), emoji.box):
+                ok("反证：旧比例 0.66/0.07 在新布局上算到 (%.0f,%.0f)，正落在表情键 %s 里 —— "
+                   "「填了不发送」就是这么来的" % (fx, fy, emoji.box))
+            else:
+                bad("旧比例 (%.0f,%.0f) 居然没落在表情键 %s 上 —— "
+                    "这份 dump 证明不了「旧配置点到表情键」" %
+                    (fx, fy, emoji.box if emoji else "?"))
+
+            # 新落点：必须在表情键右边，且在发送键那一段里
+            ex, ey = edge_point(fbox, froot, fnodes, fox)
+            if emoji is not None and ex <= emoji.box[2]:
+                bad("sendEdgeTap 落点 x=%.0f 没越过表情键右缘 %d —— 还是会点到表情" %
+                    (ex, emoji.box[2]))
+            elif not (900 <= ex <= 1044):
+                bad("sendEdgeTap 落点 x=%.0f 不在发送键那一段 [900..1044] 里" % ex)
+            elif not (fbox.box[1] <= ey <= fbox.box[3]):
+                bad("sendEdgeTap 落点 y=%.0f 不在输入框那一行 [%d..%d] 里"
+                    % (ey, fbox.box[1], fbox.box[3]))
+            else:
+                ok("sendEdgeTap 落点 (%.0f,%.0f)：在表情键右边、在发送键那一段里、"
+                   "和输入框同高" % (ex, ey))
+            if fox.get("sendEdgeTap") is not True:
+                bad("profiles.json 里同城没打开 sendEdgeTap：上面那些判据跑的是一个不存在的配置")
+            else:
+                ok("同城 profiles.json：sendEdgeTap = true，sendTapOffset 已撤（%s）"
+                   % ("还留着" if "sendTapOffset" in fox else "没留"))
+
+        # ---- 2b. 右端那一格：空框时它是**表情键**，有字才是发送键 ----
+        #
+        # 2026-12-06 第三轮真机，用户一句话把前提推翻了：
+        # 「输入框没有文字的情况下，发送的位置是表情，但如果有了文字，那么会成为发送」。
+        # 两份 dump 正好是这两态，差值只有一处 ——
+        #   空框：右端**只有**一个键 [924..1044]，右边距 36px（3.3%），贴屏幕边
+        #   有字：那个键被挤到 [765..885]（右边距 195px），右边空出一格给画出来的发送键
+        # 于是"框里有没有字"可以不看输入框内容，只看这一排的形状。
+        print("== 2b. 右端那一格：空框是表情键，有字才是发送键 ==")
+        if not os.path.exists(DUMP_FILLED):
+            bad("没有「有字」那份 dump：这一节没有对照物")
         else:
-            ok("一排三个键 → 选中贴右缘的 fl_send（不是离得最近的表情键）")
-        tnear = nearest_anchor(tnodes, troot, fox)
-        if tnear is None or tnear.vid == "fl_send":
-            bad("「取最近」居然也选中了发送键 —— 这段合成界面证明不了"
-                "「取最近会点表情键」，得照真机改成三连排")
+            # 上一节在异常情况下会提前 return，所以这里自己解析一次，保证这一节独立成立
+            fn2 = parse_dump(DUMP_FILLED)
+            tail_empty = row_tail(nodes, root, fox)
+            tail_filled = row_tail(fn2, fn2[0], fox)
+            if tail_empty != "NO_SEND":
+                bad("空框那份 dump 判成了 %s，应该是 NO_SEND —— 那一排根本没有发送键，"
+                    "点右端弹的是表情面板" % tail_empty)
+            else:
+                ok("空框那份 dump → NO_SEND（右端那个键贴屏幕右缘，是表情键）")
+            if tail_filled != "SEND":
+                bad("「有字」那份 dump 判成了 %s，应该是 SEND —— 表情键被挤到左边、"
+                    "右边空出一格留给发送键，正是「可以点」的形状" % tail_filled)
+            else:
+                ok("「有字」那份 dump → SEND（右端空出的一格就是发送键）")
+                e_btn = right_side_buttons(nodes, root, fox)
+                f_btn = right_side_buttons(fn2, fn2[0], fox)
+                if len(e_btn) != 1 or len(f_btn) != 1:
+                    bad("两份 dump 的右端键数不对（空框 %d / 有字 %d）：判据前提没了"
+                        % (len(e_btn), len(f_btn)))
+                else:
+                    e_margin = root.width - e_btn[0].box[2]
+                    f_margin = fn2[0].width - f_btn[0].box[2]
+                    if e_margin >= f_margin:
+                        bad("空框的右边距 %d 不比有字的 %d 小：「贴不贴边」就分不开这两态"
+                            % (e_margin, f_margin))
+                    else:
+                        ok("两态的右边距 %dpx vs %dpx（判据界线 %dpx）—— 形状判据成立"
+                           % (e_margin, f_margin, int(fn2[0].width * RIGHT_EDGE)))
+            # 反证：如果不管贴不贴边（都当发送键），两态就会给出同一个答案 —— 那样的判据没用
+            if row_tail(nodes, root, fox) == row_tail(fn2, fn2[0], fox):
+                bad("空框和有字判出了同一个结论：这个判据区分不了「有没有发送键」")
+            else:
+                ok("反证：同一个函数在空框/有字两份 dump 上给出不同结论（这才叫判据）")
+            # sendEdgePoint 在空框那份上给出的点，正落在那个「表情键」里 ——
+            # 没有闸门时，它点下去就是这个结果
+            ex0, ey0 = edge_point(box, root)
+            ebt = right_side_buttons(nodes, root, fox)
+            if ebt and point_in((ex0, ey0), ebt[0].box):
+                ok("没有闸门时 sendEdgeTap 点 (%.0f,%.0f)，落在空框那份的右端键 %s 里 —— "
+                   "「框里没字也点发送」就是这么连点三次的" % (ex0, ey0, ebt[0].box))
+            else:
+                bad("sendEdgeTap 在空框那份上没落在右端键里（%.0f,%.0f）—— 反证不成立"
+                    % (ex0, ey0))
+
+        # ---- 2c. 第二个同源平台（欢友）：形状判据和落点都得独立成立 ----
+        #
+        # 2026-12-08 用户补了两份 dump（有字聊天页 + 会话列表）。欢友和同城是同一套 SDK，
+        # 但"同源"不等于"同一份 dump 上也成立" —— 上面 2 / 2b 两节只证明同城。
+        # 这一节用欢友自己的两份 dump 再跑一遍同一组函数，任何一处靠"照抄"的假设都会露馅。
+        print("== 2c. 欢友（同源平台）：两态形状 + 落点 ==")
+        hy = prof.get("com.pangdaishu.huanyou") or {}
+        HY_EMPTY = os.path.join(ROOT, "dumps", "欢友聊天页.txt")
+        HY_FILLED = os.path.join(ROOT, "dumps", "欢友聊天页-有字.txt")
+        if not (os.path.exists(HY_EMPTY) and os.path.exists(HY_FILLED)):
+            print("  skip 欢友的两份 dump 不在本机（dump 不入库，CI 上属正常）")
+        elif not hy:
+            bad("profiles.json 里没有欢友 —— 这份判据没有配置可查")
         else:
-            ok("反证：「取最近」选中 %s（表情键）—— 正是真机弹表情面板那一下"
-               % tnear.vid)
+            hn = parse_dump(HY_EMPTY)
+            hroot = hn[0]
+            hf = parse_dump(HY_FILLED)
+            hfroot = hf[0]
+            hbox = input_box(hn, hroot, hy)
+            hfbox = input_box(hf, hfroot, hy)
+            if hbox is None or hfbox is None:
+                bad("欢友两份 dump 里至少一份找不到输入框：input 选择器和真机对不上")
+            else:
+                # 形态 1：框里有字 → 输入框变窄、右端那个键被挤走
+                if hbox.width - hfbox.width < 100:
+                    bad("欢友「有字」那份的输入框只窄了 %d px（空框 %d / 有字 %d）—— "
+                        "两份 dump 可能不是同一个界面"
+                        % (hbox.width - hfbox.width, hbox.width, hfbox.width))
+                else:
+                    ok("欢友：输入框 %d → %d（窄了 %d px）"
+                       % (hbox.width, hfbox.width, hbox.width - hfbox.width))
+
+                htail0 = row_tail(hn, hroot, hy)
+                htail1 = row_tail(hf, hfroot, hy)
+                if htail0 != "NO_SEND" or htail1 != "SEND":
+                    bad("欢友两态判成了 %s / %s，应该是 NO_SEND / SEND" % (htail0, htail1))
+                else:
+                    ok("欢友：空框 NO_SEND / 有字 SEND（和同城同一套形状判据）")
+
+                # 形态 2：空框那个键就是"发送键将来要占的那一格" —— 这是本轮新 dump 给出的新证据
+                ebtns = right_side_buttons(hn, hroot, hy)
+                fbtns = right_side_buttons(hf, hfroot, hy)
+                if len(ebtns) != 1 or len(fbtns) != 1:
+                    bad("欢友两份 dump 的右端键数不对（%d / %d）" % (len(ebtns), len(fbtns)))
+                else:
+                    slot = ebtns[0].box          # 空框时表情键那一格 = 有字时发送键的位置
+                    emb = fbtns[0].box           # 有字时被挤到左边的表情键
+                    if emb[2] >= slot[0]:
+                        bad("欢友「有字」的表情键右缘 %d 没落在空框那一格左缘 %d 的左边 —— "
+                            "两态不是「同一格换了个键」" % (emb[2], slot[0]))
+                    else:
+                        ok("欢友：表情键 %s 被挤到 %s 左边，右边空出的那一格 %s 就是发送键"
+                           % (emb, slot, slot))
+
+                    # 落点：必须在表情键右边，且落在那一格里（这是"点得中"的唯一证据）
+                    hx, hyy = edge_point(hfbox, hfroot, hf, hy)
+                    if hx <= emb[2]:
+                        bad("欢友落点 x=%.0f 没越过有字态表情键右缘 %d —— 会点开表情面板"
+                            % (hx, emb[2]))
+                    elif not (slot[0] <= hx <= slot[2]):
+                        bad("欢友落点 x=%.0f 不在空框那一格 %s 里 —— 那格才是发送键"
+                            % (hx, slot))
+                    elif not (hfbox.box[1] <= hyy <= hfbox.box[3]):
+                        bad("欢友落点 y=%.0f 不在输入框那一行" % hyy)
+                    else:
+                        ok("欢友落点 (%.0f,%.0f)：在表情键右边、在发送键那一格 %s 里、和输入框同高"
+                           % (hx, hyy, slot))
+
+                    # 死比例为什么不够：它在这份 dump 上贴着格的左缘
+                    dead = hfroot.width * EDGE_RATIO
+                    if hx - slot[0] <= dead - slot[0]:
+                        bad("现读落点 x=%.0f 并不比死比例 %.0f 更靠格中心：这处改动没起作用"
+                            % (hx, dead))
+                    else:
+                        ok("死比例 %.0f 距格左缘只有 %.0f px，现读落点 %.0f 距 %.0f px —— "
+                           "按钮画窄一点，死比例就点空了" % (dead, dead - slot[0], hx, hx - slot[0]))
+
+                if hy.get("sendEdgeTap") is not True:
+                    bad("欢友没打开 sendEdgeTap：上面这些落点判据跑的是一个不存在的配置")
+                else:
+                    ok("欢友 profiles.json：sendEdgeTap = true")
+
+        # ---- 2d. 720 那台：右边留了一整格，公式落点贴到按钮右缘 ----
+        #
+        # 2026-12-10 用户第二台设备的聊天页 dump（720x1600，`检测问题欢友.txt`）。
+        # 同一个 App、同一份 profiles.json，但这台的输入行**右边留了一整格 160px**：
+        # 表情键 [504,560]，屏宽 720。于是：
+        #   · 公式 `屏宽 - 3.1% - 键宽/2` 落 670 —— 贴着按钮右缘（截图里那颗紫色
+        #     「发送」是 600~678），量偏一点就是空处，而点空没有任何症状；
+        #   · 「这一格」的两条边界 560 / 720 取中点才是 640，和截图里的按钮中心一致。
+        # 所以演示必须有两个落点：公式（1080 那台正中）+ 格中点（720 那台正中）。
+        print("== 2d. 720 那台的 160px 空位：两个落点都得在格子里 ==")
+        SMALL = os.path.join(ROOT, "检测问题欢友.txt")
+        if not os.path.exists(SMALL):
+            print("  skip 检测问题欢友.txt 不在本机（真机 dump 不入库，CI 上属正常）")
+        elif not hy:
+            bad("profiles.json 里没有欢友 —— 这份判据没有配置可查")
+        else:
+            sn = parse_dump(SMALL)
+            sroot = sn[0]
+            sbox = input_box(sn, sroot, hy)
+            sbtns = right_side_buttons(sn, sroot, hy)
+            if sbox is None or not sbtns:
+                bad("720 那份 dump 定位不到输入框或右端键 —— 这台和 1080 的界面结构不同，"
+                    "先看 dump 里输入行的 id 还是不是配置里那个")
+            else:
+                stail = max(sbtns, key=lambda c: c.box[2])
+                gap = sroot.box[2] - stail.box[2]
+                if gap <= sroot.width * RIGHT_EDGE:
+                    print("  skip 这台右边距 %d 没超过界线，不属于「留整格」的形态" % gap)
+                else:
+                    # 这一条不是"通过项"，是把隐患钉在判据里：形状判不出有没有字
+                    ok("720 那台：空框右边距 %d px（界线 %.0f）—— 形状判据在这台上判不出有没有字，"
+                       "只能靠落点覆盖，见下面两条" % (gap, sroot.width * RIGHT_EDGE))
+                    pe = edge_point(sbox, sroot, sn, hy)
+                    ps = slot_point(sbox, sroot, sn, hy)
+                    left, right = stail.box[2], sroot.box[2]
+                    if ps is None:
+                        bad("slot_point 在这台上返回 None：右边明明留了 %d px" % gap)
+                    elif not (left < ps[0] < right):
+                        bad("格中点 x=%.0f 不在 %d~%d 这一格里" % (ps[0], left, right))
+                    elif min(ps[0] - left, right - ps[0]) < 10:
+                        bad("格中点 x=%.0f 离格子边界不足 10px —— 等于又贴边了" % ps[0])
+                    else:
+                        ok("格中点 (%.0f,%.0f)：落在 %d~%d 正中，距两边 %.0f / %.0f px"
+                           % (ps[0], ps[1], left, right, ps[0] - left, right - ps[0]))
+                    if not (left < pe[0] < right):
+                        bad("公式落点 x=%.0f 掉出了这一格 —— 那一下点在格子外面" % pe[0])
+                    elif pe[0] - left < 10:
+                        bad("公式落点 x=%.0f 离格左缘只剩 %.0f px：按 1080 的键宽推出来的，"
+                            "这台按钮画得窄就点空" % (pe[0], pe[0] - left))
+                    else:
+                        ok("公式落点 x=%.0f 也在格里（距左缘 %.0f px）—— 两发互为兜底"
+                           % (pe[0], pe[0] - left))
+                    if abs(pe[0] - ps[0]) < 20:
+                        bad("两个落点只差 %.0f px：等于点同一个地方，多给的那一发没有意义"
+                            % abs(pe[0] - ps[0]))
+                    else:
+                        ok("两个落点相差 %.0f px（%.0f / %.0f）：按钮画在哪一段都能覆盖"
+                           % (abs(pe[0] - ps[0]), pe[0], ps[0]))
+
+                    # 反过来：**1080 空框那台右边没有格子**，格中点必须是 None。
+                    # 这一条是上一段那个"贴边闸门"的功能判据 —— 闸门去掉之后
+                    # 它会算出 1063（表情键右边那一小截空处），点下去落在屏幕最边上。
+                    if os.path.exists(HY_EMPTY):
+                        en = parse_dump(HY_EMPTY)
+                        ebox = input_box(en, en[0], hy)
+                        if ebox is not None and slot_point(ebox, en[0], en, hy) is not None:
+                            bad("1080 空框那份也算出了格中点：那台表情键贴着屏幕边，右边没有格子，"
+                                "该返回 None")
+                        elif ebox is not None:
+                            ok("1080 空框：表情键贴边 → 格中点返回 None（不会去点屏幕最边上那截空处）")
+
+        # ---- 3. 真机的真实形态：输入框右边排着三个键 ----
+        #
+        # 同城 dump 那一份里，输入框右边**只有**发送键，所以"取最近的"恰好也对。
+        # 真机不是这样：2026-12-06 截图里输入区是「输入框 | 表情 | 加号 | 发送」，
+        # 取最近的必然选中表情键 —— 点下去弹出表情面板，一条消息都没发出去。
+        # 这一段就是给那种形态钉的判据。
+        print("== 3. 合成界面：输入框右边排着表情 / 加号 / 发送 ==")
+        three = """
+    # 合成：一排三个键
+    FrameLayout [0,0,1080,2248]
+      LinearLayout #ll_edit_input [0,1895,1080,2045]
+        LinearLayout #all_et_content_container [80,1925,700,2030]
+          RelativeLayout #et_content_container [80,1925,700,2030]
+        FrameLayout #fl_emoji [710,1928,806,2032] noimp
+        FrameLayout #fl_plus [812,1928,908,2032] noimp
+        FrameLayout #fl_send [914,1928,1052,2032] noimp
+    """
+        tmp = os.path.join(ROOT, ".verify-send-anchor.tmp.txt")
+        io.open(tmp, "w", encoding="utf-8").write(three)
+        try:
+            tnodes = parse_dump(tmp)
+        finally:
+            os.unlink(tmp)
+        troot = tnodes[0]
+        tbox = input_box(tnodes, troot, fox)
+        if tbox is None or tbox.vid != "all_et_content_container":
+            bad("合成界面上复刻版没找到输入框本体（%r）" % (tbox,))
+        else:
+            tanchor = send_anchor(tnodes, troot, fox)
+            if tanchor is None or tanchor.vid != "fl_send":
+                bad("一排三个键时选错了：选到 %r，应该是最右边那个 fl_send"
+                    % (tanchor.vid if tanchor is not None else None,))
+            else:
+                ok("一排三个键 → 选中贴右缘的 fl_send（不是离得最近的表情键）")
+            tnear = nearest_anchor(tnodes, troot, fox)
+            if tnear is None or tnear.vid == "fl_send":
+                bad("「取最近」居然也选中了发送键 —— 这段合成界面证明不了"
+                    "「取最近会点表情键」，得照真机改成三连排")
+            else:
+                ok("反证：「取最近」选中 %s（表情键）—— 正是真机弹表情面板那一下"
+                   % tnear.vid)
 
     # ---- 4. Kotlin 接线：只查名字不算 ----
     print("== 4. 接线（函数体里的顺序和条件）==")

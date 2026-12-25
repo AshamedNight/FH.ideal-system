@@ -61,11 +61,17 @@ def slice_between(s, start, end):
 
 
 print("== 1. 真机 dump 里确有这个节点（先有证据，再有选择器） ==")
-dump = read(DUMP)
-if "system_info" not in dump:
-    bad("dump 里没有 #system_info —— 选择器是猜的")
+# 注意：`/dumps/` 在 .gitignore 里（真机 dump 含真实聊天内容，绝不入库）。
+# 这一段是**本机加强**，不是 CI 门禁：clone 下来没有样本 → 跳过并说清楚，
+# 不要报红。样本在、却没有 #system_info → 这才是回归，必须红。
+if not os.path.exists(DUMP):
+    print("  skip dumps/爱聊对话dump.txt 不在本机（dump 不入库，CI 上属正常）")
 else:
-    ok("dump 里 #system_info 命中 %d 处" % dump.count("system_info"))
+    dump = read(DUMP)
+    if "system_info" not in dump:
+        bad("dump 里没有 #system_info —— 选择器是猜的")
+    else:
+        ok("dump 里 #system_info 命中 %d 处" % dump.count("system_info"))
 
 print("== 2. 配置：爱聊登记了 notice（且只认这个 id） ==")
 try:

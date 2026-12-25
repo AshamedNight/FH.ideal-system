@@ -191,13 +191,17 @@ def main():
     print("== 5. 三份真机 dump 现算：比例分不开（所以不能调参修） ==")
     prof = json.load(io.open(PROFILES, encoding="utf-8"))["com.pangdaishu.huanyou"]
     measured = {}
+    # dump 不入库（.gitignore 的 /dumps/ 与根目录 *.txt）：CI 干净检出里三份都没有 → 跳过不报红
+    if not all(os.path.exists(p) for p in (DUMP_720_EMPTY, DUMP_1080_FILLED, DUMP_1080_EMPTY)):
+        print("  skip 欢友三份 dump 不在本机（dump 不入库，CI 上属正常）")
     for label, path, want_tail in (
         ("720 空框", DUMP_720_EMPTY, "SEND"),
         ("1080 有字", DUMP_1080_FILLED, "SEND"),
         ("1080 空框", DUMP_1080_EMPTY, "NO_SEND"),
     ):
         if not os.path.exists(path):
-            bad("缺 dump：%s" % os.path.basename(path))
+            # dump 不入库：缺一份 → 跳过这一份（不报红），在、却读不出来才是回归
+            print("  skip 缺 dump：%s" % os.path.basename(path))
             continue
         nodes = parse_dump(path)
         root = nodes[0]

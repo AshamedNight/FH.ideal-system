@@ -64,53 +64,59 @@ check("val profileChat: List<Selector> = emptyList()" in selector, "PlatformProf
 check('profileChat = o.selectors("profileChat")' in selector, "Selector.kt 解析 profileChat")
 
 print("\n【2】广场页 dump：推荐流没有任何可见节点 → 不盲点、不自动挑人")
-sq = read("dumps/soul首页-广场.txt") if os.path.exists(os.path.join(ROOT, "dumps/soul首页-广场.txt")) else ""
-check(sq != "", "soul首页-广场.txt 可读")
+# dump 不入库（.gitignore 的 /dumps/）：CI 干净检出里没有这份样本 → 跳过并说清楚，
+# 不要报红。样本在、却读不出「广场没有可读节点」→ 这才是回归，必须红。
+if not os.path.exists(os.path.join(ROOT, "dumps/soul首页-广场.txt")):
+    print("  skip dumps/soul首页-广场.txt 不在本机（dump 不入库，CI 上属正常）")
+else:
+    sq = read("dumps/soul首页-广场.txt") if os.path.exists(os.path.join(ROOT, "dumps/soul首页-广场.txt")) else ""
+    check(sq != "", "soul首页-广场.txt 可读")
 
 
-def parse_dump(text):
-    """按缩进还原父子；返回 [(depth, cls, vid, text, hidden, click)]。"""
-    out = []
-    stack = []
-    for line in text.splitlines():
-        s = line.rstrip()
-        if not s.strip() or s.lstrip().startswith("#"):
+    def parse_dump(text):
+        """按缩进还原父子；返回 [(depth, cls, vid, text, hidden, click)]。"""
+        out = []
+        stack = []
+        for line in text.splitlines():
+            s = line.rstrip()
+            if not s.strip() or s.lstrip().startswith("#"):
+                continue
+            indent = len(s) - len(s.lstrip(" "))
+            m = re.match(r"^([A-Za-z.]+)(?: #([A-Za-z0-9_]+))?(?: \"([^\"]*)\")?(.*)$", s.strip())
+            if not m:
+                continue
+            cls, vid, txt, rest = m.group(1), m.group(2) or "", m.group(3) or "", m.group(4) or ""
+            hidden = " hidden" in s
+            click = " click" in rest
+            while stack and stack[-1] >= indent:
+                stack.pop()
+            out.append((len(stack), cls, vid, txt, hidden, click, s.strip()))
+            stack.append(indent)
+        return out
+
+
+    nodes = parse_dump(sq)
+    # 找 #pager_square 子树里可见节点带文字的：只应有 tab（关注/推荐/同城）与底部导航文字
+    vis_texts = [n[3] for n in nodes if not n[4] and n[3] and not n[6].startswith("#")]
+    allowed = {"关注", "推荐", "同城", "星球", "广场", "聊天", "自己", "1"}
+    unexpected = [t for t in vis_texts if t not in allowed and not t.isdigit()]
+    check(not unexpected, "广场页可见文字只有 tab/底部导航，没有帖子/昵称/头像文字（实际：%s）" % vis_texts[:8])
+    # #list_common 的可见部分下面没有任何可见条目
+    in_list = False
+    list_base = None
+    visible_rows = 0
+    for depth, cls, vid, txt, hidden, click, raw in nodes:
+        if vid == "list_common" and not hidden:
+            in_list = True
+            list_base = depth
             continue
-        indent = len(s) - len(s.lstrip(" "))
-        m = re.match(r"^([A-Za-z.]+)(?: #([A-Za-z0-9_]+))?(?: \"([^\"]*)\")?(.*)$", s.strip())
-        if not m:
-            continue
-        cls, vid, txt, rest = m.group(1), m.group(2) or "", m.group(3) or "", m.group(4) or ""
-        hidden = " hidden" in s
-        click = " click" in rest
-        while stack and stack[-1] >= indent:
-            stack.pop()
-        out.append((len(stack), cls, vid, txt, hidden, click, s.strip()))
-        stack.append(indent)
-    return out
+        if in_list:
+            if depth <= list_base:
+                in_list = False
+            elif not hidden and click:
+                visible_rows += 1
+    check(visible_rows == 0, "广场推荐列表（可见 #list_common）下没有可点条目 → 不能自动挑人/不盲点")
 
-
-nodes = parse_dump(sq)
-# 找 #pager_square 子树里可见节点带文字的：只应有 tab（关注/推荐/同城）与底部导航文字
-vis_texts = [n[3] for n in nodes if not n[4] and n[3] and not n[6].startswith("#")]
-allowed = {"关注", "推荐", "同城", "星球", "广场", "聊天", "自己", "1"}
-unexpected = [t for t in vis_texts if t not in allowed and not t.isdigit()]
-check(not unexpected, "广场页可见文字只有 tab/底部导航，没有帖子/昵称/头像文字（实际：%s）" % vis_texts[:8])
-# #list_common 的可见部分下面没有任何可见条目
-in_list = False
-list_base = None
-visible_rows = 0
-for depth, cls, vid, txt, hidden, click, raw in nodes:
-    if vid == "list_common" and not hidden:
-        in_list = True
-        list_base = depth
-        continue
-    if in_list:
-        if depth <= list_base:
-            in_list = False
-        elif not hidden and click:
-            visible_rows += 1
-check(visible_rows == 0, "广场推荐列表（可见 #list_common）下没有可点条目 → 不能自动挑人/不盲点")
 
 print("\n【3】ProfileChat：只点一次「私聊」，等聊天页出现，不含发送/读消息/自动循环")
 check("object ProfileChat" in pc, "新增 ProfileChat")

@@ -218,28 +218,35 @@ for fld in ("proactiveGreet", "convList", "chatBack"):
           "Selector.kt 解析了 %s" % fld)
 
 print("\n【2】dump：列表行数、广场隐藏页、聊天页返回键、空会话 0 条消息")
-ml = parse_dump(MSG_LIST)
-rows = rows_of_recycler(ml)
-check(len(rows) == 6, "消息列表 dump：可见 RecyclerView 下识别出 6 行（实际 %d）" % len(rows))
-check(all(228 <= (r["rect"][3] - r["rect"][1]) <= 229 for r in rows),
-      "6 行都是 228~229px 高的整行空壳")
-check(all((r["text"] or "") == "" for r in rows), "行内没有任何文字/昵称可读（只能盲点）")
-pl = parse_dump(PLAZA)
-check(len(rows_of_recycler(pl)) == 0,
-      "广场页 dump：预加载的 #recycler_view 是 hidden（x=1080 宽 0），不算消息列表（0 行）")
-for f in CHATS:
-    ns = parse_dump(f)
-    back = [n for n in ns if n["id"] == "item_left_back" and visible(n) and n["click"]]
-    check(len(back) == 1, "%s：有可见可点的 #item_left_back 返回键" % f)
-    check(len(rows_of_recycler(ns)) == 0, "%s：聊天页不命中 convList（不会把会话误当列表）" % f)
-empty = parse_dump("dumps/soul聊天页-空会话.txt")
-msg_hits = [n for n in empty
-            if visible(n) and n["id"] in ("tv_content", "content_text")]
-check(len(msg_hits) == 0, "空会话页：0 条 tv_content/content_text（普通生成会报「没有对话消息」）")
-titles = [n for n in empty if n["id"] == "tv_title" and visible(n)]
-check(len(titles) >= 1 and titles[0]["text"] and "星座" not in titles[0]["text"],
-      "空会话页：第一个可见 #tv_title 是对方昵称（%r），打招呼能按昵称 3 天去重" %
-      (titles[0]["text"] if titles else ""))
+# dump 不入库（.gitignore 的 /dumps/）：CI 干净检出里这些样本都不存在 → 跳过并说清楚，
+# 不要报红。样本在、却读不出来 → 这才是回归，必须红。
+_soul_dumps = [MSG_LIST, PLAZA, "dumps/soul聊天页-空会话.txt"] + CHATS
+_soul_missing = [d for d in _soul_dumps if not (ROOT / d).exists()]
+if _soul_missing:
+    print("  skip Soul dump 不在本机（%d/%d 份缺失，dump 不入库，CI 上属正常）" % (len(_soul_missing), len(_soul_dumps)))
+else:
+    ml = parse_dump(MSG_LIST)
+    rows = rows_of_recycler(ml)
+    check(len(rows) == 6, "消息列表 dump：可见 RecyclerView 下识别出 6 行（实际 %d）" % len(rows))
+    check(all(228 <= (r["rect"][3] - r["rect"][1]) <= 229 for r in rows),
+          "6 行都是 228~229px 高的整行空壳")
+    check(all((r["text"] or "") == "" for r in rows), "行内没有任何文字/昵称可读（只能盲点）")
+    pl = parse_dump(PLAZA)
+    check(len(rows_of_recycler(pl)) == 0,
+          "广场页 dump：预加载的 #recycler_view 是 hidden（x=1080 宽 0），不算消息列表（0 行）")
+    for f in CHATS:
+        ns = parse_dump(f)
+        back = [n for n in ns if n["id"] == "item_left_back" and visible(n) and n["click"]]
+        check(len(back) == 1, "%s：有可见可点的 #item_left_back 返回键" % f)
+        check(len(rows_of_recycler(ns)) == 0, "%s：聊天页不命中 convList（不会把会话误当列表）" % f)
+    empty = parse_dump("dumps/soul聊天页-空会话.txt")
+    msg_hits = [n for n in empty
+                if visible(n) and n["id"] in ("tv_content", "content_text")]
+    check(len(msg_hits) == 0, "空会话页：0 条 tv_content/content_text（普通生成会报「没有对话消息」）")
+    titles = [n for n in empty if n["id"] == "tv_title" and visible(n)]
+    check(len(titles) >= 1 and titles[0]["text"] and "星座" not in titles[0]["text"],
+          "空会话页：第一个可见 #tv_title 是对方昵称（%r），打招呼能按昵称 3 天去重" %
+          (titles[0]["text"] if titles else ""))
 
 print("\n【3】面板：Soul 出现「打招呼」，配置齐全才出现「回列表 / 下一位」")
 check("?.let { it.readFallback || it.proactiveGreet } == true" in IME,

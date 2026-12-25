@@ -537,61 +537,71 @@ def clickable_ancestor(rel, needle):
 
 
 # ---- 落点 1：顶部「换微信」（自己不可点，父容器才是 click 节点）----
+# 注意：`/dumps/` 在 .gitignore 里（真机 dump 含真实聊天内容，绝不入库）。
+# 所以这一整段是**本机加强**，不是 CI 门禁：clone 下来没有样本 → 跳过并说清楚，
+# 不要报红。样本在、却对不上 → 这才是回归，必须红。
+EX_DUMPS = ("dumps/boss交换微信-对方请求卡片.txt", "dumps/boss交换微信-确认弹窗.txt")
+_ex_missing = [rel for rel in EX_DUMPS if not (ROOT / rel).exists()]
 ask_sel = boss.get("exchangeAsk") or []
 check(any(sel.get("by") == "text" and sel.get("value") == "换微信" for sel in ask_sel),
       "exchangeAsk 按文案「换微信」找（这四个入口没有 id，只有 #mTextView）")
-parent = clickable_ancestor("dumps/boss交换微信-对方请求卡片.txt", '"换微信"')
-check(parent is not None,
-      f"「换微信」的父容器才是 click 节点（dump 里往上找到：{parent}）"
-      if parent else "「换微信」往上找不到带 click 的祖先 —— 直接点文案节点什么都不会发生")
 
 # ---- 落点 2：弹窗「确认」----
-lines = raw_lines("dumps/boss交换微信-确认弹窗.txt")
-confirm_lines = [l.strip() for l in lines if '"确认"' in l]
-check(len(confirm_lines) == 1 and "click" in confirm_lines[0],
-      f"弹窗里「确认」是一个可点裸 TextView：{confirm_lines}"
-      if confirm_lines else "确认弹窗 dump 里找不到「确认」按钮")
-check(all("#" not in l.split(' [')[0] for l in confirm_lines),
-      "「确认」没有 viewId —— 所以只能按文案找，必须靠标题兜住（exchangeConfirmHint）")
-check(any("确定与对方交换微信吗" in l for l in lines),
-      "确认弹窗的标题「确定与对方交换微信吗」就在 dump 里 —— 这就是 exchangeConfirmHint 的依据")
-check(any("取消" in l for l in lines),
-      "弹窗里同时有「取消」—— 代码里靠它确认「这是个要不要做的确认框」")
-# 我们自己的选择器在这一页上只能命中一个「确认」：多命中一个就可能按到别的确认框
-hits_confirm = [l for l in lines
-                if any(sel.get("by") == "text" and '"%s"' % sel.get("value") in l
-                       for sel in (boss.get("exchangeConfirm") or []))]
-check(len(hits_confirm) == 1,
-      f"按 exchangeConfirm 在弹窗页上只命中 1 个（实际 {len(hits_confirm)} 个）")
-
-# ---- 落点 3：对方请求卡片上的「同意」----
-card_rel = "dumps/boss交换微信-对方请求卡片.txt"
-ns = V6.parse_dump(str(ROOT / card_rel))
-root = ns[0]
-nodes = V6.all_nodes(root)
-agree = [n for n in nodes if n.vid == "tv_dialog_btn_right"]
-refuse = [n for n in nodes if n.vid == "tv_dialog_btn_left"]
-check(len(agree) == 1 and agree[0].text == "同意",
-      f"#tv_dialog_btn_right 在请求卡片页上唯一且文案是「同意」："
-      f"{[(n.vid, n.text) for n in agree]}")
-check(len(refuse) == 1 and refuse[0].text == "拒绝",
-      "同一张卡片里还有 #tv_dialog_btn_left「拒绝」—— 两个只差一个 id，"
-      "所以 exchangeAccept **绝不能**用文案选择器")
 acc_sel = boss.get("exchangeAccept") or []
 check(bool(acc_sel) and all(sel.get("by") == "viewId" for sel in acc_sel),
       "exchangeAccept 只用 viewId（用 text=同意 会命中别处，用 text 碰运气还会点到拒绝）")
 check(all(sel.get("value") != "tv_dialog_btn_left" for sel in acc_sel),
       "exchangeAccept 没有指向「拒绝」那个 id")
 
-if agree:
-    # 卡片文案必须在「同意」上方 6 层之内（dump 里是 #ll_card_view > #ll_content > #tv_text）
-    box = agree[0].box
-    hint = (boss.get("exchangeAcceptHint") or [""])[0]
-    holders = [n for n in nodes if hint and hint in (n.text or "")]
-    ok = any(h.box[1] <= box[1] and h.box[0] <= box[0] and h.box[2] >= box[2] for h in holders)
-    check(bool(holders) and ok,
-          f"「同意」上方有卡片文案「{hint}」—— 子树的绝对位置夹得住它，"
-          f"这就是 ancestorContains 那道闸的 dump 依据")
+if _ex_missing:
+    print(f"  skip 交换微信 dump 不在本机（{len(_ex_missing)}/{len(EX_DUMPS)} 份缺失，dump 不入库，CI 上属正常）")
+else:
+    parent = clickable_ancestor("dumps/boss交换微信-对方请求卡片.txt", '"换微信"')
+    check(parent is not None,
+          f"「换微信」的父容器才是 click 节点（dump 里往上找到：{parent}）"
+          if parent else "「换微信」往上找不到带 click 的祖先 —— 直接点文案节点什么都不会发生")
+
+    lines = raw_lines("dumps/boss交换微信-确认弹窗.txt")
+    confirm_lines = [l.strip() for l in lines if '"确认"' in l]
+    check(len(confirm_lines) == 1 and "click" in confirm_lines[0],
+          f"弹窗里「确认」是一个可点裸 TextView：{confirm_lines}"
+          if confirm_lines else "确认弹窗 dump 里找不到「确认」按钮")
+    check(all("#" not in l.split(' [')[0] for l in confirm_lines),
+          "「确认」没有 viewId —— 所以只能按文案找，必须靠标题兜住（exchangeConfirmHint）")
+    check(any("确定与对方交换微信吗" in l for l in lines),
+          "确认弹窗的标题「确定与对方交换微信吗」就在 dump 里 —— 这就是 exchangeConfirmHint 的依据")
+    check(any("取消" in l for l in lines),
+          "弹窗里同时有「取消」—— 代码里靠它确认「这是个要不要做的确认框」")
+    # 我们自己的选择器在这一页上只能命中一个「确认」：多命中一个就可能按到别的确认框
+    hits_confirm = [l for l in lines
+                    if any(sel.get("by") == "text" and '"%s"' % sel.get("value") in l
+                           for sel in (boss.get("exchangeConfirm") or []))]
+    check(len(hits_confirm) == 1,
+          f"按 exchangeConfirm 在弹窗页上只命中 1 个（实际 {len(hits_confirm)} 个）")
+
+    # ---- 落点 3：对方请求卡片上的「同意」----
+    card_rel = "dumps/boss交换微信-对方请求卡片.txt"
+    ns = V6.parse_dump(str(ROOT / card_rel))
+    root = ns[0]
+    nodes = V6.all_nodes(root)
+    agree = [n for n in nodes if n.vid == "tv_dialog_btn_right"]
+    refuse = [n for n in nodes if n.vid == "tv_dialog_btn_left"]
+    check(len(agree) == 1 and agree[0].text == "同意",
+          f"#tv_dialog_btn_right 在请求卡片页上唯一且文案是「同意」："
+          f"{[(n.vid, n.text) for n in agree]}")
+    check(len(refuse) == 1 and refuse[0].text == "拒绝",
+          "同一张卡片里还有 #tv_dialog_btn_left「拒绝」—— 两个只差一个 id，"
+          "所以 exchangeAccept **绝不能**用文案选择器")
+
+    if agree:
+        # 卡片文案必须在「同意」上方 6 层之内（dump 里是 #ll_card_view > #ll_content > #tv_text）
+        box = agree[0].box
+        hint = (boss.get("exchangeAcceptHint") or [""])[0]
+        holders = [n for n in nodes if hint and hint in (n.text or "")]
+        ok = any(h.box[1] <= box[1] and h.box[0] <= box[0] and h.box[2] >= box[2] for h in holders)
+        check(bool(holders) and ok,
+              f"「同意」上方有卡片文案「{hint}」—— 子树的绝对位置夹得住它，"
+              f"这就是 ancestorContains 那道闸的 dump 依据")
 
 # ---- 接线：字段被解析、NodeQuery 真的用了判断 ----
 for key, fn in (("exchangeAsk", "exchangeAsk = o.selectors(\"exchangeAsk\")"),
