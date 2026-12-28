@@ -30,7 +30,7 @@
             android:layout_height="wrap_content"
             style="@style/TextMono"
             android:letterSpacing="0.18"
-            android:text="AUTOREPLY · 半自动回复" />
+            android:text="简助 · 半自动回复" />
 
         <View
             android:layout_width="match_parent"

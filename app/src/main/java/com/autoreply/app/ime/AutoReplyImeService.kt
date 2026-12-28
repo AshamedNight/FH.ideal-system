@@ -251,7 +251,7 @@ class AutoReplyImeService : InputMethodService() {
 
         // ── 把手行：状态 + 展开/收起 + 切换键盘 ──
         val status = TextView(this).apply {
-            text = if (expanded) "AutoReply" else "AutoReply 输入"
+            text = context.getString(if (expanded) R.string.app_name else R.string.ime_label)
             textSize = 11f
             setTextColor(getColor(R.color.ink_soft))
             maxLines = 1
@@ -1047,8 +1047,8 @@ class AutoReplyImeService : InputMethodService() {
         v.text = when {
             note.isNotEmpty() -> note
             lastStatus.isNotEmpty() -> lastStatus
-            panelExpanded -> "AutoReply"
-            else -> "AutoReply 输入"
+            panelExpanded -> getString(R.string.app_name)
+            else -> getString(R.string.ime_label)
         }
         // 运行问题用醒目色；没有问题时恢复把手行的常规颜色。
         v.setTextColor(

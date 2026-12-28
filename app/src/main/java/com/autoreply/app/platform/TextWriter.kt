@@ -4,6 +4,7 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
 import android.provider.Settings
+import com.autoreply.app.R
 import com.autoreply.app.capture.CaptureService
 import com.autoreply.app.ime.AutoReplyImeService
 import kotlin.random.Random
@@ -81,7 +82,7 @@ object TextWriter {
         }
 
         val ime = AutoReplyImeService.instance
-            ?: return Outcome(false, true, "输入法服务没在运行：去系统设置里重新勾选一次 AutoReply 输入法")
+            ?: return Outcome(false, true, "输入法服务没在运行：去系统设置里重新勾选一次「${service.getString(R.string.ime_label)}」")
 
         // expectedPkg：只往"你正在看的那个 App"里写。绑在别处时会被挂起，不会硬写。
         if (ime.commit(text, replaceFirst = replaceExisting, expectedPkg = profile.pkg)) {

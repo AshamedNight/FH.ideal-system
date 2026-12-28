@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.autoreply.app.R
 import com.autoreply.app.BuildConfig
 import com.autoreply.app.core.AppConfig
 import com.autoreply.app.core.Feature
@@ -3014,7 +3015,7 @@ class CaptureService : AccessibilityService() {
                     logAuto(
                         "演示：心跳晚了 ${beatGap / 1000} 秒（应 ${DEMO_HEARTBEAT_MS / 1000} 秒）—— " +
                             "这个进程被系统限速/冻结了，不是代码卡住。开「自启动」" +
-                            "「后台弹出界面」「电池-无限制」，或让目标 App 与 AutoReply 同时可见" +
+                            "「后台弹出界面」「电池-无限制」，或让目标 App 与「${getString(R.string.app_name)}」同时可见" +
                             "（小窗/浮窗）"
                     )
                 }
@@ -6323,7 +6324,7 @@ class CaptureService : AccessibilityService() {
                         logAuto(
                             "切了 ${SWITCH_VERIFY_MS} 毫秒，前台还是「${after ?: "null"}」" +
                                 " —— 这次启动被系统拦了，不是还在等动画。" +
-                                "去系统设置里给 AutoReply 开「后台弹出界面」和「自启动」"
+                                "去系统设置里给「${getString(R.string.app_name)}」开「后台弹出界面」和「自启动」"
                         )
                     }
                 }, SWITCH_VERIFY_MS)

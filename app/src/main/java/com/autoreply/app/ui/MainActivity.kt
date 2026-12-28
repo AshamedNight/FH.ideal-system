@@ -270,7 +270,7 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btn_dump).setOnClickListener {
             val service = CaptureService.instance
             if (service == null) {
-                toast("读屏没开：点「开启读屏」→ 找到 AutoReply → 打开")
+                toast("读屏没开：点「开启读屏」→ 找到「简助」→ 打开")
                 return@setOnClickListener
             }
             val snapshot = service.snapshot()
@@ -826,7 +826,7 @@ class MainActivity : Activity() {
         val stale = CaptureService.instance == null && isAccessibilityEnabled()
         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         // 只在"该操作"的时候提示：已连接的用户点进来只是想看看，不需要被教做事。
-        if (stale) toast("把 AutoReply 那一项关掉，再重新打开一次 —— 只关不重开不会连上")
+        if (stale) toast("把「简助」那一项关掉，再重新打开一次 —— 只关不重开不会连上")
     }
 
     /**
@@ -886,7 +886,7 @@ class MainActivity : Activity() {
             ) { askMic() },
             SetupStep(
                 com.autoreply.app.platform.TextWriter.isOurImeSelected(this), "输入法",
-                "切到 AutoReply 才能往隐藏的输入框里写字",
+                "切到「简输入」才能往隐藏的输入框里写字",
             ) { findViewById<Button>(R.id.btn_ime).performClick() },
             SetupStep(
                 config.llmApiKey.isNotBlank() && config.llmBaseUrl.isNotBlank(), "模型接口",
