@@ -17,6 +17,8 @@ import com.autoreply.app.core.llm.Turn
 import com.autoreply.app.core.log.ChatLogStore
 import com.autoreply.app.core.memory.SessionStore
 import com.autoreply.app.notify.NotifyContext
+import com.autoreply.app.platform.surface.ProfileFingerprint
+import com.autoreply.app.platform.surface.ProfileFingerprintStore
 import com.autoreply.app.platform.surface.TreeSurface
 import com.autoreply.app.platform.surface.UiSurface
 
@@ -153,6 +155,12 @@ class ReplyRunner(
         // 就是换一个 UiSurface 实现体，上层零改动。
         val surface: UiSurface = TreeSurface(profile)
 
+        // 方案稿 4.3 / 审稿 P1 #3：版本指纹 + 安全模式。
+        // 读消息、生成草稿都照常；只有「写」（填框/点发送/兜底按钮/剪贴板）要过这道闸。
+        // 保留起始判定，交付时再次检查版本和授权。
+        val modeVerdict: ProfileFingerprint.Verdict =
+            ProfileFingerprintStore.verdictFor(service, profile)
+
         // 读侧降级：全局剪贴板模式、平台标了 readFallback（他趣），或整条走剪贴板。
         // 抓不到页面时，用户复制的对方原话就是上下文。
         //
@@ -173,7 +181,7 @@ class ReplyRunner(
         // 放在这里而不是塞进主流程的某个分支：主流程从头到尾都在围绕
         // 「读到什么消息、要不要回、去重指纹」转，而这两样在打招呼里都不存在。
         if (greetOnly) {
-            runGreetOnly(pkg, profile, peer, onDone)
+            runGreetOnly(pkg, profile, peer, onDone, modeVerdict)
             return
         }
 
@@ -741,6 +749,7 @@ class ReplyRunner(
                         // 这一条本来在去重窗口里，是用户手动要求再来一次
                         replay = repeated,
                         surface = surface,
+                        initialVerdict = modeVerdict,
                     )
                 }
             } catch (e: Throwable) {
@@ -771,6 +780,7 @@ class ReplyRunner(
         profile: PlatformProfile,
         peer: String,
         onDone: ((Result) -> Unit)?,
+        verdict: ProfileFingerprint.Verdict,
     ) {
         val now = System.currentTimeMillis()
         // 面板状态行会拼「 · 上下文 N 条」；打招呼没有上下文，别把上一轮的旧值带上去
@@ -857,6 +867,7 @@ class ReplyRunner(
                     onDone = wrapped,
                     replay = false,
                     surface = TreeSurface(profile),
+                    initialVerdict = verdict,
                 )
             }
         }.start()
@@ -884,6 +895,11 @@ class ReplyRunner(
         replay: Boolean = false,
         /** 读屏入口（方案稿 4.1）：默认走无障碍树；调用方传进来的由 [runOnMain] 构造。 */
         surface: UiSurface = TreeSurface(profile),
+        /**
+         * 版本指纹 + 安全模式（方案稿 4.3 / 审稿 P1 #3）的判定。
+         * 必须同时满足开始与交付时均可写。
+         */
+        initialVerdict: ProfileFingerprint.Verdict,
     ) {
         if (!service.isReplyReadCurrent(readEpoch)) {
             finish(trace, "", "任务已停止，本次草稿已丢弃", false, false, onDone)
@@ -896,6 +912,39 @@ class ReplyRunner(
         // 写侧降级：只对**真的写不进输入框**的平台退成剪贴板。
         // 读侧降级（readFallback）不影响这里 —— 他趣读不到树，但输入法通道能填。
         val writeToClipboard = config.clipboardOnly || profile.clipboardPreferred
+
+        val verdict = ProfileFingerprint.forDelivery(
+            initialVerdict, ProfileFingerprintStore.verdictFor(service, profile),
+        )
+        // ---- 安全模式闸（方案稿 4.3 / 审稿 P1 #3）：非 WRITE 时只读不写 ----
+        //
+        // 读消息、生成草稿都可以；**写**（填框、点发送键、点边缘兜底、写剪贴板）一律拦。
+        // 读错了顶多是内容跑偏、还能看；写错了是往界面上点/填，可能点到别的按钮或
+        // 把话填进非输入框的 EditText —— 对外有后果，宁可不写。
+        //
+        // 依旧去重 + 防抖，否则界面每变一次就重新判一次，日志会刷屏。
+        // 只有 Fill 才涉及"交付"；Wait/Silent/Error 本来就不写，照常走下面的分支。
+        if (!verdict.mode.canWrite() && outcome is ReplyFlow.Outcome.Fill) {
+            dedup.mark(peer, messageText, now, selfText = lastSelfText)
+            service.noteFill()
+            config.recordUsage(outcome.inputTokens, outcome.outputTokens)
+            service.logAuto(
+                "安全模式（${verdict.mode}）：${verdict.hint} · " +
+                    "本次只生成草稿、不填入（配置指纹 ${verdict.config}）",
+            )
+            finish(
+                trace, outcome.text,
+                tag + "只读模式：草稿已生成，未填入 —— ${verdict.hint}",
+                false, false, onDone,
+            )
+            if (config.chatLogEnabled) {
+                ChatLogStore.draft(
+                    service, platformLabel(profile), peer, outcome.text,
+                    "只读模式：未交付（${verdict.hint}）",
+                )
+            }
+            return
+        }
 
         // ---- 剪贴板交付：抓不到输入框的平台走这一条 ----
         //
@@ -1128,14 +1177,22 @@ class ReplyRunner(
             }
 
             is ReplyFlow.Outcome.Hold -> {
-                // 风险太高：不替你填，但把草稿放到剪贴板，你要用自己粘贴
-                val copied = sink.copyToClipboard(outcome.text)
+                // 风险太高：不替你填，但把草稿放到剪贴板，你要用自己粘贴。
+                // 只读模式连剪贴板也不碰（写侧一律不写，见上面的安全模式闸）。
+                val readOnly = !verdict.mode.canWrite()
+                val copied = if (readOnly) false else sink.copyToClipboard(outcome.text)
                 if (copied) config.lastClipboardDraft = outcome.text
                 config.recordUsage(outcome.inputTokens, outcome.outputTokens)
-                finish(trace, outcome.text, tag + outcome.reason, false, copied, onDone)
+                val holdNote = if (readOnly) {
+                    outcome.reason + "（只读模式：未复制到剪贴板）"
+                } else {
+                    outcome.reason
+                }
+                finish(trace, outcome.text, tag + holdNote, false, copied, onDone)
                 if (config.chatLogEnabled) {
                     ChatLogStore.draft(
-                        service, platformLabel(profile), peer, outcome.text, "仅草稿，不建议发送",
+                        service, platformLabel(profile), peer, outcome.text,
+                        if (readOnly) "只读模式：未交付" else "仅草稿，不建议发送",
                     )
                 }
             }

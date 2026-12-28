@@ -217,8 +217,12 @@ check("greetOnly: Boolean = false" in RUNNER, "runOnce 新增 greetOnly 参数")
 # 判据的语义没变（打招呼短路必须排在第一次读消息之前），锚点取「var messages」那一行。
 _msg_line = next((l for l in RUNNER.splitlines() if l.lstrip().startswith("var messages")), "")
 short = between(RUNNER, "if (greetOnly) {", _msg_line)
-check("runGreetOnly(pkg, profile, peer, onDone)" in short,
-      "greetOnly 在读消息之前短路（不读上下文，读降级平台也不卡在读空）")
+# 2026-12-25 审稿 P1 #3 的 4.3：runGreetOnly 也带上了安全模式判定（verdict），
+# 锚点由 `runGreetOnly(pkg, profile, peer, onDone)` 改为「以后缀匹配、形参只多不减」。
+if re.search(r"runGreetOnly\(pkg, profile, peer, onDone(?:, \w+)?\)", short):
+    print("  \u2713 greetOnly 在读消息之前短路（不读上下文，读降级平台也不卡在读空）")
+else:
+    check(False, "greetOnly 在读消息之前短路（不读上下文，读降级平台也不卡在读空）")
 gr = fun_block(RUNNER, "private fun runGreetOnly(")
 check(bool(gr), "有独立的 runGreetOnly 实现")
 hit_at = gr.find("GreetedStore.check(service, pkg, peer, now)")

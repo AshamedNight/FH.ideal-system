@@ -40,6 +40,8 @@ import com.autoreply.app.platform.FillResult
 import com.autoreply.app.platform.NodeQuery
 import com.autoreply.app.platform.PlatformCatalog
 import com.autoreply.app.platform.Profiles
+import com.autoreply.app.platform.surface.ProfileFingerprint
+import com.autoreply.app.platform.surface.ProfileFingerprintStore
 import com.autoreply.app.platform.TextWriter
 import kotlin.random.Random
 
@@ -133,6 +135,7 @@ class MainActivity : Activity() {
         }
 
         config = AppConfig(this)
+        initialChecks = savedInstanceState?.getStringArrayList("initial_checks")?.toSet()
 
         // ---- 「更多」折叠：首屏少一屏 ----
         //
@@ -683,12 +686,74 @@ class MainActivity : Activity() {
         }
     }
 
+    private var versionPrompt: AlertDialog? = null
+    private var initialChecks: Set<String>? = null
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        initialChecks?.let { outState.putStringArrayList("initial_checks", ArrayList(it)) }
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun offerInitialVersions() {
+        val store = ProfileFingerprintStore
+        if (versionPrompt != null) return
+        val versions = store.pendingVersions(this)
+        if (versions.isEmpty()) return
+        val targets = config.targetPackages.toSet()
+        val legacy = store.migrating(this)
+        val packages = versions.keys.toList()
+        val rows = packages.map { pkg ->
+            val target = if (targets.isEmpty() || pkg in targets) "运行目标" else "非运行目标"
+            val state = if (store.baseline(this, pkg).isBlank()) "未确认" else "版本已变化"
+            "${PlatformCatalog.labelOf(this, pkg)} · ${versions.getValue(pkg)} · ${target} · ${state}"
+        }.toTypedArray()
+        val keys = packages.map { "$it:${versions.getValue(it)}" }
+        val checked = BooleanArray(rows.size) { i ->
+            initialChecks?.contains(keys[i]) ?: ProfileFingerprint.preselect(packages[i], targets, legacy)
+        }
+        fun rememberChecks() { initialChecks = keys.filterIndexed { i, _ -> checked[i] }.toSet() }
+        fun finishSelection(selection: Set<String>) {
+            if (!store.finishPrompt(this, versions, selection)) {
+                toast("应用状态已变化，本次未确认，请重新核对")
+            } else if (selection.isNotEmpty()) {
+                toast("已确认 ${selection.size} 个应用版本")
+            } else {
+                toast("已跳过，可在设置 → 目标应用中确认")
+            }
+        }
+        rememberChecks()
+        val dialog = AlertDialog.Builder(this)
+            .setCustomTitle(TextView(this).apply {
+                val pad = (20 * resources.displayMetrics.density).toInt()
+                setPadding(pad, pad, pad, pad / 2)
+                text = "${rows.size} 个应用版本待确认\n确认后允许填入，不更改运行目标。已开启自动发送时可能发出消息。跳过后可在设置 → 目标应用中确认。"
+            })
+            .setMultiChoiceItems(rows, checked) { _, index, value -> checked[index] = value; rememberChecks() }
+            .setNegativeButton("跳过") { _, _ -> finishSelection(emptySet()) }
+            .setOnCancelListener { finishSelection(emptySet()) }
+            .setNeutralButton("全选", null)
+            .setPositiveButton("确认所选版本") { _, _ ->
+                finishSelection(packages.filterIndexed { i, _ -> checked[i] }.toSet())
+            }
+            .setOnDismissListener { versionPrompt = null; initialChecks = null }
+            .show()
+        versionPrompt = dialog
+        dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
+            for (i in checked.indices) {
+                checked[i] = true
+                dialog.listView.setItemChecked(i, true)
+            }
+            rememberChecks()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         // 从插件页回来，首页要立刻反映新配置 —— 否则用户关掉「连点」再回来，
         // 按钮还在，点了没反应，看起来就是坏了。
         applyFeatureGates()
         refresh()
+        offerInitialVersions()
         seenNotes = CaptureService.instance?.notesVersion() ?: -1
         findViewById<android.view.View>(R.id.btn_demo)?.removeCallbacks(notesTick)
         findViewById<android.view.View>(R.id.btn_demo)?.postDelayed(notesTick, 1_500L)
@@ -737,6 +802,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        versionPrompt?.dismiss()
         // 延迟回读的 runnable 必须撤掉：Activity 销毁之后再碰 View 会崩，
         // 而且是那种"偶尔才崩一次"的类型，很难复现。
         uiHandler.removeCallbacksAndMessages(null)

@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">简助 P0测试</string>
+    <string name="service_label">简助 P0测试 界面辅助</string>
+    <string name="service_notify_label">简助 P0测试 通知辅助</string>
+    <string name="ime_label">简输入 P0测试</string>
+</resources>

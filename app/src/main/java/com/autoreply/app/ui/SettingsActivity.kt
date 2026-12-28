@@ -29,6 +29,8 @@ import com.autoreply.app.core.persona.PersonaLoader
 import com.autoreply.app.core.persona.PersonaPresets
 import com.autoreply.app.core.update.UpdateChecker
 import com.autoreply.app.platform.PlatformCatalog
+import com.autoreply.app.platform.Profiles
+import com.autoreply.app.platform.surface.ProfileFingerprintStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -228,14 +230,15 @@ class SettingsActivity : Activity() {
             root.addView(note("没检测到本机已装的内置平台（确认目标 App 已安装；也可以在下面手填包名）。"))
         } else {
             root.addView(note("自动检测到本机已装 ${installedPlatforms.size} 个内置平台：勾一个 = 只运行这一个；勾多个 = 这些平台一起运行（哪个在前台/来通知就处理哪个）。"))
-            val platformBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             installedPlatforms.forEach { e ->
                 val cb = check("${e.label}（${e.pkg}）", e.pkg in chosenNow) {}
                 platformChecks[e.pkg] = cb
-                platformBox.addView(cb)
             }
-            root.addView(platformBox)
         }
+        root.addView(note("运行目标勾选后需保存；全部不勾且手填为空时，所有内置平台都是目标。版本确认与撤销立即生效，不改变运行目标。"))
+        val versions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(versions)
+        refreshers.add { refreshVersions(versions) }
         // 手填框只留「已装内置平台之外」的包名：否则取消勾选的平台还留在框里，
         // 保存时又被合并回去，勾选框形同虚设。
         val installedPkgSet = installedPlatforms.map { it.pkg }.toSet()
@@ -1396,6 +1399,51 @@ class SettingsActivity : Activity() {
             }
         }
         return null
+    }
+
+    private fun refreshVersions(box: LinearLayout) {
+        box.removeAllViews()
+        val saved = config.targetPackages.toSet()
+        val targets = saved.ifEmpty { PlatformCatalog.installed(this).map { it.pkg }.toSet() }
+        // 取消勾选不等于撤销；保留旧授权的撤销入口。
+        val known = Profiles.supported().filter { ProfileFingerprintStore.baseline(this, it).isNotBlank() }
+        for (pkg in platformChecks.keys + targets + known) {
+            platformChecks[pkg]?.let { box.addView(it) }
+            val profile = Profiles.forPackage(pkg)
+            if (profile == null) {
+                box.addView(note("$pkg：没有平台配置，无法确认。"))
+                continue
+            }
+            val label = profile.label.ifBlank { pkg }
+            val v = ProfileFingerprintStore.verdictFor(this, profile)
+            val target = if (pkg in targets) "当前运行目标" else "非运行目标"
+            val status = when {
+                v.runtime.isBlank() -> "无法读取版本"
+                v.mode.canWrite() -> "已确认"
+                v.baseline.isBlank() -> "未确认，只读"
+                else -> "版本已变化，只读"
+            }
+            box.addView(note("${label} · ${target} · ${status}\n当前：${v.runtime.ifBlank { "无法读取" }}　已确认：${v.baseline.ifBlank { "无" }}"))
+            if (v.runtime.isNotBlank() && !v.mode.canWrite()) {
+                box.addView(action("确认 $label 当前版本") {
+                    AlertDialog.Builder(this)
+                        .setTitle("确认 $label 版本？")
+                        .setMessage("${pkg}\n版本：${v.runtime}\n\n请先核对读到的消息和输入框。确认后允许填入草稿，不匹配可能写错位置。不会切换运行模式；如已开启自动发送，请先关闭。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("确认此版本") { _, _ ->
+                            val ok = ProfileFingerprintStore.confirmBaseline(this, pkg, v.runtime)
+                            Toast.makeText(this, if (ok) "已确认 $label 当前版本" else "平台状态已变化，未确认", Toast.LENGTH_SHORT).show()
+                            refreshVersions(box)
+                        }.show()
+                })
+            }
+            if (v.baseline.isNotBlank()) {
+                box.addView(action("撤销 $label 版本确认") {
+                    ProfileFingerprintStore.clearBaseline(this, pkg)
+                    refreshVersions(box)
+                })
+            }
+        }
     }
 
     private fun save() {

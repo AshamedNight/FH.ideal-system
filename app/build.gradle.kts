@@ -134,6 +134,10 @@ android {
     // debug 包会直接 publish 成分发包装到手机，带了它设置页就会退回「模型接口地址 /
     // 上报地址留空手填」（2026-12-22 #232/#233 线上回归）。
     val evalBuild = (System.getenv("EVAL_BUILD") ?: "").trim() == "1" || project.hasProperty("evalBuild")
+    // Keep the side-by-side test app, keyboard and accessibility services distinguishable.
+    if (project.hasProperty("p0DeviceTest")) {
+        sourceSets.getByName("debug").res.srcDir(layout.projectDirectory.dir("src/p0DeviceTest/res"))
+    }
     if (evalBuild) {
         sourceSets.getByName("debug").assets.srcDir(layout.projectDirectory.dir("src/eval/assets"))
     }

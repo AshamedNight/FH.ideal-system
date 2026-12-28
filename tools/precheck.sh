@@ -1229,6 +1229,16 @@ else
     say "  （没有 python，跳过）"
 fi
 
+say "== 111. 方案稿 4.3 版本指纹 + 安全模式（审稿 P1 #3）=="
+# 2026-12-25 审稿 P1 #3 的 4.3：ProfileFingerprint（纯逻辑：配置指纹/运行时指纹/三态闸）
+# + ProfileFingerprintStore（Android：PackageManager 版本 + SP 基线）+ ReplyRunner 写侧闸；
+# 非 WRITE 时 Fill/Hold 都不写（只生成草稿并说清「只读模式」），WRITE 路径不变。
+if command -v python >/dev/null 2>&1; then
+    python tools/verify_profile_fingerprint.py || fail=1
+else
+    say "  （没有 python，跳过）"
+fi
+
 say "== 85. 签名指纹唯一（防 CI/本机两把密钥混着发）=="
 # 2026-12-17：本机用 D:/android-local/autoreply.p12，CI 用 Secret 里另一把密钥，
 # 中转/下载页发本机包，装过 CI 包再覆盖就报「签名不一致/应用未安装」。
