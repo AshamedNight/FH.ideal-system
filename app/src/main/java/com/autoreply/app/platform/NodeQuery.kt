@@ -1476,22 +1476,10 @@ object NodeQuery {
         val hint = input.hintText?.toString()?.trim().orEmpty()
         val placeholder = existing.isNotEmpty() && profile.inputPlaceholder.any { it == existing }
         val hasText = existing.isNotEmpty() && existing != hint && !placeholder
-        if (hasText && !replaceExisting) {
-            return FillResult.Unavailable("输入框已有内容，不覆盖")
-        }
-        if (hasText && existing == text.trim()) {
-            // 上一段恰好就是它：不必再写一遍，直接算写入成功
-            return FillResult.Ok
-        }
-        if (hasText) {
-            // 先清空再写。不先清的话 ACTION_SET_TEXT 是**覆盖**语义没错，
-            // 但有些 App 的输入框带 composing 区，会拼成"旧 + 新"。
-            input.performAction(
-                AccessibilityNodeInfo.ACTION_SET_TEXT,
-                Bundle().apply {
-                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
-                }
-            )
+        // 续段只能确认同文，不能仅凭 replaceExisting 就清掉来源不明的草稿。
+        if (hasText && replaceExisting && input.text?.toString() == text) return FillResult.Ok
+        if (hasText || (existing.isEmpty() && !input.text.isNullOrEmpty())) {
+            return FillResult.Unavailable("输入框已有内容，不覆盖", draftProtected = true)
         }
 
         val ok = input.performAction(
@@ -1508,8 +1496,20 @@ object NodeQuery {
         // **回读校验。** ACTION_SET_TEXT 返回 true 只代表"请求被接受"，
         // 平台可以在 InputFilter / TextWatcher 里把它改掉或清空 ——
         // 那种情况下后面就会对着空框点发送。
-        val back = input.text?.toString()?.trim().orEmpty()
+        //
+        // **必须 refresh 再读**：ACTION_SET_TEXT 之后这个节点对象里缓存的还是
+        // 动作前的文本（空框时拿到的是占位文案），不刷新会把"写进去了"读成
+        // "被 App 覆盖"。2026-12-26 模拟器实测：假平台A 的框里明明已经填上
+        // 「那挺不容易的」，日志却是「无障碍写入被 App 覆盖（说点什么…）」→
+        // 接着输入法那条路看到框里有字（正常拒绝）→ 最后停在
+        // 「草稿受保护或输入状态无法确认，未自动写入」，一条草稿都没算写成。
         val want = text.trim()
+        val back = if (input.text?.toString()?.trim().orEmpty() == want) {
+            want
+        } else {
+            runCatching { input.refresh() }
+            input.text?.toString()?.trim().orEmpty()
+        }
         if (back != want) {
             return FillResult.Mismatch(back)
         }

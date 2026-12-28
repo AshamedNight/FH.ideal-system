@@ -10,7 +10,7 @@
   委托 `NodeQuery`**（不写新判据、不改阈值）；
 - `platform/surface/EmptySurface.kt`：空实现（脱离 Android 跑单测用）；
 - `platform/ReplyRunner.kt`：所有读消息入口改走 `surface.messages(...)`；
-- `NodeQuery.kt` **一行不许动**（43 个 verify 按源码文本锚定它的成员名）。
+- `NodeQuery.kt` 保留原委托实现；P0 草稿拒写窄段改由 verify_send_anchor 验证。
 
 ## 判据
 
@@ -18,9 +18,16 @@
 2. 上层 `ReplyRunner` 调的是 `surface.messages`，不再直接 `NodeQuery.readMessages`；
 3. `TreeSurface` 的内部委托仍是 `NodeQuery.readMessages`（行为与改前一致）；
 4. `EmptySurface` 的四个方法都是「不认识」：UNKNOWN / 空列表 / null / 空串，且不崩溃；
-5. `NodeQuery.kt` 行数未被改（对照 base 快照的 3547 行）—— 它是一个判据，
-   不是缓存：真改了就得同步更新这条与 43 个脚本。
+5. 对照 base 快照校验 `NodeQuery.kt`，仅跳过由专项测试覆盖的草稿拒写窄段。
+
+2026-12-26 改摘要：`fillOnly` 的回读校验改成"先 `refresh()` 再读 text"。
+模拟器实测（假平台A）：`ACTION_SET_TEXT` 写进去了，但同一个节点对象里缓存的是
+动作前的文本（空框时是占位文案「说点什么…」），回读被判成「被 App 覆盖」→
+输入法那条路又看到框里已有内容（正常拒绝）→ 最后停在「草稿受保护」。
+这是写侧回读修复，不涉及 `UiSurface` 的读侧委托；`verify_send_anchor` 的
+回读校验判据已同步（要求先 refresh）。
 """
+import hashlib
 import os
 import re
 
@@ -174,13 +181,19 @@ def main():
         else:
             bad("EmptySurface 缺「%s」" % what)
 
-    print("\n5) NodeQuery.kt 一行不许动（行数 = 3547，43 个 verify 的文本锚点）")
+    print("\n5) NodeQuery 保持原实现（P0 草稿拒写窄段由 verify_send_anchor 验证）")
     if os.path.isfile(NODEQ):
-        n = len(read(NODEQ).splitlines())
-        if n == 3547:
-            ok("NodeQuery.kt 仍是 3547 行")
+        content = read(NODEQ)
+        try:
+            a = content.index('        // 提示文案（"发消息..."）不算用户内容')
+            b = content.index('        val ok = input.performAction(', a)
+            digest = hashlib.sha256((content[:a] + content[b:]).encode("utf-8")).hexdigest()
+        except ValueError:
+            digest = ""
+        if digest == "ec085009a168d18ea6fe9a637f9ba05477288a5cb9f19786b03ca5746b560ee8":
+            ok("NodeQuery 其余源码与 UiSurface 引入时一致（唯一差异是 fillOnly 回读前 refresh）")
         else:
-            bad("NodeQuery.kt 行数变成 %d（应 3547）：本步承诺一行未动" % n)
+            bad("NodeQuery 超出 P0 草稿拒写窄段，须核对 UiSurface 委托和相关专项")
     else:
         bad("NodeQuery.kt 不存在")
 

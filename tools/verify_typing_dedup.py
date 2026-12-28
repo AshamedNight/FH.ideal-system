@@ -108,7 +108,8 @@ check("if (typingActive && typingFull == text &&" in cm, "commit 认「同一句
 check("if (!replaceFirst && lastCommitted == text && ownDraftStillThere(ic, text))" in cm,
       "commit 认「同一句已完整在框里」不重写")
 check(cm.find("if (typingActive && typingFull == text &&") < cm.find("clearOwnDraft(ic)") and
-      cm.find("ownDraftStillThere(ic, text)") < cm.find("if (replaceFirst)"),
+      0 <= cm.find("ownDraftStillThere(ic, text)") < cm.find("!matchesEditor(ic, own)") < cm.find("clearOwnDraft(ic)")
+      < cm.rfind('!matchesEditor(ic, "")') < cm.find("startTyping(ic, text, wrotePkg)"),
       "两个守卫都在清草稿/写入之前")
 ra = block(ime, "fun replaceAll(")
 check("if (typingActive && typingFull == text &&" in ra and
@@ -118,7 +119,8 @@ check(ra.find("ownDraftStillThere(ic, text)") < ra.find("cancelTyping()"),
       "replaceAll 守卫在 cancelTyping 之前（不打断正在打的同一句）")
 fp = block(ime, "private fun flushPending(")
 check("if (typingActive && typingFull == pending &&" in fp and
-      fp.find("typingFull == pending") < fp.find("clearOwnDraft(ic)"),
+      0 <= fp.find("typingFull == pending") < fp.find('!matchesEditor(ic, "")') < fp.find("rejectDraftWrite()")
+      < fp.find("startTyping(ic, pending, wrotePkg)") and "clearOwnDraft(ic)" not in fp,
       "flushPending 认「同一句正在输入」不重打")
 st = block(ime, "private fun startTyping(")
 check("if (typingActive && typingFull == text &&" in st and

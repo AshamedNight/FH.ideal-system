@@ -25,7 +25,7 @@ sealed class FillResult {
     data class Mismatch(val actual: String?) : FillResult()
 
     /** 输入框不存在或不可编辑。 */
-    data class Unavailable(val reason: String) : FillResult()
+    data class Unavailable(val reason: String, val draftProtected: Boolean = false) : FillResult()
 }
 
 /**

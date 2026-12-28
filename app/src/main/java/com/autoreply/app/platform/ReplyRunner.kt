@@ -995,6 +995,13 @@ class ReplyRunner(
                 } else {
                     rawParts
                 }
+                // 两条通道按顺序试：无障碍 → 输入法 → 复制到剪贴板
+                val write = TextWriter.write(service, profile, parts.first())
+                if (write.draftProtected) {
+                    DraftQueue.clear()
+                    finish(trace, "", tag + write.note, false, false, onDone)
+                    return
+                }
                 // 队列记住"这批是开场白的第几条起" —— 自动填下一段时游标要跟着推进，
                 // 否则退出 App 再进来会把已经填过的那条再填一遍。
                 DraftQueue.reset(
@@ -1022,8 +1029,6 @@ class ReplyRunner(
                         )
                 }
 
-                // 两条通道按顺序试：无障碍 → 输入法 → 复制到剪贴板
-                val write = TextWriter.write(service, profile, parts.first())
                 // 只要没真写进去，就把草稿放剪贴板兜底 ——
                 // 包括"排队中"的情况：排队可能因为超时被丢弃，
                 // 那时用户手里至少还有一份可以粘。

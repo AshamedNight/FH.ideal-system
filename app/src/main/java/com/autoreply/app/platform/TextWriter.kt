@@ -34,6 +34,7 @@ object TextWriter {
         val pending: Boolean = false,
         /** 因为"默认输入法不是简输入"而写不进去 —— 这是用户可修的一步，不是随机失败。 */
         val needsIme: Boolean = false,
+        val draftProtected: Boolean = false,
     )
 
     /**
@@ -59,6 +60,11 @@ object TextWriter {
             return Outcome(true, false, "已写入输入框（未发送）")
         }
 
+        // 已有草稿是明确拒绝，不是通道不可用。不能再借 IME 追加。
+        if (fill is FillResult.Unavailable && fill.draftProtected) {
+            return Outcome(false, false, fill.reason, draftProtected = true)
+        }
+
         // ---- 第二条通道：输入法 ----
         if (!isOurImeSelected(service)) {
             // 这一句要说清楚"为什么失败"，否则用户只会看到"填不进去"
@@ -80,6 +86,10 @@ object TextWriter {
         // expectedPkg：只往"你正在看的那个 App"里写。绑在别处时会被挂起，不会硬写。
         if (ime.commit(text, replaceFirst = replaceExisting, expectedPkg = profile.pkg)) {
             return Outcome(true, true, "已通过输入法写入（未发送）")
+        }
+
+        if (!AutoReplyImeService.hasPending()) {
+            return Outcome(false, true, "草稿受保护或输入状态无法确认，未自动写入", draftProtected = true)
         }
 
         // 绑在别的 App 的输入框上：这不是"没点到输入框"，是"焦点压根不在这个 App"。

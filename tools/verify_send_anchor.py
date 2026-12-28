@@ -1123,13 +1123,19 @@ def main():
         bad("AccessibilityReplySink 没把 replaceExisting 传给 fillOnly：参数收下了却没用")
     elif "sink.fill(text, replaceExisting)" not in tw:
         bad("TextWriter 还是 sink.fill(text)：replaceExisting 又只喂给输入法那条通道")
-    elif "hasText && !replaceExisting" not in fill_only:
-        bad("fillOnly 没按 replaceExisting 决定覆不覆盖：框里有字就一律拒绝")
+    elif not (0 <= fill_only.find("hasText && replaceExisting && input.text?.toString() == text")
+              < fill_only.find("draftProtected = true") < fill_only.find("input.performAction(")) or not (
+              0 <= tw.find("fill.draftProtected") < tw.find("ime.commit(")):
+        bad("续段必须区分同文和已有草稿，拒写不能绕行 IME")
     elif "back != want" not in fill_only:
         bad("fillOnly 写完没回读校验：ACTION_SET_TEXT 返回 true 只代表请求被接受，"
             "平台可以在 TextWatcher 里改掉")
+    elif not (0 <= fill_only.find("input.refresh()") < fill_only.find("back != want")):
+        bad("fillOnly 回读前没 refresh 节点：ACTION_SET_TEXT 之后节点里缓存的还是动作前的"
+            "旧文本（空框时是占位文案），会把「写进去了」读成「被 App 覆盖」→ 输入法那条路"
+            "又按「框里已有内容」拒绝 → 永远停在「草稿受保护」（2026-12-26 模拟器实测）")
     else:
-        ok("replaceExisting 一路接到无障碍 setText（带回读校验）")
+        ok("replaceExisting 一路接到无障碍 setText（带回读校验，先 refresh 再读）")
     fn = func_body(cap, "fillNextSegment") or ""
     # 查**完整条件**：只查 `demoDraftText = next` 的话，把条件改成 `if (false)` 照样绿
     #（这个坑在 verify_greeting_resume 上踩过）。

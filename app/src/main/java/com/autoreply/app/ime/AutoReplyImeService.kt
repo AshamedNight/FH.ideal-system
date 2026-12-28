@@ -1917,13 +1917,22 @@ class AutoReplyImeService : InputMethodService() {
         imePanelBottom = loc[1] + v.height
     }
 
-    /**
-     * 把挂起的文本写进当前输入框。
-     *
-     * 用 `commitText` 而不是按键事件：对 App 来说这就是"输入法上屏了一个词"，
-     * 和用户自己打字完全同一条路径 —— 这是它能绕过"输入框不可见"的原因，
-     * 也是它比 `ACTION_SET_TEXT` 更像真人的原因。
-     */
+    private fun matchesEditor(ic: android.view.inputmethod.InputConnection, expected: String): Boolean =
+        runCatching {
+            val value = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
+                ?: return@runCatching false
+            DraftWriteGuard.matches(value.text, value.startOffset, value.partialStartOffset,
+                value.selectionStart, value.selectionEnd, expected)
+        }.getOrDefault(false)
+
+    private fun rejectDraftWrite(): Boolean {
+        pendingText = null
+        pendingPkg = ""
+        cancelTyping()
+        statusView?.text = "草稿受保护或输入状态无法确认，已停止写入"
+        return false
+    }
+
     private fun flushPending() {
         val pending = pendingText ?: return
 
@@ -1943,6 +1952,7 @@ class AutoReplyImeService : InputMethodService() {
         val want = pendingPkg
         if (want.isNotEmpty() && boundPkg.isNotEmpty() && want != boundPkg) return
 
+        if (want.isNotEmpty() && currentInputEditorInfo?.packageName != want) return
         val ic = currentInputConnection ?: return
         val wrotePkg = boundPkg.ifEmpty { pendingPkg }
         // 同一句已经正在分段上屏：不再清掉进度重打一遍（会多写一遍）。
@@ -1953,7 +1963,12 @@ class AutoReplyImeService : InputMethodService() {
             pendingPkg = ""
             return
         }
-        clearOwnDraft(ic)
+        // 重新绑定不能继承旧输入框的草稿所有权。只允许确认空框。
+        if (!matchesEditor(ic, "")) {
+            rejectDraftWrite()
+            return
+        }
+        cancelTyping()
         pendingText = null
         pendingPkg = ""
         if (useTypedCommit(pending)) {
@@ -2093,7 +2108,7 @@ class AutoReplyImeService : InputMethodService() {
      * 就只把文本挂起，等 `onStartInput` 时再写 —— 也就是等用户点输入框。
      */
     /**
-     * @param replaceFirst 先清空再写。
+     * @param replaceFirst 断句续写时不跳过同文，但只能替换完整的自有草稿。
      *
      * 断句的第二段必须用它：`commitText` 是**在光标处插入**，不覆盖。
      * 上一次那段如果还留在输入框里（App 没清、或者清了但没刷新），
@@ -2131,13 +2146,14 @@ class AutoReplyImeService : InputMethodService() {
             statusView?.text = "已写入：${text.take(12)}"
             return true
         }
-        // 只删光标两侧各 120 字符：草稿本来就短，
-        // 这个范围足够清掉上一段，又不会误删更早的对话内容
-        if (replaceFirst) {
+        // 普通写入和下一段都不能把“保留手输”误作“允许在其后追加”。
+        val own = if (typingActive) typingTyped else lastCommitted.orEmpty()
+        if (matchesEditor(ic, "")) {
             cancelTyping()
-            ic.deleteSurroundingText(120, 120)
         } else {
+            if (own.isEmpty() || !matchesEditor(ic, own)) return rejectDraftWrite()
             clearOwnDraft(ic)
+            if (!matchesEditor(ic, "")) return rejectDraftWrite()
         }
         pendingText = null
         pendingPkg = ""
@@ -2421,6 +2437,11 @@ class AutoReplyImeService : InputMethodService() {
         }
         if (typingChunkIndex >= typingChunks.size) {
             finishTyping()
+            return
+        }
+        // 首段延迟和段间等待期间用户均可能编辑，任何变化都停止。
+        if (!matchesEditor(conn, typingTyped)) {
+            rejectDraftWrite()
             return
         }
         val chunk = typingChunks[typingChunkIndex]

@@ -223,7 +223,10 @@ class MainActivity : Activity() {
             // 目标是让内容区从 (0,0) 开始、铺满整屏：场景坐标就是 dump 的绝对屏幕坐标。
             // 只加 FLAG_FULLSCREEN 不够：targetSdk 34 仍会给内容区留状态栏/挖孔 inset，
             // 整屏被往下推 136px，输入框（y=2093~2183）掉到容器外被裁 → 无障碍树里没有它。
-            window.setDecorFitsSystemWindows(false)
+            // API 30 才引入 setDecorFitsSystemWindows；模块 minSdk 26 上直接调会 NoSuchMethodError。
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                window.setDecorFitsSystemWindows(false)
+            }
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
                     android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -235,7 +238,8 @@ class MainActivity : Activity() {
             convs.add(Conv("小鹿", mutableListOf(Msg(false, "今天去哪散步", null)), 1))
             convs.add(Conv("小林", mutableListOf(Msg(false, "明天几点见", null)), 1))
             val history = mutableListOf(Msg(false, "上页的消息", null))
-            repeat(3) { i -> history.add(Msg(true, List(8) { "历史记录 $i" }.joinToString("\n"), null)) }
+            // Keep the peer bubble above the viewport even on a 2340 px display after IME collapse.
+            repeat(3) { i -> history.add(Msg(true, List(10) { "历史记录 $i" }.joinToString("\n"), null)) }
             convs.add(Conv("小雨", history, 1))
             openIndex = 0
         } else load()

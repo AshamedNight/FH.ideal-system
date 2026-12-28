@@ -1673,6 +1673,18 @@ class CaptureService : AccessibilityService() {
      */
     private var demoServedAt = 0L
 
+    /**
+     * 连点（只填草稿、不代发）这一轮已经填过草稿的会话昵称。
+     *
+     * 和 [demoServedPeer] 对称，但演示有 `demoSkip` 管着，连点原来**一个都没有**：
+     * 填完草稿等用户发送（20 秒看门狗）→ 到点没等到 → `batchLeft--` + `batchStep()` →
+     * 又回到同一个会话 → 框里还留着上一句 → 「输入框已有内容，不覆盖」→
+     * 12 秒卡死看门狗再踢一次，永远停在这一个会话上（2026-12-26 模拟器实测）。
+     * 有了它，同会话第二次进来就走「点下一个未读」，不再重复生成。
+     * 开始/停止连点时清零（见 [startBatch] / [stopBatch]）。
+     */
+    private var batchServedPeer = ""
+
     /** 读不到昵称时，同一个平台 5 分钟内只回一条。 */
     private val DEMO_SAME_PEER_GUARD_MS = 5 * 60_000L
 
@@ -6010,6 +6022,8 @@ class CaptureService : AccessibilityService() {
         batchLeft = count
         batchWaitStart = 0L
         batchResumeUntil = 0L
+        // 新一轮：上一轮"已填过谁"一律作废，否则第二轮一进来就被当成填过而直接跳走。
+        batchServedPeer = ""
         logAuto("连点开始：$count 个")
 
         // **必须先把目标应用拉到前台。**
@@ -6163,6 +6177,7 @@ class CaptureService : AccessibilityService() {
         batchActive = false
         batchLeft = 0
         batchWaitStart = 0L
+        batchServedPeer = ""
         // 收工后要不要继续观察：只在"暂时没有新未读"这条路上开。
         // 名额用完 / 用户点停止 / 平台不支持这些情况一律关掉 ——
         // 否则点了「停止」，十秒后它自己又动起来，那是惊吓不是功能。
@@ -6628,8 +6643,14 @@ class CaptureService : AccessibilityService() {
             else -> demoServedAt > 0L &&
                 SystemClock.elapsedRealtime() - demoServedAt < DEMO_SAME_PEER_GUARD_MS
         }
+        // 连点（只填草稿、不代发）：同一个会话这一轮只填一次。
+        // 填完等用户点发送（20 秒看门狗），到点没发就跳过它 —— 而"跳过"必须是
+        // **切到下一个会话**，不是对同一个会话再填一遍：框里还留着上一句，
+        // 重读会被「输入框已有内容，不覆盖」挡住，接着 12 秒看门狗每踢一次就重来一遍，
+        // 永远卡在这一个会话上（2026-12-26 模拟器实测）。
+        val batchSkip = !demoActive && batchActive && peer.isNotEmpty() && peer == batchServedPeer
 
-        if (pendingHere && !demoSkip) {
+        if (pendingHere && !demoSkip && !batchSkip) {
             // 这个会话又有话要接了 —— 冷却的等待结束了（下一次找不到箭头再重新进）。
             if (demoActive) leaveDemoCool("这个会话又来了新消息")
             // 在生成前就记下来，而不是等发送确认之后：
@@ -6637,9 +6658,17 @@ class CaptureService : AccessibilityService() {
             if (demoActive) {
                 demoServedPeer = peer
                 demoServedAt = SystemClock.elapsedRealtime()
+            } else {
+                batchServedPeer = peer
             }
             runAuto(null, manual = true) { r -> afterBatchFill(r) }
             return
+        }
+
+        if (!demoActive && batchSkip) {
+            // 必须留一行：否则用户看到日志里"连点：剩 N 个 · 「某人」"之后直接跳到下一个，
+            // 会以为这个会话被跳过了。
+            logAuto("这个会话这一轮已经填过草稿了，换下一个（不重复生成）")
         }
 
         // 演示：这条不生成 → **必须留一行「为什么」**。
@@ -6699,7 +6728,11 @@ class CaptureService : AccessibilityService() {
             // 这类按钮通常只在"还有别的未读会话"时才出现，
             // 当前会话本身没处理完时它也是不显示的。
             // 不确认就换台，就会出现"这边还有话没接，程序已经跑去开另一个 App"。
-            val lastIsOther = messages.lastOrNull()?.fromOther == true
+            // **「还有没接的话」= 对方的话还没处理过**（pendingHere），不是「最后一条是对方发的」。
+            // 2026-12-25 模拟器实测：安全模式只读（或 30 分钟去重命中）时 pendingHere=false，
+            // 消息已被 dedup.mark 标成处理过；若只看 fromOther，这里会一直判「还有没接的话」，
+            // 每 3 秒空转一次、永不让位（「七月」会话空转了 2 分钟）。
+            val lastIsOther = messages.lastOrNull()?.fromOther == true && pendingHere
             val alreadyHandled = com.autoreply.app.core.guard.DraftQueue.size() > 0 ||
                 SystemClock.elapsedRealtime() - lastFillAt < 60_000L
             // 演示：这个会话已经回过一条（对方没有新消息了，所以 demoSkip 生效），
@@ -6909,6 +6942,9 @@ class CaptureService : AccessibilityService() {
             // 写一句"切过去了"，连点的每一步在首页都能看到 ——
             // 出错时才知道停在哪一步，而不是只有一句"已写入"反复出现。
             if (afterPeer.isNotEmpty()) logAuto("已切到「$afterPeer」")
+            // 连点：这里紧接着就要给新会话生成/填草稿了，记下"这个会话这一轮已服务" ——
+            // 否则下一拍 batchStep 回到同一个会话会再生成一遍（框里已有草稿 → 又转圈）。
+            if (!demoActive && afterPeer.isNotEmpty()) batchServedPeer = afterPeer
             runAuto(null, manual = true) { r -> afterBatchFill(r) }
         }, 800L + kotlin.random.Random.nextLong(400))
     }
@@ -6978,6 +7014,14 @@ class CaptureService : AccessibilityService() {
                 logAuto("这条不用回（没写进去），往下走")
                 mainHandler.postDelayed({ if (demoActive) batchStep() }, 600L)
             }
+            return
+        }
+        // 连点（只填草稿、不代发）：**没写进去就别等 20 秒"你点发送"** ——
+        // 框里一个字都没多，等下去只会空转；而且更不能对同一个会话重试（会死循环，见 batchSkip）。
+        // 直接往下走：等一下 batchStep 会因为 batchServedPeer 命中而点「下一个未读」。
+        if (!result.filled && !result.pending) {
+            logAuto("这条没写进去（${result.note}），不空等，换下一个会话")
+            mainHandler.postDelayed({ if (batchActive) batchStep() }, 600L)
             return
         }
         armBatchWatchdog()
@@ -7276,6 +7320,10 @@ class CaptureService : AccessibilityService() {
         val nth = DEMO_REPLAY_MAX - demoReplayLeft
         logAuto("$why —— 不重新生成，把同一句再写一遍（第 $nth/$DEMO_REPLAY_MAX 次）")
         val w = com.autoreply.app.platform.TextWriter.write(this, profile, demoDraftText)
+        if (w.draftProtected) {
+            stopDemo(w.note)
+            return true
+        }
         if (!w.written && !w.pending) {
             logAuto("重写也没写进去：${w.note.take(48)}")
             return demoSendWhatIsThere("重写也没写进去")
@@ -7425,6 +7473,12 @@ class CaptureService : AccessibilityService() {
             // 这条日志很重要：没有它，用户只看到"发完就不动了"，
             // 完全不知道程序在等什么、等了多久。
             logAuto("等了 ${BATCH_SEND_TIMEOUT_MS / 1000} 秒没收到发送信号，这条跳过，看下一个会话")
+            // 跳过了就**作废这个会话剩下的分段**：不清的话，下一拍 batchStep 会把它
+            // 当成「对方插话」再报一行（"丢掉还没发的分段，按新话重新生成"），
+            // 而这里根本不是插话，是我们自己放弃的。
+            com.autoreply.app.core.guard.DraftQueue.clear()
+            // 看门狗已经跑完：清掉引用，别让卡死看门狗（batchWatchdog == null）从此失效。
+            batchWatchdog = null
             batchLeft--
             batchStep()
         }
@@ -7641,10 +7695,34 @@ class CaptureService : AccessibilityService() {
         val next = com.autoreply.app.core.guard.DraftQueue.poll() ?: return false
         nextSegmentTask?.let { mainHandler.removeCallbacks(it) }
         nextSegmentTask = null
-        // replaceExisting = true：上一段如果还挂在输入框里就先清掉再写
+        // 续段仍须保护用户输入，拒写后不得继续调度发送。
         val res = com.autoreply.app.platform.TextWriter.write(
             this, profile, next, replaceExisting = true,
         )
+        if (res.draftProtected) {
+            com.autoreply.app.core.guard.DraftQueue.clear()
+            when {
+                demoActive -> stopDemo(res.note)
+                batchActive -> {
+                    // 连点里走到这儿只有一种来路：上一段填好后 20 秒没等到你点发送，
+                    // 看门狗（armBatchWatchdog）想续填下一段，而上一段还留在框里 ——
+                    // 只能拒写（绝不覆盖用户眼前这句）。
+                    //
+                    // 2026-12-26 模拟器实测：这里原来直接 stopBatch(res.note)，
+                    // 于是「拆成 2 段」的回复只要 20 秒没点发送，**整轮连点就停了**；
+                    // 同样没点发送的单段回复却只是跳过这个会话、换下一个。
+                    // 两段/单段不能是两种命运：按单段的超时处理走 ——
+                    // 草稿留在框里不覆盖，跳过这个会话，换下一个。
+                    logAuto("等了 ${BATCH_SEND_TIMEOUT_MS / 1000} 秒没收到发送信号，这条跳过，看下一个会话")
+                    batchWatchdog?.let { mainHandler.removeCallbacks(it) }
+                    batchWatchdog = null
+                    if (batchLeft > 0) batchLeft--
+                    batchStep()
+                }
+                else -> logAuto(res.note)
+            }
+            return true
+        }
         // 这一段属于「多发开场白」→ 游标跟着走。
         //
         // 不跟的话，你发完第 1 条、它自动填了第 2 条、然后你退出 App：
